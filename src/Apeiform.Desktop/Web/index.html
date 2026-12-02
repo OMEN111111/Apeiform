@@ -277,15 +277,21 @@
       <div class="provider-grid">
         <label><span data-i18n="providerName"></span><input id="provider-name" maxlength="100" required></label>
         <label id="provider-api-kind"><span data-i18n="kind"></span><select id="provider-kind"><option value="json-api" data-i18n="customApi"></option><option value="comfy-v2" data-i18n="comfyCloudTrial"></option></select></label>
-        <label><span data-i18n="baseUrl"></span><input id="provider-url" type="url" required spellcheck="false" placeholder="http://127.0.0.1:8188/"></label>
+        <label class="provider-base-url"><span data-i18n="baseUrl"></span><input id="provider-url" type="url" required spellcheck="false" placeholder="http://127.0.0.1:8188/"></label>
       </div>
+      <div id="provider-key-slot" hidden></div>
       <details id="provider-auth" class="provider-settings">
         <summary data-i18n="channelAuthentication"></summary>
-        <div class="provider-grid">
-          <label><span data-i18n="credential"></span><input id="provider-credential" type="password" maxlength="4096" autocomplete="off"></label>
-          <label><span data-i18n="authHeader"></span><input id="provider-header" maxlength="64" spellcheck="false" placeholder="Authorization"></label>
+        <div id="provider-auth-fields" class="provider-fields">
+          <div id="provider-credential-field" class="provider-fields">
+            <label id="provider-credential-label" for="provider-credential"></label>
+            <input id="provider-credential" type="password" maxlength="4096" autocomplete="off" spellcheck="false">
+            <label id="provider-clear-label" class="check-label"><input id="provider-clear-secret" type="checkbox"><span id="provider-clear-text"></span></label>
+            <p id="provider-openai-help" class="subtle" data-i18n="openAiKeySteps" hidden></p>
+          </div>
+          <label for="provider-header" data-i18n="authHeader"></label>
+          <input id="provider-header" maxlength="64" spellcheck="false" placeholder="Authorization">
         </div>
-        <label id="provider-clear-label" class="check-label"><input id="provider-clear-secret" type="checkbox"><span data-i18n="clearCredential"></span></label>
       </details>
       <section id="provider-comfy" class="provider-fields">
         <label for="provider-workflow" data-i18n="registeredWorkflows"></label>
@@ -325,39 +331,48 @@
           </div>
         </details>
       </section>
-      <details id="provider-custom" class="provider-fields provider-settings" hidden>
-        <summary data-i18n="configureApiRequest"></summary>
-        <label for="provider-models" data-i18n="modelsPerLine"></label>
-        <textarea id="provider-models" rows="3" spellcheck="false"></textarea>
-        <div class="provider-grid">
-          <label><span data-i18n="submitPath"></span><input id="provider-submit-path" spellcheck="false" placeholder="v1/images/generations"></label>
-          <label><span data-i18n="resultPath"></span><input id="provider-result-path" spellcheck="false" placeholder="/data"></label>
-          <label><span data-i18n="fileExtension"></span><input id="provider-extension" spellcheck="false" placeholder=".png"></label>
-          <label><span data-i18n="modelsPath"></span><input id="provider-models-path" spellcheck="false" placeholder="v1/models"></label>
-          <label><span data-i18n="modelListPath"></span><input id="provider-model-list" spellcheck="false" placeholder="/data"></label>
+      <details id="provider-model-config" class="provider-settings" hidden>
+        <summary data-i18n="apiModelList"></summary>
+        <div class="provider-fields">
+          <label for="provider-models" data-i18n="modelsPerLine"></label>
+          <textarea id="provider-models" rows="3" spellcheck="false"></textarea>
         </div>
-        <label for="provider-template" data-i18n="requestTemplate"></label>
-        <textarea id="provider-template" rows="5" spellcheck="false" placeholder='{"model":"{{model}}","prompt":"{{prompt}}","n":"{{count}}"}'></textarea>
-        <p class="subtle" data-i18n="templateHint"></p>
-        <details><summary data-i18n="advanced"></summary>
+      </details>
+      <details id="provider-custom" class="provider-settings" hidden>
+        <summary data-i18n="configureApiRequest"></summary>
+        <div class="provider-fields">
           <div class="provider-grid">
-            <label><span data-i18n="jobIdPath"></span><input id="provider-job-id" spellcheck="false" placeholder="/job_id"></label>
-            <label><span data-i18n="statusPath"></span><input id="provider-status-path" spellcheck="false" placeholder="jobs/{jobId}"></label>
-            <label><span data-i18n="statePath"></span><input id="provider-state-path" spellcheck="false" placeholder="/state"></label>
-            <label><span data-i18n="successState"></span><input id="provider-success" spellcheck="false" placeholder="completed"></label>
-            <label><span data-i18n="failureState"></span><input id="provider-failure" spellcheck="false" placeholder="failed"></label>
-            <label><span data-i18n="cancelPath"></span><input id="provider-cancel-path" spellcheck="false" placeholder="jobs/{jobId}/cancel"></label>
-            <label><span data-i18n="actualCostPath"></span><input id="provider-actual-cost" spellcheck="false" placeholder="/cost"></label>
-            <label><span data-i18n="currency"></span><input id="provider-currency" maxlength="3" spellcheck="false" placeholder="USD"></label>
-            <label><span data-i18n="resultDataKey"></span><input id="provider-result-data" spellcheck="false" placeholder="base64"></label>
-            <label><span data-i18n="resultUrlKey"></span><input id="provider-result-url" spellcheck="false" placeholder="url"></label>
-            <label><span data-i18n="balancePath"></span><input id="provider-balance-path" spellcheck="false" placeholder="account/balance"></label>
-            <label><span data-i18n="balanceValuePath"></span><input id="provider-balance-value" spellcheck="false" placeholder="/remaining"></label>
-            <label><span data-i18n="lowBalanceThreshold"></span><input id="provider-balance-low" type="number" min="0" step="any"></label>
+            <label><span data-i18n="submitPath"></span><input id="provider-submit-path" spellcheck="false" placeholder="v1/images/generations"></label>
+            <label><span data-i18n="resultPath"></span><input id="provider-result-path" spellcheck="false" placeholder="/data"></label>
+            <label><span data-i18n="fileExtension"></span><input id="provider-extension" spellcheck="false" placeholder=".png"></label>
+            <label><span data-i18n="modelsPath"></span><input id="provider-models-path" spellcheck="false" placeholder="v1/models"></label>
+            <label><span data-i18n="modelListPath"></span><input id="provider-model-list" spellcheck="false" placeholder="/data"></label>
           </div>
-          <label for="provider-prices" data-i18n="pricesHint"></label>
-          <textarea id="provider-prices" rows="3" spellcheck="false"></textarea>
-        </details>
+          <label for="provider-template" data-i18n="requestTemplate"></label>
+          <textarea id="provider-template" rows="5" spellcheck="false" placeholder='{"model":"{{model}}","prompt":"{{prompt}}","n":"{{count}}"}'></textarea>
+          <p class="subtle" data-i18n="templateHint"></p>
+          <details><summary data-i18n="advanced"></summary>
+            <div class="provider-grid">
+              <label><span data-i18n="jobIdPath"></span><input id="provider-job-id" spellcheck="false" placeholder="/job_id"></label>
+              <label><span data-i18n="statusPath"></span><input id="provider-status-path" spellcheck="false" placeholder="jobs/{jobId}"></label>
+              <label><span data-i18n="statePath"></span><input id="provider-state-path" spellcheck="false" placeholder="/state"></label>
+              <label><span data-i18n="successState"></span><input id="provider-success" spellcheck="false" placeholder="completed"></label>
+              <label><span data-i18n="failureState"></span><input id="provider-failure" spellcheck="false" placeholder="failed"></label>
+              <label><span data-i18n="cancelPath"></span><input id="provider-cancel-path" spellcheck="false" placeholder="jobs/{jobId}/cancel"></label>
+              <label><span data-i18n="actualCostPath"></span><input id="provider-actual-cost" spellcheck="false" placeholder="/cost"></label>
+              <label><span data-i18n="currency"></span><input id="provider-currency" maxlength="3" spellcheck="false" placeholder="USD"></label>
+              <label><span data-i18n="resultDataKey"></span><input id="provider-result-data" spellcheck="false" placeholder="base64"></label>
+              <label><span data-i18n="resultUrlKey"></span><input id="provider-result-url" spellcheck="false" placeholder="url"></label>
+              <label><span data-i18n="balancePath"></span><input id="provider-balance-path" spellcheck="false" placeholder="account/balance"></label>
+              <label><span data-i18n="balanceValuePath"></span><input id="provider-balance-value" spellcheck="false" placeholder="/remaining"></label>
+              <label><span data-i18n="lowBalanceThreshold"></span><input id="provider-balance-low" type="number" min="0" step="any"></label>
+            </div>
+            <div class="provider-fields">
+              <label for="provider-prices" data-i18n="pricesHint"></label>
+              <textarea id="provider-prices" rows="3" spellcheck="false"></textarea>
+            </div>
+          </details>
+        </div>
       </details>
       <p id="provider-feedback" role="status" aria-live="polite" hidden></p>
       <div class="dialog-actions provider-actions">

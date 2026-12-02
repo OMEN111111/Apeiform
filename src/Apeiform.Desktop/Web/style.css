@@ -226,8 +226,12 @@ dialog form > label { color: var(--muted); margin-top: 7px; }
 .provider-settings > summary { color: var(--ink); cursor: pointer; }
 .provider-settings[open] > summary { margin-bottom: 8px; }
 .provider-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 14px; }
+.provider-base-url { grid-column: 1 / -1; }
 .provider-grid label, .provider-fields, .provider-fields details, #node-workflow-fields details { display: grid; gap: 6px; }
 .provider-fields label, .provider-grid label, #node-workflow-fields label { color: var(--muted); font-size: 13px; }
+#provider-key-slot #provider-credential-label { color: var(--ink); font-weight: 650; }
+#provider-credential-field .check-label { display: flex; }
+.provider-fields textarea { width: 100%; resize: vertical; }
 #provider-comfy .folder-field { grid-template-columns: minmax(0, 1fr) auto auto; }
 .provider-fields details, #node-workflow-fields details { border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; }
 .provider-fields summary, #node-workflow-fields summary { color: var(--ink); cursor: pointer; }

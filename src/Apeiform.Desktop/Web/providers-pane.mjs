@@ -9,6 +9,8 @@ const credentialField = (key) => ['apikey', 'authorization', 'password', 'access
   .includes(key.toLowerCase().replace(/[-_]/g, ''));
 const nodeValues = (workflow) => Object.entries(JSON.parse(workflow ?? '{}'));
 const option = (value, label) => new Option(label, value);
+const openAiEndpoint = /^https:\/\/api\.openai\.com\/?$/i;
+const openAiImages = (endpoint, submitPath) => openAiEndpoint.test(endpoint) && submitPath === 'v1/images/generations';
 
 export function createProvidersPane({ byId, text, call, openDialog, onChange }) {
   let profiles = [], editing, pending = false, discovered = [], confirmingDelete = false;
@@ -110,16 +112,24 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     get('clear-label').hidden = !editing?.hasCredential;
     get('clear-secret').checked = false;
     get('credential').value = '';
-    get('credential').placeholder = editing?.hasCredential ? text('credentialStored') : '';
+    const keyMode = method === 'api';
+    const keySlot = get('key-slot');
+    keySlot.hidden = !keyMode;
+    if (keyMode) keySlot.append(get('credential-field'));
+    else get('auth-fields').prepend(get('credential-field'));
+    get('credential-label').textContent = text(keyMode ? 'apiKeyLabel' : 'credential');
+    get('clear-text').textContent = text(keyMode ? 'clearApiKey' : 'clearCredential');
+    get('credential').placeholder = text(editing?.hasCredential ? 'credentialStored' : keyMode ? 'pasteApiKey' : 'enterCredential');
     get('name').value = editing?.name ?? '';
     get('kind').value = editing?.kind === 'comfy-v2' ? 'comfy-v2' : 'json-api';
     get('kind').disabled = !!editing;
     get('api-kind').hidden = method !== 'api';
     get('url').value = editing?.endpoint ?? (method === 'comfy' ? 'http://127.0.0.1:8188/' : '');
     get('url').placeholder = method === 'comfy' ? 'http://127.0.0.1:8188/' : 'https://';
-    get('auth').open = method === 'api';
+    get('auth').open = false;
     get('custom').open = false;
-    get('header').value = editing?.header ?? '';
+    get('model-config').open = false;
+    get('header').value = editing?.header ?? (keyMode ? 'Authorization' : '');
     get('managed').checked = !!editing?.managed;
     get('python').value = editing?.managed?.pythonPath ?? '';
     get('main').value = editing?.managed?.entryPoint ?? '';
@@ -149,10 +159,16 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     const kind = adapter();
     get('comfy').hidden = kind === 'json-api';
     get('custom').hidden = kind !== 'json-api';
+    get('model-config').hidden = kind !== 'json-api';
     get('managed-section').hidden = kind !== 'comfyui';
     get('register-hint').hidden = kind !== 'comfyui';
     get('browse-flows').hidden = editing?.kind !== 'comfyui';
     get('select-flows').hidden = true;
+    updateOpenAiHelp();
+  }
+
+  function updateOpenAiHelp() {
+    get('openai-help').hidden = adapter() !== 'json-api' || !openAiImages(val('url').trim(), val('submit-path').trim());
   }
 
   function renderWorkflows(id) {
@@ -250,8 +266,11 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     get('result-data').value = 'b64_json';
     get('models-path').value = 'v1/models';
     get('model-list').value = '/data';
+    get('custom').open = false;
     renderMode();
+    get('credential').focus();
   });
+  for (const id of ['url', 'submit-path']) get(id).addEventListener('input', updateOpenAiHelp);
   get('kind').addEventListener('change', () => {
     renderMode();
     if (adapter() === 'comfy-v2') {
@@ -346,18 +365,21 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
         modelsConfig: val('models-config').trim() || null, idleSeconds: Number(val('idle')),
         startOnDemand: get('autostart').checked, cpu: get('cpu').checked, offline: get('offline').checked,
       } : null;
+      const entered = method === 'api' ? val('credential').trim() : val('credential');
+      const header = val('header').trim() || (entered && method === 'api' ? 'Authorization' : null);
       const profile = { id: editing?.id ?? empty, revision: editing?.revision ?? empty,
         name: val('name').trim(), kind, category, endpoint: val('url').trim(),
-        header: val('header').trim() || null, hasCredential: editing?.hasCredential ?? false, models, api, managed };
-      const entered = val('credential');
-      const bearer = kind === 'comfy-v2' || (/^https:\/\/api\.openai\.com\/?$/i.test(profile.endpoint) && profile.header === 'Authorization');
+        header, hasCredential: editing?.hasCredential ?? false, models, api, managed };
+      const bearer = kind === 'comfy-v2' || (openAiEndpoint.test(profile.endpoint) && header?.toLowerCase() === 'authorization');
       const credential = entered && bearer && !entered.startsWith('Bearer ') ? `Bearer ${entered}` : entered || null;
-      get('credential').value = '';
       const saved = await call('providers.save', { profile, credential, clearCredential: get('clear-secret').checked });
+      get('credential').value = '';
       await refresh();
       renderProfiles();
       load(saved.id);
-      feedback(text('providerSaved'));
+      feedback(text(saved.kind === 'json-api' && !saved.models.length
+        ? saved.api?.modelsPath ? 'providerSavedCheckModels' : 'providerSavedManualModels'
+        : 'providerSaved'));
     });
   });
 
@@ -365,12 +387,15 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     if (!editing) return;
     feedback(text('checkingProvider'));
     const result = await call('providers.diagnose', { id: editing.id });
-    discovered = editing.endpoint === 'https://api.openai.com/' && editing.api?.submitPath === 'v1/images/generations'
+    discovered = openAiImages(editing.endpoint, editing.api?.submitPath)
       ? result.models.filter((model) => model.id.startsWith('gpt-image-')) : result.models;
-    get('use-models').hidden = !discovered.length;
+    const discoverable = editing.kind === 'json-api' && !!editing.api?.modelsPath;
+    get('use-models').hidden = !discoverable || !discovered.length;
     const balance = result.balance;
     const observed = balance ? `${text(balance.low ? 'lowBalance' : 'balance')} ${balance.amount} ${balance.currency} (${new Date(balance.observedAt).toLocaleString()})` : '';
-    feedback([text('providerReachable'), result.version, discovered.length ? `${discovered.length} ${text('discoveredModels')}` : '', observed].filter(Boolean).join(' · '));
+    const modelStatus = discovered.length ? `${discovered.length} ${text('discoveredModels')}`
+      : discoverable ? text('providerNoDiscoveredModels') : '';
+    feedback([text('providerReachable'), result.version, modelStatus, observed].filter(Boolean).join(' · '));
   }));
 
   for (const action of ['start', 'stop']) get(action).addEventListener('click', () => void io(async () => {
@@ -383,9 +408,16 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
   get('use-models').addEventListener('click', () => {
     const all = [...val('models').split('\n').filter(Boolean)];
     const existing = new Set(all.map((line) => line.split('|', 1)[0].trim()));
-    all.push(...discovered.filter((model) => !existing.has(model.id)).map((model) => `${model.id} | ${model.name}`));
+    const previousCount = all.length;
+    for (const { id, name } of discovered) {
+      if (existing.has(id) || all.length >= 128) continue;
+      all.push(`${id} | ${name}`);
+      existing.add(id);
+    }
     get('models').value = all.join('\n');
     get('use-models').hidden = true;
+    get('model-config').open = true;
+    feedback(text(all.length > previousCount ? 'providerModelsStaged' : 'providerNoNewModels'));
   });
 
   get('remove').addEventListener('click', () => void io(async () => {
