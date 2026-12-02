@@ -187,7 +187,7 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
         labels.fillRect(x + w - 24, y + 1, 23, 22);
         labels.fillStyle = colors.fill[0] > .5 ? '#ffffff' : '#19251a';
         labels.fillText(String(rank), x + w - 19, y + 16, 18);
-        if (node.kind !== 'group' && node.kind !== 'text' && node.kind !== 'generator')
+        if (!(node.kind === 'group' && node.collapsed))
           labels.fillRect(x + w - 8, y + h - 8, 6, 6);
       }
       if (z < .27 || w < 44 || h < 15) continue;

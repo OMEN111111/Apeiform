@@ -33,8 +33,13 @@ export function sceneFrom(graph, tasks) {
         outputStatus: output.status, taskStatus: task.status,
         taskId: task.taskId, category: task.settings.category, error: output.error ?? task.error,
       });
+      const inputIds = new Set();
       for (const input of task.inputs) {
+        inputIds.add(input.nodeId);
         edges.push({ from: input.nodeId, to: output.nodeId, kind: input.kind === 'text' ? 'text' : 'reference' });
+      }
+      if (task.generatorId && !inputIds.has(task.generatorId)) {
+        edges.push({ from: task.generatorId, to: output.nodeId, kind: 'generator' });
       }
     }
   }

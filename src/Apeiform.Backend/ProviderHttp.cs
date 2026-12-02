@@ -33,6 +33,21 @@ internal sealed class ProviderHttp(ProviderAccount account)
 
     internal Task<byte[]> Asset(string path, CancellationToken token) => Read(path, HttpMethod.Get, null, AssetLimit, token);
 
+    internal async Task<byte[]> ResultAsset(string path, CancellationToken token)
+    {
+        if (Uri.TryCreate(path, UriKind.Absolute, out Uri? abs) &&
+            (abs.Scheme != endpoint.Scheme || abs.IdnHost != endpoint.IdnHost || abs.Port != endpoint.Port))
+        {
+            if (abs is not { IsAbsoluteUri: true, Scheme: "https", Port: 443, UserInfo.Length: 0, Fragment.Length: 0 } || !StorageHost(abs.IdnHost))
+                throw new BackendException("provider-redirect", "The endpoint returned an unrecognized download location.");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(45));
+            using var download = await Client.GetAsync(abs, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            return await ReadResponse(download, AssetLimit, deadline.Token).ConfigureAwait(false);
+        }
+        return await Asset(path, token).ConfigureAwait(false);
+    }
+
     internal Task<byte[]> CloudAsset(string path, CancellationToken token) => Read(path, HttpMethod.Get, null, AssetLimit, token, allowSignedRedirect: true);
 
     internal async Task Command(string path, JsonNode body, CancellationToken token) =>
@@ -63,7 +78,9 @@ internal sealed class ProviderHttp(ProviderAccount account)
 
     private static bool StorageHost(string host) => host.EndsWith(".amazonaws.com", StringComparison.Ordinal) ||
         host.EndsWith(".cloudfront.net", StringComparison.Ordinal) || host == "storage.googleapis.com" ||
-        host.EndsWith(".storage.googleapis.com", StringComparison.Ordinal) || host.EndsWith(".r2.cloudflarestorage.com", StringComparison.Ordinal);
+        host.EndsWith(".storage.googleapis.com", StringComparison.Ordinal) || host.EndsWith(".r2.cloudflarestorage.com", StringComparison.Ordinal) ||
+        host.EndsWith(".aliyuncs.com", StringComparison.Ordinal) || host.EndsWith(".volces.com", StringComparison.Ordinal) ||
+        host.EndsWith(".byteimg.com", StringComparison.Ordinal) || host.EndsWith(".blob.core.windows.net", StringComparison.Ordinal);
 
     private static async Task<byte[]> ReadResponse(HttpResponseMessage response, int limit, CancellationToken token)
     {
@@ -109,6 +126,12 @@ internal sealed class ProviderHttp(ProviderAccount account)
             new BackendException("balance-insufficient", "The endpoint reported that the account cannot pay for the request."),
         ProviderHttpError { Status: HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity } =>
             new BackendException("provider-validation", "The endpoint rejected the submitted parameters."),
+        ProviderHttpError { Status: HttpStatusCode.NotFound } =>
+            new BackendException("provider-not-found", "The endpoint or selected model was not found or is not activated on this account."),
+        ProviderHttpError { Status: >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError } =>
+            new BackendException("provider-validation", "The endpoint rejected the request."),
+        ProviderHttpError { Status: >= HttpStatusCode.InternalServerError } =>
+            new BackendException("provider-server-error", "The provider service returned an error."),
         ProviderHttpError { Status: >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest } =>
             new BackendException("provider-redirect", "The endpoint redirected the request. Check the configured base URL."),
         BackendException known => known,

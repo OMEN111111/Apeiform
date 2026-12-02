@@ -15,11 +15,16 @@ const state = {
 const t = (key) => translate(state.settings.language, key);
 const current = () => state.project?.canvases.find(({ canvasId }) => canvasId === state.selectedCanvas);
 const panel = byId('asset-panel');
+const assetTooltip = byId('asset-hover-tooltip');
 const stage = byId('canvas-stage');
 const nodePicker = byId('node-picker');
+const contextMenu = byId('node-context-menu');
 const projectMenu = byId('project-menu');
 const workflowList = byId('registered-workflow-list');
+const assetDimensions = new Map();
 let newNodePosition = null;
+let contextNodeId = null;
+let hoveredAssetId = null;
 let refreshNodeControls = false;
 let chosenNodes = [], canUndo = false, canRedo = false;
 const canEdit = () => !!state.draft && !state.working && !state.conflict;
@@ -29,7 +34,7 @@ const taskScope = () => state.project && state.selectedCanvas ? {
 
 const editor = createCanvasEditor({
   surface: stage, gpuLayer: byId('canvas-gpu'), lineLayer: byId('canvas-lines'), textLayer: byId('canvas-labels'),
-  text: t, canEdit, onAdd: chooseNodeType,
+  text: t, canEdit, onAdd: chooseNodeType, onContextMenu: openNodeContextMenu,
   onChange: syncGraph, onFrame: (frame) => {
     const controls = nodeEditor.draw(frame, refreshNodeControls);
     refreshNodeControls = false;
@@ -73,7 +78,7 @@ function updateStatus() {
   byId('asset-import').disabled = !canEdit();
   byId('add-node').disabled = !canEdit();
   byId('generate').disabled = !canEdit();
-  if (!canEdit()) closeNodePicker();
+  if (!canEdit()) { closeNodePicker(); closeNodeContextMenu(); }
   nodeEditor.setEditable();
   if (panel.dataset.working !== String(!canEdit())) {
     panel.dataset.working = String(!canEdit());
@@ -209,11 +214,46 @@ function renderProject() {
 
 const kindKey = { image: 'kindImage', model: 'kindModel', video: 'kindVideo', audio: 'kindAudio', mask: 'kindMask' };
 
-function addAssetInfo(container, asset) {
-  container.append(element('span', 'asset-kind', t(kindKey[asset.kind] ?? asset.kind)));
-  container.append(element('strong', '', asset.name));
-  if (asset.missing || asset.changedOnDisk) container.append(element('span', 'issue', t(asset.missing ? 'missing' : 'changed')));
-  container.title = asset.relativePath;
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function showAssetTooltip(asset, anchor) {
+  hoveredAssetId = asset.assetId;
+  const rows = [
+    [t('kind'), t(kindKey[asset.kind] ?? asset.kind)],
+    ...(assetDimensions.has(asset.assetId) ? [[t('assetDimensions'), assetDimensions.get(asset.assetId)]] : []),
+    [t('assetFileSize'), formatFileSize(asset.sizeBytes)],
+    [t('assetPath'), asset.relativePath],
+    [t('assetStatus'), [
+      asset.missing ? t('missing') : asset.changedOnDisk ? t('changed') : t('assetNormal'),
+      state.draft?.assetIds.has(asset.assetId) ? t('assetInCanvas') : '',
+    ].filter(Boolean).join(' · ')],
+    ['SHA-256', (asset.sha256 ?? '').slice(0, 12)],
+  ];
+  const title = element('strong', 'asset-tooltip-title', asset.name);
+  const meta = element('dl', 'asset-tooltip-meta');
+  for (const [label, value] of rows) {
+    meta.append(element('dt', '', label), element('dd', '', value));
+  }
+  assetTooltip.replaceChildren(title, meta);
+  assetTooltip.hidden = false;
+  const box = anchor.getBoundingClientRect();
+  const panelBox = panel.getBoundingClientRect();
+  const tipW = assetTooltip.offsetWidth || 250;
+  const tipH = assetTooltip.offsetHeight || 160;
+  const left = Math.max(8, panelBox.left - tipW - 10);
+  const top = Math.min(Math.max(40, box.top), Math.max(40, window.innerHeight - tipH - 40));
+  assetTooltip.style.left = `${left}px`;
+  assetTooltip.style.top = `${top}px`;
+}
+
+function hideAssetTooltip() {
+  hoveredAssetId = null;
+  assetTooltip.hidden = true;
 }
 
 function linkedAssets(graph) {
@@ -260,25 +300,67 @@ function renderSelection() {
 }
 
 function renderLibrary() {
+  hideAssetTooltip();
   const search = byId('asset-search').value.trim().toLocaleLowerCase(state.settings.language);
   const assets = (state.project?.assets ?? []).filter(({ name, relativePath }) =>
     `${name} ${relativePath}`.toLocaleLowerCase(state.settings.language).includes(search));
   const entries = assets.map((asset) => {
     const entry = element('li', 'asset-entry');
-    const checkbox = element('input');
+    const thumbBox = element('div', 'asset-thumb-box');
+    thumbBox.tabIndex = 0;
+
+    const checkbox = element('input', 'asset-check');
     checkbox.type = 'checkbox';
     checkbox.id = `asset-${asset.assetId}`;
     checkbox.checked = state.draft?.assetIds.has(asset.assetId) ?? false;
     checkbox.disabled = !canEdit();
+    checkbox.setAttribute('aria-label', asset.name);
     checkbox.addEventListener('change', () => {
       if (!canEdit()) return;
       if (checkbox.checked) editor.addNode({ kind: 'asset', assetId: asset.assetId });
       else editor.erase(state.draft.graph.nodes.filter((node) => node.kind === 'asset' && node.assetId === asset.assetId).map(({ id }) => id));
     });
-    const label = element('label');
+
+    const fallback = () => {
+      const badge = element('div', 'asset-thumb-fallback');
+      badge.append(element('span', 'asset-kind', t(kindKey[asset.kind] ?? asset.kind)));
+      if (asset.missing) badge.append(element('span', 'issue', t('missing')));
+      return badge;
+    };
+
+    let preview;
+    if (['image', 'mask'].includes(asset.kind) && !asset.missing) {
+      preview = element('img', 'asset-thumb');
+      preview.alt = asset.name;
+      preview.crossOrigin = 'anonymous';
+      preview.decoding = 'async';
+      preview.draggable = false;
+      preview.src = `https://media.apeiform.local.invalid/${asset.assetId}${asset.sha256 ? `?v=${encodeURIComponent(asset.sha256)}` : ''}`;
+      preview.addEventListener('load', () => {
+        if (preview.naturalWidth && preview.naturalHeight) {
+          assetDimensions.set(asset.assetId, `${preview.naturalWidth} × ${preview.naturalHeight}`);
+          if (hoveredAssetId === asset.assetId && !assetTooltip.hidden) showAssetTooltip(asset, thumbBox);
+        }
+      }, { once: true });
+      preview.addEventListener('error', () => preview.replaceWith(fallback()), { once: true });
+    } else {
+      preview = fallback();
+    }
+
+    const label = element('label', 'asset-caption');
     label.htmlFor = checkbox.id;
-    addAssetInfo(label, asset);
-    entry.append(checkbox, label);
+    label.append(element('strong', '', asset.name));
+    if (asset.missing || asset.changedOnDisk) label.append(element('span', 'issue', t(asset.missing ? 'missing' : 'changed')));
+
+    thumbBox.addEventListener('pointerenter', () => showAssetTooltip(asset, thumbBox));
+    thumbBox.addEventListener('pointerleave', () => { if (hoveredAssetId === asset.assetId) hideAssetTooltip(); });
+    thumbBox.addEventListener('focusin', () => showAssetTooltip(asset, thumbBox));
+    thumbBox.addEventListener('focusout', (event) => {
+      if (!thumbBox.contains(event.relatedTarget) && hoveredAssetId === asset.assetId) hideAssetTooltip();
+    });
+
+    thumbBox.append(preview, checkbox);
+    entry.append(thumbBox, label);
     return entry;
   });
   byId('asset-list').replaceChildren(...entries);
@@ -380,6 +462,7 @@ async function home() {
 function setAssetsVisible(show) {
   panel.hidden = !show;
   byId('assets-button').setAttribute('aria-expanded', String(show));
+  if (!show) hideAssetTooltip();
 }
 
 function toggleAssets(show = panel.hidden) {
@@ -444,6 +527,25 @@ function closeNodePicker() {
   nodePicker.hidden = true;
   newNodePosition = null;
   byId('add-node').setAttribute('aria-expanded', 'false');
+}
+
+function openNodeContextMenu(node, point) {
+  if (!canEdit()) return;
+  closeNodePicker();
+  contextNodeId = node.id;
+  const toggleCollapse = contextMenu.querySelector('[data-node-action="toggle-collapse"]');
+  toggleCollapse.hidden = node.kind !== 'group';
+  if (node.kind === 'group') toggleCollapse.textContent = t(node.collapsed ? 'expandGroup' : 'collapseGroup');
+  contextMenu.hidden = false;
+  contextMenu.style.left = `${Math.min(Math.max(8, point.x), Math.max(8, stage.clientWidth - contextMenu.offsetWidth - 8))}px`;
+  contextMenu.style.top = `${Math.min(Math.max(8, point.y), Math.max(8, stage.clientHeight - contextMenu.offsetHeight - 8))}px`;
+  contextMenu.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
+}
+
+function closeNodeContextMenu() {
+  if (contextMenu.hidden) return;
+  contextMenu.hidden = true;
+  contextNodeId = null;
 }
 
 function setProjectMenu(open, focus = false) {
@@ -551,14 +653,40 @@ nodePicker.addEventListener('keydown', (event) => {
 document.addEventListener('pointerdown', (event) => {
   if (!(event.target instanceof Element)) return;
   if (!event.target.closest('#node-picker, #add-node')) closeNodePicker();
+  if (!event.target.closest('#node-context-menu')) closeNodeContextMenu();
   if (!event.target.closest('#project-control')) setProjectMenu(false);
 }, true);
+contextMenu.addEventListener('click', (event) => {
+  const button = event.target instanceof Element ? event.target.closest('[data-node-action]') : null;
+  if (!button || !contextNodeId) return;
+  const targetId = contextNodeId;
+  const action = button.dataset.nodeAction;
+  closeNodeContextMenu();
+  const node = editor.nodes().get(targetId);
+  if (!node) return;
+  if (action === 'rename') {
+    editor.reveal(node, nodeControlZoom);
+    requestAnimationFrame(() => nodeEditor.beginRename(targetId));
+  } else if (action === 'toggle-collapse') {
+    editor.updateNode(targetId, { collapsed: !node.collapsed });
+  } else if (action === 'delete') {
+    editor.erase();
+  }
+});
+contextMenu.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  closeNodeContextMenu();
+  stage.focus({ preventScroll: true });
+});
+panel.addEventListener('scroll', hideAssetTooltip);
 document.addEventListener('focusin', (event) => {
   if (!projectMenu.hidden && !byId('project-control').contains(event.target)) setProjectMenu(false);
 });
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
-  if (!projectMenu.hidden) setProjectMenu(false, true);
+  if (!contextMenu.hidden) closeNodeContextMenu();
+  else if (!projectMenu.hidden) setProjectMenu(false, true);
   else if (!panel.hidden) toggleAssets(false);
   else if (!byId('task-panel').hidden) { tasks.show(false); byId('queue-button').focus(); }
 });

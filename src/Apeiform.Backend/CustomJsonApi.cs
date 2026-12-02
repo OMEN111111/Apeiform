@@ -1,11 +1,27 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Apeiform.Contracts;
 
 namespace Apeiform.Backend;
 
-internal sealed class CustomJsonApi(ProviderHttp http, JsonApiMapping mapping)
+internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping mapping)
 {
+    private static readonly Dictionary<string, (string K1, string K2, string K4)> RatioSizes = new(StringComparer.Ordinal)
+    {
+        ["1:1"] = ("1024x1024", "2048x2048", "4096x4096"),
+        ["16:9"] = ("1280x720", "2560x1440", "3840x2160"),
+        ["9:16"] = ("720x1280", "1440x2560", "2160x3840"),
+        ["4:3"] = ("1152x864", "2304x1728", "3456x2592"),
+        ["3:4"] = ("864x1152", "1728x2304", "2592x3456"),
+        ["3:2"] = ("1248x832", "2496x1664", "3744x2496"),
+        ["2:3"] = ("832x1248", "1664x2496", "2496x3744"),
+        ["21:9"] = ("1536x640", "3072x1280", "4096x1728"),
+    };
+
+    [GeneratedRegex(@"^\d+x\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex PixelSizePattern();
     internal static void Validate(JsonApiMapping? api)
     {
         if (api is null || !Route(api.SubmitPath) || !Pointer(api.ResultPath) || !ExtensionAllowed(api.ResultExtension) ||
@@ -68,6 +84,60 @@ internal sealed class CustomJsonApi(ProviderHttp http, JsonApiMapping mapping)
         return new(true, null, models, balance);
     }
 
+    internal static JsonObject? ParseParameters(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (text.Length > 16384)
+            throw new BackendException("invalid-task-settings", "The generator parameters exceed 16 KB.");
+        try
+        {
+            if (JsonNode.Parse(text) is JsonObject parameters && SafeTemplate(parameters)) return parameters;
+        }
+        catch (JsonException) { }
+        throw new BackendException("invalid-task-settings", "The generator parameters must be a valid JSON object without credential fields.");
+    }
+
+    internal static string? ResolveOutputExtension(string? parametersText, string configuredExtension)
+    {
+        if (configuredExtension.ToLowerInvariant() is not (".png" or ".jpg" or ".jpeg" or ".webp")) return null;
+        var parameters = ParseParameters(parametersText);
+        if (parameters is null || ProviderHttp.String(parameters["outputFormat"]) is not { Length: > 0 } fmt) return null;
+        return fmt.Trim().ToLowerInvariant() switch
+        {
+            "png" => ".png",
+            "jpeg" or "jpg" => ".jpeg",
+            "webp" => ".webp",
+            _ => null,
+        };
+    }
+
+    private static string? ResolveSize(string? size, string? aspectRatio)
+    {
+        string? cleanSize = string.IsNullOrWhiteSpace(size) ? null : size.Trim();
+        string? cleanRatio = string.IsNullOrWhiteSpace(aspectRatio) ? null : aspectRatio.Trim();
+        if (cleanSize is not null && PixelSizePattern().IsMatch(cleanSize)) return cleanSize;
+        if (cleanRatio is not null && RatioSizes.TryGetValue(cleanRatio, out var tier) &&
+            (cleanSize is null || cleanSize is "1K" or "2K" or "4K"))
+        {
+            return cleanSize switch
+            {
+                "2K" => tier.K2,
+                "4K" => tier.K4,
+                _ => tier.K1,
+            };
+        }
+        return cleanSize;
+    }
+
+    private static JsonValue ParseDefaultValue(string text)
+    {
+        if (string.Equals(text, "true", StringComparison.Ordinal)) return JsonValue.Create(true);
+        if (string.Equals(text, "false", StringComparison.Ordinal)) return JsonValue.Create(false);
+        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out long number))
+            return JsonValue.Create(number);
+        return JsonValue.Create(text);
+    }
+
     internal JsonObject Prepare(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token)
     {
         var values = new Dictionary<string, JsonNode>(StringComparer.Ordinal)
@@ -78,54 +148,132 @@ internal sealed class CustomJsonApi(ProviderHttp http, JsonApiMapping mapping)
         };
         string[] text = task.Inputs.Where(input => input.Text is not null).Select(input => input.Text!).ToArray();
         if (text.Length > 0) values["{{prompt}}"] = JsonValue.Create(string.Join("\n", text));
+
+        if (ParseParameters(task.Settings.Parameters) is { } parameters)
+        {
+            string? aspectRatio = ProviderHttp.String(parameters["aspectRatio"]);
+            string? size = ResolveSize(ProviderHttp.String(parameters["size"]), aspectRatio);
+            if (!string.IsNullOrWhiteSpace(size)) values["{{size}}"] = JsonValue.Create(size);
+            if (!string.IsNullOrWhiteSpace(aspectRatio)) values["{{aspectRatio}}"] = JsonValue.Create(aspectRatio.Trim());
+            if (ProviderHttp.String(parameters["outputFormat"]) is { Length: > 0 } outputFormat)
+                values["{{outputFormat}}"] = JsonValue.Create(outputFormat.Trim().ToLowerInvariant());
+            if (ProviderHttp.String(parameters["quality"]) is { Length: > 0 } quality)
+                values["{{quality}}"] = JsonValue.Create(quality.Trim());
+            if (parameters["seed"] is JsonValue seedVal && seedVal.TryGetValue<long>(out long seed))
+                values["{{seed}}"] = JsonValue.Create(seed);
+            if (parameters["watermark"] is JsonValue wmVal && wmVal.TryGetValue<bool>(out bool watermark))
+                values["{{watermark}}"] = JsonValue.Create(watermark);
+        }
+
         var template = ParseTemplate(mapping.RequestTemplate);
         var used = new HashSet<string>(StringComparer.Ordinal);
         var assets = task.Inputs.Where(input => input.AssetId.HasValue).ToArray();
         long inputBytes = 0;
-        JsonNode? Expand(JsonNode? node)
+
+        bool TryExpand(JsonNode? node, out JsonNode? result)
         {
             if (node is JsonObject obj)
             {
                 var expanded = new JsonObject();
-                foreach (var (key, child) in obj) expanded[key] = Expand(child);
-                return expanded;
+                foreach (var (key, child) in obj)
+                {
+                    if (TryExpand(child, out JsonNode? expandedChild))
+                        expanded[key] = expandedChild;
+                }
+                result = expanded;
+                return true;
             }
-            if (node is JsonArray list) return new JsonArray(list.Select(Expand).ToArray());
-            if (ProviderHttp.String(node) is not { } keyName || !keyName.StartsWith("{{", StringComparison.Ordinal) || !keyName.EndsWith("}}", StringComparison.Ordinal))
-                return node?.DeepClone();
+            if (node is JsonArray list)
+            {
+                var expanded = new JsonArray();
+                foreach (var item in list)
+                {
+                    if (TryExpand(item, out JsonNode? expandedItem))
+                        expanded.Add(expandedItem);
+                }
+                result = expanded;
+                return true;
+            }
+            if (ProviderHttp.String(node) is not { } raw || !raw.StartsWith("{{", StringComparison.Ordinal) || !raw.EndsWith("}}", StringComparison.Ordinal))
+            {
+                result = node?.DeepClone();
+                return true;
+            }
+
+            string inner = raw[2..^2];
+            int pipe = inner.IndexOf('|');
+            string baseName = pipe >= 0 ? inner[..pipe] : inner;
+            string? defaultText = pipe >= 0 ? inner[(pipe + 1)..] : null;
+            string keyName = "{{" + baseName + "}}";
             bool first = used.Add(keyName);
-            if (values.TryGetValue(keyName, out JsonNode? value)) return value.DeepClone();
-            if (keyName.StartsWith("{{asset:", StringComparison.Ordinal) && int.TryParse(keyName.AsSpan(8, keyName.Length - 10), out int index) &&
+
+            if (values.TryGetValue(keyName, out JsonNode? value))
+            {
+                result = value.DeepClone();
+                return true;
+            }
+            if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark")
+            {
+                if (defaultText is not null)
+                {
+                    result = ParseDefaultValue(defaultText);
+                    return true;
+                }
+                result = null;
+                return false;
+            }
+            if (defaultText is null && keyName.StartsWith("{{asset:", StringComparison.Ordinal) &&
+                int.TryParse(keyName.AsSpan(8, keyName.Length - 10), out int index) &&
                 index >= 1 && index <= assets.Length)
             {
                 var asset = open(assets[index - 1], token);
                 if (!first || (inputBytes += asset.Bytes.Length) > ProviderHttp.AssetLimit)
                     throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
-                return JsonValue.Create(Convert.ToBase64String(asset.Bytes));
+                result = JsonValue.Create(Convert.ToBase64String(asset.Bytes));
+                return true;
             }
             throw new BackendException("api-input-missing", "The template references an unavailable input or parameter.");
         }
-        var request = (JsonObject)Expand(template)!;
+
+        _ = TryExpand(template, out JsonNode? expandedRoot);
+        var request = (JsonObject)expandedRoot!;
+
+        // Override matching top-level literal keys in existing templates when user explicitly supplied parameters.
+        (string Placeholder, string Field)[] overrides =
+        [
+            ("{{size}}", "size"),
+            ("{{aspectRatio}}", "aspect_ratio"),
+            ("{{outputFormat}}", "output_format"),
+            ("{{quality}}", "quality"),
+            ("{{seed}}", "seed"),
+            ("{{watermark}}", "watermark"),
+        ];
+        foreach (var (placeholder, field) in overrides)
+        {
+            if (!used.Contains(placeholder) && values.TryGetValue(placeholder, out JsonNode? val) && request.ContainsKey(field))
+                request[field] = val.DeepClone();
+        }
+
         if ((text.Length != 0 && !used.Contains("{{prompt}}")) ||
             Enumerable.Range(1, assets.Length).Any(index => !used.Contains($"{{{{asset:{index}}}}}")))
             throw new BackendException("api-input-unmapped", "Map all selected inputs to the request template.");
         return request;
     }
 
-    internal async Task<(string? Id, ProviderResult? Result)> Submit(JsonObject body, CancellationToken token)
+    internal async Task<(string? Id, ProviderResult? Result)> Submit(JsonObject body, CancellationToken token, string? extensionOverride = null)
     {
         var response = await http.Json(mapping.SubmitPath, HttpMethod.Post, body, token).ConfigureAwait(false);
         return mapping.JobIdPath is null
-            ? (null, await GetResults(response, token).ConfigureAwait(false))
+            ? (null, await GetResults(response, token, extensionOverride).ConfigureAwait(false))
             : (ProviderHttp.RequiredString(At(response, mapping.JobIdPath)), null);
     }
 
-    internal async Task<ProviderResult> Poll(string id, CancellationToken token)
+    internal async Task<ProviderResult> Poll(string id, CancellationToken token, string? extensionOverride = null)
     {
         var response = await http.Json(FillJobRoute(mapping.StatusPath!, id), token: token).ConfigureAwait(false);
         string state = ProviderHttp.RequiredString(At(response, mapping.StatePath!));
         if (state == mapping.FailureState) return new(false, [], ActualCost(response), "provider-execution-failed");
-        return state == mapping.SuccessState ? await GetResults(response, token).ConfigureAwait(false) : new(true, []);
+        return state == mapping.SuccessState ? await GetResults(response, token, extensionOverride).ConfigureAwait(false) : new(true, []);
     }
 
     internal async Task<bool> Cancel(string id, CancellationToken token)
@@ -137,12 +285,13 @@ internal sealed class CustomJsonApi(ProviderHttp http, JsonApiMapping mapping)
 
     internal bool CanCancel => mapping.CancelPath is not null;
 
-    private async Task<ProviderResult> GetResults(JsonNode response, CancellationToken token)
+    private async Task<ProviderResult> GetResults(JsonNode response, CancellationToken token, string? extensionOverride = null)
     {
         JsonNode? result = At(response, mapping.ResultPath);
         var values = result is JsonArray list ? list.ToArray() : new[] { result };
         if (values.Length > 8)
             throw new BackendException("provider-output-count", "The endpoint returned more than eight outputs.");
+        string extension = extensionOverride ?? mapping.ResultExtension;
         var files = new List<ProviderAsset>();
         foreach (var item in values)
         {
@@ -150,14 +299,14 @@ internal sealed class CustomJsonApi(ProviderHttp http, JsonApiMapping mapping)
             string? url = item is JsonObject value ? ProviderHttp.String(value[mapping.ResultUrlKey ?? "url"]) : null;
             if (encoded is null && url is null) continue;
             byte[] bytes;
-            if (url is not null) bytes = await http.Asset(url, token).ConfigureAwait(false);
-            else
+            if (encoded is not null)
             {
-                try { bytes = Convert.FromBase64String(encoded!); }
+                try { bytes = Convert.FromBase64String(encoded); }
                 catch (FormatException) { throw new BackendException("invalid-provider-response", "The result is not a valid base64 file."); }
                 if (bytes.Length > ProviderHttp.AssetLimit) throw new BackendException("provider-content-too-large", "The result exceeds 48 MiB.");
             }
-            files.Add(new ProviderAsset(mapping.ResultExtension, bytes));
+            else bytes = await http.ResultAsset(url!, token).ConfigureAwait(false);
+            files.Add(new ProviderAsset(extension, bytes));
             if (files.Sum(file => (long)file.Bytes.Length) > ProviderHttp.AssetLimit)
                 throw new BackendException("provider-content-too-large", "The combined results exceed 48 MiB.");
         }

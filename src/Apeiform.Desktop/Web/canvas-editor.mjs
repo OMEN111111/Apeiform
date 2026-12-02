@@ -12,8 +12,10 @@ const editableTarget = (target) => target instanceof Element && !!target.closest
 const canvasControl = (target) => target instanceof Element && target.closest('[data-canvas-control]');
 const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
 const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, label, button');
+const resizeHandle = (target) => target instanceof Element && !!target.closest('[data-node-control="resize"]');
+const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], group: [180, 90] };
 
-export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame }) {
+export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu }) {
   const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
   const undoStack = [], redoStack = [];
   let graph = canvasGraph();
@@ -113,8 +115,8 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   function addNode(data, point = worldPoint(center(), graph.viewport)) {
     if (!canEdit()) return;
-    const width = data.kind === 'generator' ? 290 : data.kind === 'text' ? 248 : 224;
-    const height = data.kind === 'generator' ? 194 : 150;
+    const width = data.kind === 'generator' ? (data.generator?.category === 'image' ? 316 : 296) : data.kind === 'text' ? 256 : 224;
+    const height = data.kind === 'generator' ? (data.generator?.category === 'image' ? 252 : 204) : data.kind === 'text' ? 156 : 164;
     const origin = { x: rounded(point.x - width / 2), y: rounded(point.y - height / 2), width, height };
     let placement = origin;
     const obstacles = scene.visible.filter((node) => node.kind !== 'group');
@@ -169,6 +171,22 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     if (canvasControl(event.target)) return;
     const cardId = cardTarget(event.target);
     const append = event.ctrlKey || event.metaKey;
+    if (event.button === 0 && !space && !append && cardId && resizeHandle(event.target)) {
+      const node = scene.nodes.get(cardId);
+      if (node && !(node.kind === 'group' && node.collapsed)) {
+        event.preventDefault();
+        surface.focus({ preventScroll: true });
+        if (!selected.includes(node.id)) choose([node.id]);
+        const start = local(event);
+        gesture = {
+          mode: 'resize', axes: 'se', pointer: event.pointerId, start,
+          world: worldPoint(start, graph.viewport), node, append: false, ids: new Set([node.id]), button: 1,
+        };
+        surface.setPointerCapture(event.pointerId);
+        surface.dataset.mode = gesture.mode;
+        return;
+      }
+    }
     if (cardId && cardField(event.target) && !append && event.button === 0 && !space) {
       if (!selected.includes(cardId)) choose([cardId]);
       return;
@@ -188,11 +206,14 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
         const within = selected.includes(node.id);
         if (append) choose(within ? selected.filter((id) => id !== node.id) : [...selected, node.id]);
         else if (!within) choose([node.id]);
-        const edge = 12 / graph.viewport.zoom;
-        const resize = within && !append && ['asset', 'task-output'].includes(node.kind)
-          && world.x >= node.x + node.width - edge && world.y >= node.y + node.height - edge;
+        const edge = 10 / graph.viewport.zoom;
+        const canResize = !append && !(node.kind === 'group' && node.collapsed);
+        const nearRight = canResize && world.x >= node.x + node.width - edge;
+        const nearBottom = canResize && world.y >= node.y + node.height - edge;
+        const axes = (nearRight && nearBottom) ? 'se' : nearRight ? 'e' : nearBottom ? 's' : null;
         gesture = {
-          mode: resize ? 'resize' : (selected.includes(node.id) ? 'move' : 'click'),
+          mode: axes ? 'resize' : (selected.includes(node.id) ? 'move' : 'click'),
+          axes,
           pointer: event.pointerId, start, world, node, append, ids: descendants(scene, selected),
         };
       }
@@ -233,8 +254,10 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
         break;
       case 'resize': {
         const node = gesture.node;
-        const scale = Math.min(20, Math.max(48 / Math.min(node.width, node.height), 1 + Math.max(dx / node.width, dy / node.height)));
-        preview = new Map([[node.id, { width: rounded(node.width * scale), height: rounded(node.height * scale) }]]);
+        const [minW, minH] = minSizes[node.kind] ?? [140, 100];
+        const width = gesture.axes === 's' ? node.width : Math.min(2400, Math.max(minW, rounded(node.width + dx)));
+        const height = gesture.axes === 'e' ? node.height : Math.min(2400, Math.max(minH, rounded(node.height + dy)));
+        preview = new Map([[node.id, { width, height }]]);
         break;
       }
     }
@@ -268,6 +291,16 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     const delta = event.deltaY * (event.deltaMode === 1 ? 15 : event.deltaMode === 2 ? surface.clientHeight : 1);
     commit({ ...graph, viewport: zoomAt(graph.viewport, local(event), graph.viewport.zoom * Math.exp(-.00145 * delta)) }, false);
   }, { passive: false });
+  surface.addEventListener('contextmenu', (event) => {
+    if (!context || !canEdit() || canvasControl(event.target)) return;
+    const point = local(event);
+    const world = worldPoint(point, graph.viewport);
+    const node = scene.nodes.get(cardTarget(event.target)) ?? hitTest(scene, world);
+    if (!node) return;
+    event.preventDefault();
+    if (!selected.includes(node.id)) choose([node.id]);
+    onContextMenu?.(node, point);
+  });
   surface.addEventListener('dblclick', (event) => {
     if (!canEdit() || canvasControl(event.target) || cardField(event.target)) return;
     const point = worldPoint(local(event), graph.viewport);

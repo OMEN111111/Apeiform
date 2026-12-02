@@ -57,7 +57,8 @@
           <section class="canvas-node-card" role="group">
             <header class="canvas-node-header">
               <span data-node-control="kind"></span>
-              <input data-node-control="title" data-label="nodeTitle" maxlength="100" autocomplete="off">
+              <span data-node-control="title-text" class="node-title-text" hidden></span>
+              <input data-node-control="title" data-label="nodeTitle" maxlength="100" autocomplete="off" hidden>
               <span data-node-control="rank" aria-hidden="true" hidden></span>
             </header>
             <div class="canvas-node-fields">
@@ -74,6 +75,53 @@
                 <div class="node-field-pair">
                   <label><span data-i18n="count"></span><input data-node-control="count" type="number" min="1" max="8" step="1" required></label>
                   <label data-node-control="scenario-label"><span data-i18n="scenario"></span><select data-node-control="scenario"></select></label>
+                </div>
+                <div data-node-control="image-params" class="node-field-pair image-params-grid" hidden>
+                  <label><span data-i18n="aspectRatio"></span><select data-node-control="aspect-ratio">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="1:1">1:1</option>
+                    <option value="16:9">16:9</option>
+                    <option value="9:16">9:16</option>
+                    <option value="4:3">4:3</option>
+                    <option value="3:4">3:4</option>
+                    <option value="3:2">3:2</option>
+                    <option value="2:3">2:3</option>
+                    <option value="21:9">21:9</option>
+                  </select></label>
+                  <label><span data-i18n="imageSize"></span><select data-node-control="size">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="1K">1K</option>
+                    <option value="2K">2K</option>
+                    <option value="4K">4K</option>
+                    <option value="1024x1024">1024×1024</option>
+                    <option value="1024x1536">1024×1536</option>
+                    <option value="1536x1024">1536×1024</option>
+                    <option value="1280x720">1280×720</option>
+                    <option value="720x1280">720×1280</option>
+                    <option value="2048x2048">2048×2048</option>
+                    <option value="__custom__" data-i18n="paramCustom"></option>
+                  </select><input data-node-control="size-custom" data-label="imageSize" placeholder="1024x1024" maxlength="24" autocomplete="off" hidden></label>
+                  <label><span data-i18n="outputFormat"></span><select data-node-control="output-format">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="jpeg">JPEG</option>
+                    <option value="png">PNG</option>
+                    <option value="webp">WebP</option>
+                  </select></label>
+                  <label><span data-i18n="imageQuality"></span><select data-node-control="quality">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="auto">auto</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="standard">standard</option>
+                    <option value="hd">hd</option>
+                  </select></label>
+                  <label><span data-i18n="seed"></span><input data-node-control="seed" type="number" step="1" min="0" max="2147483647" data-placeholder="paramRandom"></label>
+                  <label><span data-i18n="watermark"></span><select data-node-control="watermark">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="false" data-i18n="paramOff"></option>
+                    <option value="true" data-i18n="paramOn"></option>
+                  </select></label>
                 </div>
                 <div data-node-control="workflow" class="node-fields" hidden></div>
               </div>
@@ -94,6 +142,11 @@
             <h2 data-i18n="registeredWorkflows"></h2>
             <div id="registered-workflow-list"></div>
           </section>
+        </div>
+        <div id="node-context-menu" class="node-context-menu" data-canvas-control role="menu" hidden>
+          <button type="button" class="quiet" role="menuitem" data-node-action="rename" data-i18n="renameNode"></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="toggle-collapse" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="delete" data-i18n="removeNodes"></button>
         </div>
       </div>
       <header class="canvas-tools">
@@ -187,6 +240,8 @@
     <span id="project-path" class="project-path"></span>
   </footer>
 
+  <div id="asset-hover-tooltip" class="asset-hover-tooltip" role="tooltip" hidden></div>
+
   <dialog id="create-dialog">
     <form id="project-create-form">
       <h2 data-i18n="newProject"></h2>
@@ -273,7 +328,17 @@
     <button id="provider-back" type="button" class="quiet channel-back" data-i18n="backToChannels" hidden></button>
     <form id="provider-form" hidden>
       <h3 id="provider-editor-title"></h3>
-      <button id="provider-openai-preset" type="button" class="secondary" data-i18n="openAiPreset"></button>
+      <label id="provider-preset-field" class="provider-preset-field" hidden>
+        <span data-i18n="apiKeyPreset"></span>
+        <select id="provider-preset">
+          <option value="custom" data-i18n="presetCustom"></option>
+          <option value="aliyun" data-i18n="presetAliyun"></option>
+          <option value="qwen" data-i18n="presetQwen"></option>
+          <option value="bytedance" data-i18n="presetBytedance"></option>
+          <option value="openai" data-i18n="presetOpenai"></option>
+          <option value="google" data-i18n="presetGoogle"></option>
+        </select>
+      </label>
       <div class="provider-grid">
         <label><span data-i18n="providerName"></span><input id="provider-name" maxlength="100" required></label>
         <label id="provider-api-kind"><span data-i18n="kind"></span><select id="provider-kind"><option value="json-api" data-i18n="customApi"></option><option value="comfy-v2" data-i18n="comfyCloudTrial"></option></select></label>

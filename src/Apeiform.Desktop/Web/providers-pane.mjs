@@ -12,10 +12,135 @@ const option = (value, label) => new Option(label, value);
 const openAiEndpoint = /^https:\/\/api\.openai\.com\/?$/i;
 const openAiImages = (endpoint, submitPath) => openAiEndpoint.test(endpoint) && submitPath === 'v1/images/generations';
 
+export const apiKeyPresets = {
+  aliyun: {
+    name: '阿里云百炼',
+    url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/',
+    header: 'Authorization',
+    submitPath: 'images/generations',
+    modelsPath: 'models',
+    modelListPath: '/data',
+    resultPath: '/data',
+    resultExtension: '.png',
+    resultDataKey: 'b64_json',
+    resultUrlKey: 'url',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      prompt: '{{prompt}}',
+      n: '{{count}}',
+      size: '{{size|1024x1024}}',
+    }, null, 2),
+    models: 'wan2.7-image | 万相 2.7\nwan2.6-t2i | 万相 2.6',
+  },
+  qwen: {
+    name: '通义千问图像',
+    url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/',
+    header: 'Authorization',
+    submitPath: 'images/generations',
+    modelsPath: 'models',
+    modelListPath: '/data',
+    resultPath: '/data',
+    resultExtension: '.png',
+    resultDataKey: 'b64_json',
+    resultUrlKey: 'url',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      prompt: '{{prompt}}',
+      n: '{{count}}',
+      size: '{{size|1024x1024}}',
+    }, null, 2),
+    models: 'qwen-image-3.0 | 千问图像 3.0\nqwen-image-2.1-pro | 千问图像 2.1 Pro',
+  },
+  bytedance: {
+    name: '火山方舟',
+    url: 'https://ark.cn-beijing.volces.com/api/v3/',
+    header: 'Authorization',
+    submitPath: 'images/generations',
+    modelsPath: 'models',
+    modelListPath: '/data',
+    resultPath: '/data',
+    resultExtension: '.jpeg',
+    resultDataKey: 'b64_json',
+    resultUrlKey: 'url',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      prompt: '{{prompt}}',
+      size: '{{size|1K}}',
+      response_format: 'b64_json',
+      output_format: '{{outputFormat|jpeg}}',
+      watermark: '{{watermark|false}}',
+    }, null, 2),
+    models: 'doubao-seedream-5-5-261028 | Seedream 5.5\ndoubao-seedream-5-0-flash-260915 | Seedream 5.0 Flash',
+  },
+  openai: {
+    name: 'OpenAI Images',
+    url: 'https://api.openai.com/',
+    header: 'Authorization',
+    submitPath: 'v1/images/generations',
+    modelsPath: 'v1/models',
+    modelListPath: '/data',
+    resultPath: '/data',
+    resultExtension: '.png',
+    resultDataKey: 'b64_json',
+    resultUrlKey: 'url',
+    currency: 'USD',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      prompt: '{{prompt}}',
+      n: '{{count}}',
+      size: '{{size|1024x1024}}',
+      quality: '{{quality}}',
+      output_format: '{{outputFormat|png}}',
+    }, null, 2),
+    models: 'gpt-image-1 | GPT Image 1',
+  },
+  google: {
+    name: 'Google AI Studio',
+    url: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    header: 'Authorization',
+    submitPath: 'images/generations',
+    modelsPath: 'models',
+    modelListPath: '/data',
+    resultPath: '/data',
+    resultExtension: '.png',
+    resultDataKey: 'b64_json',
+    resultUrlKey: 'url',
+    currency: 'USD',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      prompt: '{{prompt}}',
+      n: '{{count}}',
+      response_format: 'b64_json',
+    }, null, 2),
+    models: 'gemini-2.5-flash-image | Gemini 2.5 Flash Image\ngemini-3-pro-image-preview | Gemini 3 Pro Image',
+  },
+};
+
+function defaultApiMapping(category) {
+  const isImage = category === 'image';
+  return {
+    header: 'Authorization',
+    submitPath: isImage ? 'images/generations' : 'generations',
+    modelsPath: 'models',
+    modelListPath: '/data',
+    resultPath: '/data',
+    resultExtension: category === 'model' ? '.glb' : category === 'video' ? '.mp4' : '.png',
+    resultDataKey: 'b64_json',
+    resultUrlKey: 'url',
+    currency: '',
+    requestTemplate: JSON.stringify(isImage
+      ? { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}', size: '{{size|1024x1024}}', output_format: '{{outputFormat|png}}' }
+      : { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}' }, null, 2),
+  };
+}
+
 export function createProvidersPane({ byId, text, call, openDialog, onChange }) {
   let profiles = [], editing, pending = false, discovered = [], confirmingDelete = false;
   let workflows = [], workflowId = null;
-  let category = 'image', method = null;
+  let category = 'image', method = null, nameAuto = false;
   const get = (id) => byId(`provider-${id}`);
   const val = (id) => get(id).value;
   const categories = [...document.querySelectorAll('[data-channel-category]')];
@@ -98,16 +223,43 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
       return;
     }
     load(id);
-    get('name').focus();
+    if (!id && method === 'api') get('url').focus();
+    else get('name').focus();
+  }
+
+  function applyApiDefaults(presetKey = 'custom', { focusCredential = false } = {}) {
+    const preset = presetKey === 'custom' ? null : apiKeyPresets[presetKey];
+    const defaults = preset ?? defaultApiMapping(category);
+    nameAuto = !preset;
+    get('name').value = preset?.name ?? '';
+    get('kind').value = 'json-api';
+    get('url').value = preset?.url ?? '';
+    get('header').value = defaults.header;
+    get('submit-path').value = defaults.submitPath;
+    get('template').value = defaults.requestTemplate;
+    get('result-path').value = defaults.resultPath;
+    get('extension').value = defaults.resultExtension;
+    get('result-data').value = defaults.resultDataKey;
+    get('result-url').value = defaults.resultUrlKey;
+    get('models-path').value = defaults.modelsPath;
+    get('model-list').value = defaults.modelListPath;
+    get('currency').value = defaults.currency ?? '';
+    get('models').value = preset?.models ?? '';
+    get('custom').open = false;
+    get('auth').open = false;
+    get('model-config').open = false;
+    renderMode();
+    if (focusCredential) get('credential').focus();
   }
 
   function load(id) {
     editing = profiles.find((profile) => profile.id === id && profile.category === category);
     confirmingDelete = false;
+    nameAuto = !editing;
     get('remove').textContent = text('removeProvider');
     get('remove').hidden = !editing;
     get('editor-title').textContent = text(methodLabel[method]);
-    get('openai-preset').hidden = !!editing || method !== 'api' || category !== 'image';
+    get('preset').value = 'custom';
     get('check').disabled = !editing;
     get('clear-label').hidden = !editing?.hasCredential;
     get('clear-secret').checked = false;
@@ -147,6 +299,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     get('balance-low').value = editing?.api?.lowBalanceThreshold ?? '';
     get('prices').value = (editing?.models ?? []).filter((model) => model.price)
       .map(({ id, price }) => `${id} | ${price.currency} | ${price.perOutput} | ${price.version} | ${price.source}`).join('\n');
+    if (!editing && keyMode) applyApiDefaults('custom');
     discovered = [];
     get('use-models').hidden = true;
     workflows = ['comfyui', 'comfy-v2'].includes(editing?.kind) ? structuredClone(editing.models) : [];
@@ -157,6 +310,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
 
   function renderMode() {
     const kind = adapter();
+    get('preset-field').hidden = !!editing || method !== 'api' || category !== 'image' || kind !== 'json-api';
     get('comfy').hidden = kind === 'json-api';
     get('custom').hidden = kind !== 'json-api';
     get('model-config').hidden = kind !== 'json-api';
@@ -253,24 +407,20 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
       get('login-feedback').hidden = false;
     }));
   }
-  get('openai-preset').addEventListener('click', () => {
-    if (editing || pending || category !== 'image' || method !== 'api') return;
-    get('name').value = 'OpenAI Images';
-    get('kind').value = 'json-api';
-    get('url').value = 'https://api.openai.com/';
-    get('header').value = 'Authorization';
-    get('submit-path').value = 'v1/images/generations';
-    get('template').value = JSON.stringify({ model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}', output_format: 'png' }, null, 2);
-    get('result-path').value = '/data';
-    get('extension').value = '.png';
-    get('result-data').value = 'b64_json';
-    get('models-path').value = 'v1/models';
-    get('model-list').value = '/data';
-    get('custom').open = false;
-    renderMode();
-    get('credential').focus();
+  get('preset').addEventListener('change', () => {
+    if (editing || pending || method !== 'api' || adapter() !== 'json-api') return;
+    const key = val('preset');
+    applyApiDefaults(key, { focusCredential: key !== 'custom' });
   });
-  for (const id of ['url', 'submit-path']) get(id).addEventListener('input', updateOpenAiHelp);
+  get('name').addEventListener('input', () => { nameAuto = !val('name').trim(); });
+  get('url').addEventListener('input', () => {
+    updateOpenAiHelp();
+    if (!editing && nameAuto) {
+      try { get('name').value = new URL(val('url').trim()).hostname; }
+      catch { get('name').value = ''; }
+    }
+  });
+  get('submit-path').addEventListener('input', updateOpenAiHelp);
   get('kind').addEventListener('change', () => {
     renderMode();
     if (adapter() === 'comfy-v2') {
@@ -278,7 +428,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
       get('header').value = 'Authorization';
     } else if (val('url') === 'https://cloud.comfy.org/') {
       get('url').value = '';
-      get('header').value = '';
+      get('header').value = method === 'api' ? 'Authorization' : '';
     }
   });
   get('managed').addEventListener('change', () => { get('managed-fields').hidden = !get('managed').checked; });
@@ -370,8 +520,8 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
       const profile = { id: editing?.id ?? empty, revision: editing?.revision ?? empty,
         name: val('name').trim(), kind, category, endpoint: val('url').trim(),
         header, hasCredential: editing?.hasCredential ?? false, models, api, managed };
-      const bearer = kind === 'comfy-v2' || (openAiEndpoint.test(profile.endpoint) && header?.toLowerCase() === 'authorization');
-      const credential = entered && bearer && !entered.startsWith('Bearer ') ? `Bearer ${entered}` : entered || null;
+      const bearer = kind === 'comfy-v2' || (method === 'api' && header?.toLowerCase() === 'authorization');
+      const credential = entered && bearer && !/^(Bearer|Basic|Token)\s+/i.test(entered) ? `Bearer ${entered}` : entered || null;
       const saved = await call('providers.save', { profile, credential, clearCredential: get('clear-secret').checked });
       get('credential').value = '';
       await refresh();

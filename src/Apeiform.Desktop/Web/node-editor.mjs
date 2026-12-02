@@ -35,10 +35,14 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     const card = template.content.firstElementChild.cloneNode(true);
     const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
     const id = initialNode.id;
-    const kind = field('kind'), title = field('title'), rank = field('rank');
+    const kind = field('kind'), titleText = field('title-text'), title = field('title'), rank = field('rank');
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
     const channel = field('channel'), model = field('model'), count = field('count'), scenario = field('scenario');
+    const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
+    const sizeSelect = field('size'), sizeCustom = field('size-custom'), outputFormat = field('output-format');
+    const quality = field('quality'), seedInput = field('seed'), watermarkSelect = field('watermark');
     const workflow = field('workflow'), media = field('image'), details = field('detail'), error = field('error');
+    const resizeHandle = field('resize');
     const assetNode = initialNode.kind === 'asset';
     const generatorNode = initialNode.kind === 'generator';
     const previewNode = assetNode || initialNode.kind === 'task-output';
@@ -53,9 +57,24 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
 
     let current, assets, focusEdit, editable, workflowModel, displayedParameters, mediaUrl;
     let geometry = '';
+    let renaming = false, titleBeforeRename = null;
     function setError(message = '') {
       error.textContent = message;
       error.hidden = !message;
+    }
+
+    function updateTitleDisplay() {
+      const latest = getNode(id) ?? current;
+      const info = assets?.get(latest?.assetId);
+      if (renaming) {
+        titleText.hidden = true;
+        title.hidden = false;
+      } else {
+        const display = latest?.title || info?.name || '';
+        if (titleText.textContent !== display) titleText.textContent = display;
+        titleText.hidden = !display;
+        title.hidden = true;
+      }
     }
 
     function setEditable(force = false) {
@@ -84,6 +103,36 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       setOptions(scenario, scenarios.map(([id, key]) => [id, text(key)]), settings.scenario ?? 'success');
       field('scenario-label').hidden = !simulated;
       if (count.valueAsNumber !== settings.count && (document.activeElement !== count || count.validity.valid)) count.value = settings.count;
+      const showImageParams = settings.category === 'image' && !selected?.workflow;
+      imageParams.hidden = !showImageParams;
+      if (showImageParams) {
+        let parsed = {};
+        try { parsed = JSON.parse(settings.parameters ?? '{}') || {}; } catch { parsed = {}; }
+        aspectRatio.value = typeof parsed.aspectRatio === 'string' ? parsed.aspectRatio : '';
+        const savedSize = typeof parsed.size === 'string' ? parsed.size : '';
+        const presetSize = [...sizeSelect.options].some((opt) => opt.value && opt.value !== '__custom__' && opt.value === savedSize);
+        if (document.activeElement === sizeCustom || (sizeSelect.value === '__custom__' && !savedSize && card.contains(document.activeElement))) {
+          sizeSelect.value = '__custom__';
+          sizeCustom.hidden = false;
+        } else if (!savedSize) {
+          sizeSelect.value = '';
+          sizeCustom.hidden = true;
+          sizeCustom.value = '';
+        } else if (presetSize) {
+          sizeSelect.value = savedSize;
+          sizeCustom.hidden = true;
+        } else {
+          sizeSelect.value = '__custom__';
+          sizeCustom.hidden = false;
+          sizeCustom.value = savedSize;
+        }
+        outputFormat.value = typeof parsed.outputFormat === 'string' ? parsed.outputFormat : '';
+        quality.value = typeof parsed.quality === 'string' ? parsed.quality : '';
+        if (document.activeElement !== seedInput) {
+          seedInput.value = Number.isInteger(parsed.seed) ? String(parsed.seed) : '';
+        }
+        watermarkSelect.value = parsed.watermark === true ? 'true' : parsed.watermark === false ? 'false' : '';
+      }
       const parameters = settings.parameters ?? null;
       if ((workflowModel !== selected || displayedParameters !== parameters) && !workflow.contains(composing)) {
         try { renderWorkflowParameters(workflow, selected, parameters); }
@@ -103,8 +152,10 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       kind.title = caption;
       if (kind.textContent !== caption) kind.textContent = caption;
       card.setAttribute('aria-label', caption);
-      if (composing !== title && title.value.trim() !== (node.title ?? '')) title.value = node.title ?? '';
+      if (!renaming && title.value.trim() !== (node.title ?? '')) title.value = node.title ?? '';
       title.placeholder = info?.name || caption;
+      updateTitleDisplay();
+      if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
       if (assetNode) {
         setOptions(assetSelect, [['', text('chooseProjectAsset')], ...[...assets.values()].map((asset) => [asset.assetId, asset.name])], node.assetId ?? '');
@@ -138,14 +189,83 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       if (Object.entries(patch).some(([key, value]) => settings[key] !== value)) apply({ generator: { ...settings, ...patch } }, control);
     }
 
+    function beginRename() {
+      if (!canEdit()) return;
+      renaming = true;
+      titleBeforeRename = current?.title ?? null;
+      title.value = current?.title ?? '';
+      updateTitleDisplay();
+      title.focus({ preventScroll: true });
+      title.select();
+    }
+
+    function endRename(commitChange) {
+      if (!renaming) return;
+      renaming = false;
+      if (!commitChange) {
+        title.value = titleBeforeRename ?? '';
+        apply({ title: titleBeforeRename }, title);
+      } else {
+        apply({ title: title.value.trim() || null }, title);
+      }
+      updateTitleDisplay();
+    }
+
+    function collectImageParameters() {
+      const next = {};
+      if (aspectRatio.value) next.aspectRatio = aspectRatio.value;
+      const sizeVal = sizeSelect.value === '__custom__' ? sizeCustom.value.trim() : sizeSelect.value;
+      if (sizeVal) next.size = sizeVal;
+      if (outputFormat.value) next.outputFormat = outputFormat.value;
+      if (quality.value) next.quality = quality.value;
+      const seedRaw = seedInput.value.trim();
+      if (seedRaw !== '') {
+        const parsedSeed = Number(seedRaw);
+        if (!Number.isInteger(parsedSeed) || parsedSeed < 0 || parsedSeed > 2147483647) {
+          setError(text('invalidNodeSeed'));
+          return undefined;
+        }
+        next.seed = parsedSeed;
+      }
+      if (watermarkSelect.value === 'true') next.watermark = true;
+      else if (watermarkSelect.value === 'false') next.watermark = false;
+      setError();
+      return Object.keys(next).length ? JSON.stringify(next) : null;
+    }
+
+    function applyImageParameters(control) {
+      if (!canEdit()) return;
+      const parameters = collectImageParameters();
+      if (parameters === undefined) return;
+      updateGenerator({ parameters }, control);
+    }
+
     card.addEventListener('focusin', () => { focusEdit = {}; });
     card.addEventListener('compositionstart', (event) => { composing = event.target; });
     card.addEventListener('compositionend', () => { composing = null; }, true);
     card.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
         event.preventDefault();
+        if (renaming) endRename(false);
         stage.focus({ preventScroll: true });
       }
+    });
+    title.addEventListener('keydown', (event) => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        endRename(true);
+        stage.focus({ preventScroll: true });
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        endRename(false);
+        stage.focus({ preventScroll: true });
+      }
+    });
+    title.addEventListener('blur', () => {
+      if (renaming && composing !== title) endRename(true);
     });
     for (const eventName of ['input', 'compositionend']) {
       title.addEventListener(eventName, (event) => { if (!event.isComposing) apply({ title: title.value.trim() || null }, title); });
@@ -157,6 +277,38 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
           setError();
           updateGenerator({ parameters: displayedParameters }, event.target);
         } catch { setError(text('invalidNodeParameter')); }
+      });
+    }
+    if (generatorNode) {
+      for (const select of [aspectRatio, outputFormat, quality, watermarkSelect]) {
+        select.addEventListener('change', () => applyImageParameters(select));
+      }
+      sizeSelect.addEventListener('change', () => {
+        if (sizeSelect.value === '__custom__') {
+          sizeCustom.hidden = false;
+          sizeCustom.focus({ preventScroll: true });
+        } else {
+          sizeCustom.hidden = true;
+          sizeCustom.value = '';
+          applyImageParameters(sizeSelect);
+        }
+      });
+      sizeCustom.addEventListener('input', () => applyImageParameters(sizeCustom));
+      sizeCustom.addEventListener('blur', () => {
+        if (sizeSelect.value === '__custom__' && !sizeCustom.value.trim()) {
+          sizeSelect.value = '';
+          sizeCustom.hidden = true;
+          applyImageParameters(sizeSelect);
+        }
+      });
+      seedInput.addEventListener('input', () => applyImageParameters(seedInput));
+      seedInput.addEventListener('blur', () => {
+        if (seedInput.value.trim() === '') return;
+        const n = Number(seedInput.value.trim());
+        if (!Number.isInteger(n) || n < 0 || n > 2147483647) {
+          seedInput.value = '';
+          applyImageParameters(seedInput);
+        }
       });
     }
     assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
@@ -179,8 +331,15 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     layer.append(card);
     setEditable();
     return {
-      card, setEditable, sync,
-      focus() { title.focus({ preventScroll: true }); title.select(); },
+      card, setEditable, sync, beginRename,
+      focus() {
+        if (initialNode.kind === 'text') {
+          prompt.focus({ preventScroll: true });
+          prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+        } else if (assetNode) assetSelect.focus({ preventScroll: true });
+        else if (generatorNode) channel.focus({ preventScroll: true });
+        else card.focus?.({ preventScroll: true });
+      },
       place(rect, order, selected) {
         const next = `${rect.x},${rect.y},${rect.width},${rect.height},${order}`;
         if (geometry !== next) {
@@ -193,9 +352,9 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
         if (rank.textContent !== String(selected ?? '')) {
           rank.textContent = String(selected ?? '');
           rank.hidden = !selected;
-          card.dataset.selected = !!selected;
-          field('resize').hidden = !selected || !previewNode;
+          card.dataset.selected = String(!!selected);
         }
+        if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!current?.collapsed;
       },
     };
   }
@@ -252,5 +411,6 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     isComposing: () => composing !== null,
     setEditable() { for (const view of views.values()) view.setEditable(); },
     focus(id) { views.get(id)?.focus(); },
+    beginRename(id) { views.get(id)?.beginRename(); },
   };
 }

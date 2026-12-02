@@ -28,6 +28,10 @@ internal sealed class ProviderExecution(string dataDirectory, ProviderRegistry r
             ComfyWorkflow.ApplyParameters(graph, model.Bindings ?? [], settings.Parameters);
             definition = graph.ToJsonString();
         }
+        else if (profile.Api is not null)
+        {
+            _ = CustomJsonApi.ParseParameters(settings.Parameters);
+        }
         return new(profile.Id, profile.Revision, profile.Name, profile.Kind, model.Name, definition, profile.Api?.Currency ?? model.Price?.Currency, model.Price);
     }
 
@@ -113,13 +117,14 @@ internal sealed class ProviderExecution(string dataDirectory, ProviderRegistry r
                 case ProviderOperation.Submit when cloud is not null:
                     return new(Id: await cloud.Submit(request!, task.TaskId, lifetime).ConfigureAwait(false));
                 case ProviderOperation.Submit:
-                    var submission = await api!.Submit(request!, lifetime).ConfigureAwait(false);
+                    string? submitExt = CustomJsonApi.ResolveOutputExtension(task.Settings.Parameters, account.Profile.Api!.ResultExtension);
+                    var submission = await api!.Submit(request!, lifetime, submitExt).ConfigureAwait(false);
                     return new(Id: submission.Id, Result: submission.Result);
                 case ProviderOperation.Poll:
                     var result = comfy is not null
                         ? await comfy.Poll(task.RemoteTaskId!, JsonNode.Parse(task.ExecutionWorkflow!)!, task.Settings.Count, lifetime).ConfigureAwait(false)
                         : cloud is not null ? await cloud.Poll(task, lifetime).ConfigureAwait(false)
-                        : await api!.Poll(task.RemoteTaskId!, lifetime).ConfigureAwait(false);
+                        : await api!.Poll(task.RemoteTaskId!, lifetime, CustomJsonApi.ResolveOutputExtension(task.Settings.Parameters, account.Profile.Api!.ResultExtension)).ConfigureAwait(false);
                     return new(Result: result);
                 case ProviderOperation.Cancel when cloud is not null:
                     var status = await cloud.Cancel(task.RemoteTaskId!, lifetime).ConfigureAwait(false);
