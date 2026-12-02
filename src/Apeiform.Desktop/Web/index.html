@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://media.apeiform.local.invalid; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
   <title>Apeiform</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.mjs"></script>
 </head>
@@ -57,6 +58,11 @@
           <section class="canvas-node-card" role="group">
             <header class="canvas-node-header">
               <span data-node-control="kind"></span>
+              <select data-node-control="text-role" hidden>
+                <option value="normal" data-i18n="textRoleNormal"></option>
+                <option value="positive" data-i18n="textRolePositive"></option>
+                <option value="negative" data-i18n="textRoleNegative"></option>
+              </select>
               <span data-node-control="title-text" class="node-title-text" hidden></span>
               <input data-node-control="title" data-label="nodeTitle" maxlength="100" autocomplete="off" hidden>
               <span data-node-control="rank" aria-hidden="true" hidden></span>
@@ -146,6 +152,15 @@
         <div id="node-context-menu" class="node-context-menu" data-canvas-control role="menu" hidden>
           <button type="button" class="quiet" role="menuitem" data-node-action="rename" data-i18n="renameNode"></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="toggle-collapse" hidden></button>
+          <div class="image-menu-divider" data-image-menu-divider hidden></div>
+          <button type="button" class="quiet" role="menuitem" data-node-action="img-preview" data-i18n="previewImage" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="img-edit" data-i18n="editImageNl" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="img-mask" data-i18n="maskEditor" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="img-upscale" data-i18n="upscaleImage" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="img-outpaint" data-i18n="outpaintImage" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="img-bgremove" data-i18n="removeBackground" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="img-convert" data-i18n="convertFormat" hidden></button>
+          <div class="image-menu-divider"></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="delete" data-i18n="removeNodes"></button>
         </div>
       </div>
@@ -161,6 +176,7 @@
         <button id="add-node" type="button" class="icon-button compact" aria-controls="node-picker" aria-expanded="false" data-label="addNode" data-title="addNode">+</button>
         <div id="selection-tools" class="selection-tools" hidden>
           <span id="selection-count"></span>
+          <button id="compare-images" type="button" class="quiet" data-i18n="compareImages" hidden></button>
           <button id="group-nodes" type="button" class="quiet" data-i18n="groupNodes"></button>
           <button id="multiview-nodes" type="button" class="quiet" data-i18n="multiView"></button>
           <button id="collapse-group" type="button" class="quiet" data-i18n="collapseGroup"></button>
@@ -281,6 +297,7 @@
       <label data-i18n="autoSave" for="setting-auto-save"></label>
       <input id="setting-auto-save" type="number" min="0" max="3600" step="1" required>
       <p class="subtle" data-i18n="autoSaveHint"></p>
+      <label class="check-label"><input id="setting-edit-aux-nodes" type="checkbox"><span data-i18n="createEditAuxNodes"></span></label>
       <button id="settings-providers" type="button" class="secondary" data-i18n="generationChannels"></button>
       <div class="dialog-actions">
         <button type="button" class="quiet" data-dismiss="settings-dialog" data-i18n="cancel"></button>
@@ -367,7 +384,10 @@
           <button id="provider-remove-flow" type="button" class="quiet" data-i18n="removeWorkflow"></button>
         </div>
         <input id="provider-import-flow" type="file" accept="application/json,.json" multiple hidden>
-        <button id="provider-browse-flows" type="button" class="secondary" data-i18n="browseRemoteWorkflows" hidden></button>
+        <div class="workflow-actions-row">
+          <button id="provider-browse-flows" type="button" class="secondary" data-i18n="browseRemoteWorkflows" hidden></button>
+          <button id="provider-sync-schema" type="button" class="secondary" data-i18n="syncWorkflowSchema"></button>
+        </div>
         <div id="provider-select-flows" class="provider-fields" hidden>
           <label for="provider-remote-flow-list" data-i18n="remoteWorkflows"></label>
           <select id="provider-remote-flow-list" multiple size="4"></select>
@@ -381,7 +401,10 @@
         <div id="provider-workflow-bindings"></div>
         <details id="provider-managed-section">
           <summary data-i18n="managedInstance"></summary>
-          <label class="check-label"><input id="provider-managed" type="checkbox"><span data-i18n="manageLocally"></span></label>
+          <div class="workflow-actions-row">
+            <label class="check-label"><input id="provider-managed" type="checkbox"><span data-i18n="manageLocally"></span></label>
+            <button id="provider-detect-comfy" type="button" class="quiet" data-i18n="detectLocalComfy"></button>
+          </div>
           <div id="provider-managed-fields" class="provider-grid" hidden>
             <label><span data-i18n="pythonPath"></span><input id="provider-python" spellcheck="false"></label>
             <label><span data-i18n="mainPath"></span><input id="provider-main" spellcheck="false"></label>
@@ -470,6 +493,202 @@
       <tbody id="cost-summary-rows"></tbody>
     </table>
     <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>
+  </dialog>
+
+  <dialog id="image-compare-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 id="image-compare-title" data-i18n="previewImage"></h2>
+      <button type="button" class="icon-button" data-dismiss="image-compare-dialog" data-label="close">×</button>
+    </header>
+    <div id="compare-mode-bar" class="image-tool-bar" hidden>
+      <button type="button" class="secondary" data-compare-mode="side" aria-pressed="true" data-i18n="compareSideBySide"></button>
+      <button type="button" class="secondary" data-compare-mode="slider" aria-pressed="false" data-i18n="compareSlider"></button>
+      <input id="compare-slider-range" type="range" min="0" max="100" value="50" hidden>
+    </div>
+    <div id="compare-stage" class="image-stage-box"></div>
+    <p id="compare-meta" class="subtle"></p>
+    <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>
+  </dialog>
+
+  <dialog id="mask-editor-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="maskEditor"></h2>
+      <button type="button" class="icon-button" data-dismiss="mask-editor-dialog" data-label="close">×</button>
+    </header>
+    <div class="image-tool-bar">
+      <button type="button" class="secondary" data-mask-tool="brush" aria-pressed="true" data-i18n="maskToolBrush"></button>
+      <button type="button" class="secondary" data-mask-tool="eraser" aria-pressed="false" data-i18n="maskToolEraser"></button>
+      <button type="button" class="secondary" data-mask-tool="rect" aria-pressed="false" data-i18n="maskToolRect"></button>
+      <button type="button" class="secondary" data-mask-tool="polygon" aria-pressed="false" data-i18n="maskToolPolygon"></button>
+      <button type="button" class="secondary" data-mask-tool="lasso" aria-pressed="false" data-i18n="maskToolLasso"></button>
+      <button type="button" class="secondary" data-mask-tool="color" aria-pressed="false" data-i18n="maskToolColor"></button>
+      <button id="mask-finish-poly" type="button" class="secondary" data-i18n="maskFinishPoly" hidden></button>
+      <button id="mask-undo" type="button" class="quiet" data-i18n="undo"></button>
+      <button id="mask-redo" type="button" class="quiet" data-i18n="redo"></button>
+      <button id="mask-invert" type="button" class="quiet" data-i18n="maskInvert"></button>
+      <button id="mask-clear" type="button" class="quiet" data-i18n="maskClear"></button>
+    </div>
+    <div class="image-workspace-grid">
+      <div class="image-stage-box">
+        <div class="mask-canvas-wrap">
+          <canvas id="mask-base-canvas"></canvas>
+          <canvas id="mask-overlay-canvas" class="mask-overlay-canvas"></canvas>
+        </div>
+      </div>
+      <div class="image-controls-col">
+        <label><span data-i18n="maskBrushSize"></span><input id="mask-brush-size" type="range" min="4" max="120" value="28"></label>
+        <label><span data-i18n="maskTolerance"></span><input id="mask-tolerance" type="range" min="5" max="120" value="32"></label>
+        <label class="check-label"><input id="mask-create-node" type="checkbox"><span data-i18n="createEditAuxNodes"></span></label>
+        <p id="mask-status" class="subtle"></p>
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="mask-editor-dialog" data-i18n="cancel"></button>
+      <button id="mask-extract-btn" type="button" class="secondary" data-i18n="maskExtractNode"></button>
+      <button id="mask-save-btn" type="button" class="primary" data-i18n="maskSave"></button>
+    </div>
+  </dialog>
+
+  <dialog id="image-edit-dialog" class="image-dialog">
+    <form id="image-edit-form">
+      <h2 data-i18n="editImageNl"></h2>
+      <div class="image-workspace-grid">
+        <div class="image-stage-box"><img id="edit-source-preview" alt=""></div>
+        <div class="image-controls-col">
+          <label><span data-i18n="editInstruction"></span><textarea id="edit-instruction" rows="4" required></textarea></label>
+          <label><span data-i18n="editHistory"></span><select id="edit-history-select"></select></label>
+          <label><span data-i18n="editMaskOptional"></span>
+            <div class="folder-field">
+              <select id="edit-mask-select"></select>
+              <button id="edit-open-mask" type="button" class="secondary" data-i18n="maskEditor"></button>
+            </div>
+          </label>
+          <label><span data-i18n="channel"></span><select id="edit-channel"></select></label>
+          <label><span data-i18n="model"></span><select id="edit-model"></select></label>
+          <label class="check-label"><input id="edit-create-aux" type="checkbox"><span data-i18n="createEditAuxNodes"></span></label>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-dismiss="image-edit-dialog" data-i18n="cancel"></button>
+        <button id="edit-extract-btn" type="button" class="secondary" data-i18n="editExtractNodes"></button>
+        <button type="submit" class="primary" data-i18n="editSubmit"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="image-upscale-dialog" class="image-dialog">
+    <form id="image-upscale-form">
+      <h2 data-i18n="upscaleImage"></h2>
+      <div class="image-workspace-grid">
+        <div class="image-stage-box"><img id="upscale-source-preview" alt=""></div>
+        <div class="image-controls-col">
+          <label><span data-i18n="upscaleMode"></span><select id="upscale-mode">
+            <option value="traditional" data-i18n="upscaleTraditional"></option>
+            <option value="ai" data-i18n="upscaleAi"></option>
+            <option value="detail" data-i18n="upscaleDetail"></option>
+          </select></label>
+          <label><span data-i18n="upscaleTarget"></span><select id="upscale-target">
+            <option value="2x">2×</option>
+            <option value="4x">4×</option>
+            <option value="2k">2K (2048px)</option>
+            <option value="4k">4K (3840px)</option>
+            <option value="custom" data-i18n="paramCustom"></option>
+          </select></label>
+          <div class="node-field-pair">
+            <label>W<input id="upscale-width" type="number" min="16" max="8192" step="1" required></label>
+            <label>H<input id="upscale-height" type="number" min="16" max="8192" step="1" required></label>
+          </div>
+          <label class="check-label"><input id="upscale-keep-ratio" type="checkbox" checked><span data-i18n="upscaleKeepRatio"></span></label>
+          <div id="upscale-ai-fields" class="image-controls-col" hidden>
+            <label><span data-i18n="channel"></span><select id="upscale-channel"></select></label>
+            <label><span data-i18n="model"></span><select id="upscale-model"></select></label>
+            <label><span data-i18n="prompt"></span><input id="upscale-prompt"></label>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-dismiss="image-upscale-dialog" data-i18n="cancel"></button>
+        <button type="submit" class="primary" data-i18n="upscaleApply"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="image-outpaint-dialog" class="image-dialog">
+    <form id="image-outpaint-form">
+      <h2 data-i18n="outpaintImage"></h2>
+      <div class="image-workspace-grid">
+        <div class="image-stage-box"><canvas id="outpaint-preview-canvas"></canvas></div>
+        <div class="image-controls-col">
+          <div class="node-field-pair">
+            <label><span data-i18n="outpaintTop"></span><input id="outpaint-top" type="number" min="0" max="2048" value="0"></label>
+            <label><span data-i18n="outpaintRight"></span><input id="outpaint-right" type="number" min="0" max="2048" value="256"></label>
+            <label><span data-i18n="outpaintBottom"></span><input id="outpaint-bottom" type="number" min="0" max="2048" value="0"></label>
+            <label><span data-i18n="outpaintLeft"></span><input id="outpaint-left" type="number" min="0" max="2048" value="256"></label>
+          </div>
+          <label><span data-i18n="prompt"></span><textarea id="outpaint-prompt" rows="3"></textarea></label>
+          <label><span data-i18n="channel"></span><select id="outpaint-channel"></select></label>
+          <label><span data-i18n="model"></span><select id="outpaint-model"></select></label>
+          <p id="outpaint-dims" class="subtle"></p>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-dismiss="image-outpaint-dialog" data-i18n="cancel"></button>
+        <button type="submit" class="primary" data-i18n="outpaintApply"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="image-bgremove-dialog" class="image-dialog">
+    <form id="image-bgremove-form">
+      <h2 data-i18n="removeBackground"></h2>
+      <div class="image-workspace-grid">
+        <div class="image-stage-box"><canvas id="bgremove-preview-canvas"></canvas></div>
+        <div class="image-controls-col">
+          <label><span data-i18n="bgRemoveMode"></span><select id="bgremove-mode">
+            <option value="local" data-i18n="bgRemoveLocal"></option>
+            <option value="ai" data-i18n="bgRemoveAi"></option>
+          </select></label>
+          <div id="bgremove-local-fields" class="image-controls-col">
+            <p class="subtle" data-i18n="bgRemoveColorHint"></p>
+            <label><span data-i18n="maskTolerance"></span><input id="bgremove-tolerance" type="range" min="2" max="150" value="36"></label>
+            <label><span data-i18n="bgRemoveFeather"></span><input id="bgremove-feather" type="range" min="0" max="60" value="16"></label>
+          </div>
+          <div id="bgremove-ai-fields" class="image-controls-col" hidden>
+            <label><span data-i18n="channel"></span><select id="bgremove-channel"></select></label>
+            <label><span data-i18n="model"></span><select id="bgremove-model"></select></label>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-dismiss="image-bgremove-dialog" data-i18n="cancel"></button>
+        <button type="submit" class="primary" data-i18n="bgRemoveApply"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="image-convert-dialog" class="image-dialog">
+    <form id="image-convert-form">
+      <h2 data-i18n="convertFormat"></h2>
+      <div class="image-workspace-grid">
+        <div class="image-stage-box"><img id="convert-source-preview" alt=""></div>
+        <div class="image-controls-col">
+          <label><span data-i18n="convertTargetFormat"></span><select id="convert-format">
+            <option value="png">PNG</option>
+            <option value="jpeg">JPEG</option>
+            <option value="webp">WebP</option>
+            <option value="tiff">TIFF</option>
+            <option value="exr">EXR</option>
+          </select></label>
+          <label id="convert-quality-field" hidden><span data-i18n="convertQuality"></span><input id="convert-quality" type="range" min="10" max="100" value="92"></label>
+          <p id="convert-exr-warning" class="image-warning" data-i18n="convertExrWarning" hidden></p>
+          <p id="convert-meta" class="subtle"></p>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-dismiss="image-convert-dialog" data-i18n="cancel"></button>
+        <button type="submit" class="primary" data-i18n="convertApply"></button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

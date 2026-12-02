@@ -146,8 +146,10 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             ["{{count}}"] = JsonValue.Create(task.Settings.Count),
             ["{{requestId}}"] = JsonValue.Create(task.TaskId.ToString("D"))
         };
-        string[] text = task.Inputs.Where(input => input.Text is not null).Select(input => input.Text!).ToArray();
-        if (text.Length > 0) values["{{prompt}}"] = JsonValue.Create(string.Join("\n", text));
+        string[] positiveText = task.Inputs.Where(input => input.Text is not null && input.TextRole != "negative").Select(input => input.Text!).ToArray();
+        string[] negativeText = task.Inputs.Where(input => input.Text is not null && input.TextRole == "negative").Select(input => input.Text!).ToArray();
+        if (positiveText.Length > 0) values["{{prompt}}"] = JsonValue.Create(string.Join("\n", positiveText));
+        if (negativeText.Length > 0) values["{{negativePrompt}}"] = JsonValue.Create(string.Join("\n", negativeText));
 
         if (ParseParameters(task.Settings.Parameters) is { } parameters)
         {
@@ -212,7 +214,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 result = value.DeepClone();
                 return true;
             }
-            if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark")
+            if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark" or "negativePrompt")
             {
                 if (defaultText is not null)
                 {
@@ -247,6 +249,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             ("{{quality}}", "quality"),
             ("{{seed}}", "seed"),
             ("{{watermark}}", "watermark"),
+            ("{{negativePrompt}}", "negative_prompt"),
         ];
         foreach (var (placeholder, field) in overrides)
         {
@@ -254,7 +257,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 request[field] = val.DeepClone();
         }
 
-        if ((text.Length != 0 && !used.Contains("{{prompt}}")) ||
+        if ((positiveText.Length != 0 && !used.Contains("{{prompt}}")) ||
             Enumerable.Range(1, assets.Length).Any(index => !used.Contains($"{{{{asset:{index}}}}}")))
             throw new BackendException("api-input-unmapped", "Map all selected inputs to the request template.");
         return request;

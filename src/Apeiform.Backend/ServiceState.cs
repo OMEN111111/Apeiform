@@ -12,6 +12,7 @@ internal sealed class ServiceState
     private readonly GenerationScheduler _generation;
     private readonly ProviderRegistry _providers;
     private readonly ManagedComfy _managed;
+    private readonly string _stagingDirectory;
     private readonly Guid _instanceId = Guid.NewGuid();
     private readonly Queue<ServiceEvent> _events = new(EventLimit);
     private long _sequence;
@@ -21,6 +22,7 @@ internal sealed class ServiceState
         _recents = new(dataDirectory);
         _providers = new(dataDirectory);
         _managed = managed;
+        _stagingDirectory = Path.Combine(dataDirectory, "asset-staging");
         _generation = new(dataDirectory, _providers, managed, lifetime);
     }
 
@@ -41,7 +43,10 @@ internal sealed class ServiceState
                 "canvases.create" => CreateCanvas(RequirePayload<CreateCanvasRequest>(request)),
                 "canvases.save" => SaveCanvas(RequirePayload<SaveCanvasRequest>(request)),
                 "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
+                "assets.importBytes" => ImportAssetBytes(RequirePayload<ImportAssetBytesRequest>(request)),
+                "images.encodeRgba" => EncodeImageRgba(RequirePayload<EncodeImageRequest>(request)),
                 "providers.list" => WithoutPayload(request, _providers.List),
+                "providers.detectComfy" => WithoutPayload(request, ManagedComfy.DetectLocal),
                 "providers.save" => _providers.Save(RequirePayload<SaveProviderRequest>(request)),
                 "providers.delete" => _providers.Delete(RequirePayload<ProviderRequest>(request).Id),
                 "tasks.submit" => SubmitTasks(RequirePayload<SubmitGenerationRequest>(request)),
@@ -88,6 +93,27 @@ internal sealed class ServiceState
             return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
         try
         {
+            if (request.Method == "providers.nodeInfo")
+            {
+                var nodeInfoReq = RequirePayload<ProviderNodeInfoRequest>(request);
+                ProviderAccount nodeAccount;
+                if (nodeInfoReq.Id is Guid accountId)
+                    nodeAccount = _providers.Require(accountId);
+                else if (nodeInfoReq.Endpoint is { Length: > 0 } ep && Uri.TryCreate(ep, UriKind.Absolute, out Uri? uri) &&
+                    uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
+                    (uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback)))
+                    nodeAccount = new ProviderAccount(new ProviderProfile(Guid.Empty, Guid.Empty, "ComfyUI", "comfyui", "image",
+                        uri.AbsoluteUri.TrimEnd('/') + "/", null, false, []), null);
+                else
+                    throw ProviderRegistry.Invalid("Enter a valid ComfyUI endpoint to read node options.");
+
+                if (nodeAccount.Profile.Kind != "comfyui")
+                    throw new BackendException("workflow-library-unavailable", "Use a local or HTTP ComfyUI instance to read node options.");
+                using var nodeDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                nodeDeadline.CancelAfter(TimeSpan.FromSeconds(12));
+                var specs = await new ComfyWorkflow(new ProviderHttp(nodeAccount)).ReadNodeInfo(nodeInfoReq.ClassTypes ?? [], nodeDeadline.Token).ConfigureAwait(false);
+                return WireResponse.Success(request.RequestId, specs);
+            }
             var workflowFile = request.Method == "providers.readWorkflow" ? RequirePayload<ProviderWorkflowFileRequest>(request) : null;
             ProviderAccount account = _providers.Require(workflowFile?.Id ?? RequirePayload<ProviderRequest>(request).Id);
             if (request.Method == "providers.start") return WireResponse.Success(request.RequestId, await _managed.Start(account, token).ConfigureAwait(false));
@@ -151,6 +177,56 @@ internal sealed class ServiceState
         using var project = ProjectStore.Open(RequireText(request.ManifestPath));
         project.ImportAsset(RequireText(request.SourcePath), RequireText(request.Kind));
         return RecordChange(project.GetSnapshot(), "asset.imported");
+    }
+
+    private ImportAssetBytesResult ImportAssetBytes(ImportAssetBytesRequest request)
+    {
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(RequireText(request.DataBase64)); }
+        catch (FormatException) { throw new BackendException("invalid-payload", "Asset image payload is not valid Base64."); }
+        if (bytes.Length == 0 || bytes.Length > ProviderHttp.AssetLimit)
+            throw new BackendException("invalid-payload", "Asset payload must be between 1 byte and 48 MiB.");
+        string ext = Path.GetExtension(Path.GetFileName(RequireText(request.FileName))).ToLowerInvariant();
+        if (string.IsNullOrEmpty(ext))
+            throw new BackendException("invalid-payload", "Asset file name must include a valid file extension.");
+        return ImportStagedBytes(RequireText(request.ManifestPath), RequireText(request.Kind), ext, bytes);
+    }
+
+    private ImportAssetBytesResult EncodeImageRgba(EncodeImageRequest request)
+    {
+        byte[] rgba;
+        try { rgba = Convert.FromBase64String(RequireText(request.RgbaBase64)); }
+        catch (FormatException) { throw new BackendException("invalid-payload", "RGBA pixel payload is not valid Base64."); }
+        string format = RequireText(request.Format).ToLowerInvariant();
+        (string ext, byte[] encoded) = format switch
+        {
+            "tiff" or "tif" => (".tiff", ImageCodec.EncodeTiff(rgba, request.Width, request.Height)),
+            "exr" => (".exr", ImageCodec.EncodeExr(rgba, request.Width, request.Height)),
+            _ => throw new BackendException("invalid-payload", "Unsupported RGBA encode format."),
+        };
+        if (encoded.Length > ProviderHttp.AssetLimit)
+            throw new BackendException("invalid-payload", "Encoded image exceeds 48 MiB.");
+        return ImportStagedBytes(RequireText(request.ManifestPath), "image", ext, encoded);
+    }
+
+    private ImportAssetBytesResult ImportStagedBytes(string manifestPath, string kind, string extension, byte[] bytes)
+    {
+        Directory.CreateDirectory(_stagingDirectory);
+        if ((File.GetAttributes(_stagingDirectory) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Invalid asset staging directory.");
+        string staged = Path.Combine(_stagingDirectory, $"{Guid.NewGuid():N}{extension}");
+        try
+        {
+            using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                stream.Write(bytes);
+            using var project = ProjectStore.Open(manifestPath);
+            AssetSnapshot asset = project.ImportGeneratedAsset(staged, kind);
+            return new ImportAssetBytesResult(RecordChange(project.GetSnapshot(), "asset.imported"), asset);
+        }
+        finally
+        {
+            File.Delete(staged);
+        }
     }
 
     internal void AdvanceTasks() => _generation.Advance(NotifyTask);

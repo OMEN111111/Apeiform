@@ -5,10 +5,11 @@ import { applyLanguage, translate } from './locale.mjs';
 import { createProvidersPane } from './providers-pane.mjs';
 import { createNodeEditor, newCanvasNode, nodeControlZoom } from './node-editor.mjs';
 import { createTasksPane } from './tasks-pane.mjs';
+import { createImageTools } from './image-tools.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
-  settings: { language: 'zh-CN', theme: 'dark', autoSaveSeconds: 30 },
+  settings: { language: 'zh-CN', theme: 'dark', autoSaveSeconds: 30, createEditAuxNodes: false },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
   connected: null, working: false, conflict: false, timer: null,
 };
@@ -57,6 +58,52 @@ const providers = createProvidersPane({ byId, text: t, call, openDialog, onChang
 const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
   getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode });
 
+function mergeImportedProject(project) {
+  state.project = project;
+  state.assetsById = new Map((project?.assets ?? []).map((asset) => [asset.assetId, asset]));
+  const canvas = current();
+  if (canvas && state.draft) {
+    editor.bind(`${state.project.manifestPath}\n${canvas.canvasId}`, state.draft.graph, project.assets ?? []);
+  }
+  renderLibrary();
+}
+
+const imageTools = createImageTools({
+  byId,
+  call: async (method, payload) => {
+    const res = await call(method, payload);
+    if (method === 'assets.importBytes' || method === 'images.encodeRgba') {
+      mergeImportedProject(res.project);
+    }
+    return res;
+  },
+  run,
+  text: t,
+  element,
+  openDialog,
+  profiles: providers.available,
+  activeManifest: () => state.project?.manifestPath,
+  getAssets: () => state.assetsById,
+  addNodes: (items) => {
+    const nodes = items.map((item) => ({ id: crypto.randomUUID(), width: 224, height: 164, ...item }));
+    editor.addNodes(nodes);
+    return nodes;
+  },
+  saveCanvas: save,
+  submitNodes: async (ids) => {
+    await save();
+    const issued = await call('tasks.submit', { ...taskScope(), requestId: crypto.randomUUID(), selectedNodeIds: ids });
+    tasks.ingest(issued);
+    tasks.show(true);
+  },
+  getCreateAuxNodes: () => !!state.settings.createEditAuxNodes,
+  showNotice: (msg) => {
+    byId('notice').dataset.kind = 'info';
+    byId('notice-message').textContent = msg;
+    byId('notice').hidden = false;
+  },
+});
+
 function refreshNodes() {
   refreshNodeControls = true;
   editor.draw();
@@ -95,6 +142,7 @@ function showError(error) {
     local_io: 'localError', pending_jobs: 'closePending',
   };
   const message = errors[error.code] ? t(errors[error.code]) : error.message || t('genericError');
+  delete byId('notice').dataset.kind;
   byId('notice-message').textContent = message;
   byId('notice').hidden = false;
   const dialog = document.querySelector('dialog[open]');
@@ -292,6 +340,8 @@ function renderSelection() {
   byId('multiview-nodes').hidden = count < 2 || !chosenNodes.every(
     (node) => node.category === 'image' || state.assetsById.get(node.assetId)?.kind === 'image',
   );
+  const imagePair = count === 2 && chosenNodes.every((node) => imageTools.isImageNode(node));
+  byId('compare-images').hidden = !imagePair;
   byId('collapse-group').hidden = !selectedGroup;
   byId('collapse-group').textContent = t(selectedGroup?.collapsed ? 'expandGroup' : 'collapseGroup');
   for (const button of byId('selection-tools').querySelectorAll('button')) button.disabled = !canEdit();
@@ -536,6 +586,10 @@ function openNodeContextMenu(node, point) {
   const toggleCollapse = contextMenu.querySelector('[data-node-action="toggle-collapse"]');
   toggleCollapse.hidden = node.kind !== 'group';
   if (node.kind === 'group') toggleCollapse.textContent = t(node.collapsed ? 'expandGroup' : 'collapseGroup');
+  const isImg = imageTools.isImageNode(node);
+  for (const el of contextMenu.querySelectorAll('[data-image-menu-divider], [data-node-action^="img-"]')) {
+    el.hidden = !isImg;
+  }
   contextMenu.hidden = false;
   contextMenu.style.left = `${Math.min(Math.max(8, point.x), Math.max(8, stage.clientWidth - contextMenu.offsetWidth - 8))}px`;
   contextMenu.style.top = `${Math.min(Math.max(8, point.y), Math.max(8, stage.clientHeight - contextMenu.offsetHeight - 8))}px`;
@@ -636,6 +690,9 @@ byId('undo-canvas').addEventListener('click', editor.undo);
 byId('redo-canvas').addEventListener('click', editor.redo);
 byId('group-nodes').addEventListener('click', () => editor.group(editor.selection(), t('node-group')));
 byId('multiview-nodes').addEventListener('click', () => editor.group(editor.selection(), t('multiView')));
+byId('compare-images').addEventListener('click', () => {
+  if (chosenNodes.length === 2) imageTools.openCompare(chosenNodes[0], chosenNodes[1]);
+});
 byId('delete-nodes').addEventListener('click', () => editor.erase());
 byId('collapse-group').addEventListener('click', () => {
   const node = chosenNodes[0];
@@ -671,6 +728,20 @@ contextMenu.addEventListener('click', (event) => {
     editor.updateNode(targetId, { collapsed: !node.collapsed });
   } else if (action === 'delete') {
     editor.erase();
+  } else if (action === 'img-preview') {
+    imageTools.openPreview(node);
+  } else if (action === 'img-edit') {
+    imageTools.openEdit(node);
+  } else if (action === 'img-mask') {
+    imageTools.openMaskEditor(node);
+  } else if (action === 'img-upscale') {
+    imageTools.openUpscale(node);
+  } else if (action === 'img-outpaint') {
+    imageTools.openOutpaint(node);
+  } else if (action === 'img-bgremove') {
+    imageTools.openBgRemove(node);
+  } else if (action === 'img-convert') {
+    imageTools.openConvert(node);
   }
 });
 contextMenu.addEventListener('keydown', (event) => {
@@ -742,6 +813,7 @@ byId('preferences-button').addEventListener('click', () => {
   byId('setting-language').value = state.settings.language;
   byId('setting-theme').value = state.settings.theme;
   byId('setting-auto-save').value = state.settings.autoSaveSeconds;
+  byId('setting-edit-aux-nodes').checked = !!state.settings.createEditAuxNodes;
   openDialog('settings-dialog');
 });
 byId('settings-providers').addEventListener('click', () => {
@@ -757,6 +829,7 @@ byId('settings-form').addEventListener('submit', (event) => {
       language: byId('setting-language').value,
       theme: byId('setting-theme').value,
       autoSaveSeconds,
+      createEditAuxNodes: byId('setting-edit-aux-nodes').checked,
     }));
     byId('settings-dialog').close();
   });

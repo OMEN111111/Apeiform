@@ -16,6 +16,7 @@ internal sealed partial class MainWindow : Form
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { AllowDuplicateProperties = false, MaxDepth = 32 };
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 21) };
     private readonly NotifyIcon tray = new();
+    private readonly Icon? ownedIcon;
     private readonly LaunchOptions launch;
     private readonly Preferences preferences;
     private readonly CancellationTokenSource lifetime = new();
@@ -44,7 +45,13 @@ internal sealed partial class MainWindow : Form
         if (launch.ManifestPath is not null)
             openable.Add(launch.ManifestPath);
         Controls.Add(view);
-        tray.Icon = SystemIcons.Application;
+        using (var iconStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Apeiform.AppIcon"))
+        {
+            if (iconStream is not null) ownedIcon = new Icon(iconStream);
+        }
+        var appIcon = ownedIcon ?? SystemIcons.Application;
+        Icon = appIcon;
+        tray.Icon = appIcon;
         tray.Text = "Apeiform";
         tray.DoubleClick += (_, _) => RestoreWindow();
         tray.BalloonTipClicked += (_, _) => LocateTaskFromTray();
@@ -283,6 +290,7 @@ internal sealed partial class MainWindow : Form
         tray.Visible = false;
         tray.ContextMenuStrip?.Dispose();
         tray.Dispose();
+        ownedIcon?.Dispose();
         if (backend is not null)
             _ = backend.DisposeAsync();
         base.OnFormClosed(e);

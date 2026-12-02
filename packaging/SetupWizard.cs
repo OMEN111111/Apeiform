@@ -18,6 +18,7 @@ internal sealed class SetupWizard : Form
     private Page page;
     private TextBox destination;
     private Label status;
+    private CheckBox shortcut;
     private CheckBox launch;
     private string failure;
     private bool upgrade;
@@ -29,6 +30,7 @@ internal sealed class SetupWizard : Form
     internal SetupWizard()
     {
         Text = Setup.Text("Apeiform 安装向导", "Apeiform Setup");
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = SystemFonts.MessageBoxFont;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(545, 350);
@@ -121,7 +123,9 @@ internal sealed class SetupWizard : Form
                 title.Text = Setup.Text("安装完成", "Setup complete");
                 next.Text = Setup.Text("完成", "Finish");
                 var finished = AddMessage(Setup.Text("Apeiform 已安装在以下位置。", "Apeiform is installed in this folder.") + "\n\n" + target);
+                shortcut = new CheckBox { Dock = DockStyle.Bottom, Height = 27, Text = Setup.Text("创建桌面快捷方式", "Create desktop shortcut"), Name = "shortcut", Checked = !upgrade };
                 launch = new CheckBox { Dock = DockStyle.Bottom, Height = 27, Text = Setup.Text("运行 Apeiform", "Launch Apeiform"), Name = "launch" };
+                content.Controls.Add(shortcut);
                 content.Controls.Add(launch);
                 finished.BringToFront();
                 break;
@@ -206,6 +210,11 @@ internal sealed class SetupWizard : Form
         }
         else if (page == Page.Complete)
         {
+            if (shortcut != null && shortcut.Checked)
+            {
+                try { CreateDesktopShortcut(target); }
+                catch (Exception error) { MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            }
             if (launch.Checked)
             {
                 try { Process.Start(new ProcessStartInfo(Path.Combine(target, "Apeiform.exe")) { WorkingDirectory = target }); }
@@ -233,5 +242,31 @@ internal sealed class SetupWizard : Form
         var children = new Control[parent.Controls.Count];
         parent.Controls.CopyTo(children, 0);
         return children;
+    }
+
+    private static void CreateDesktopShortcut(string targetDirectory)
+    {
+        string exe = Path.Combine(targetDirectory, "Apeiform.exe");
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (string.IsNullOrEmpty(desktop) || !File.Exists(exe)) return;
+        string linkPath = Path.Combine(desktop, "Apeiform.lnk");
+        Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+        if (shellType == null) return;
+        object shell = Activator.CreateInstance(shellType);
+        try
+        {
+            object shortcutObj = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { linkPath });
+            try
+            {
+                Type linkType = shortcutObj.GetType();
+                linkType.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, shortcutObj, new object[] { exe });
+                linkType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, shortcutObj, new object[] { targetDirectory });
+                linkType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, shortcutObj, new object[] { exe + ",0" });
+                linkType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcutObj, new object[] { "Apeiform" });
+                linkType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcutObj, null);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcutObj); }
+        }
+        finally { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell); }
     }
 }

@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Apeiform.Desktop;
 
-internal sealed record Settings(string Language, string Theme, int AutoSaveSeconds);
+internal sealed record Settings(string Language, string Theme, int AutoSaveSeconds, bool CreateEditAuxNodes = false);
 
 internal sealed class Preferences(string dataDirectory)
 {

@@ -6,12 +6,14 @@
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>Apeiform</AssemblyName>
     <RootNamespace>Apeiform.Desktop</RootNamespace>
+    <ApplicationIcon>Assets\apeiform.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Apeiform.Backend/Apeiform.Backend.csproj" />
     <ProjectReference Include="../Apeiform.Contracts/Apeiform.Contracts.csproj" />
+    <EmbeddedResource Include="Assets\apeiform.ico" LogicalName="Apeiform.AppIcon" />
     <Content Include="Web/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

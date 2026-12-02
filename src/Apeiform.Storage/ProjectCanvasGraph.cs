@@ -77,6 +77,8 @@ public sealed partial class ProjectStore
                 node.AssetId == Guid.Empty ||
                 (node.Kind == "task-output" && node.TaskId is null) || node.TaskId == Guid.Empty ||
                 (node.Kind != "generator" && node.Generator is not null) ||
+                node.TextRole is not (null or "normal" or "positive" or "negative") ||
+                (node.Kind != "text" && node.TextRole is not null) ||
                 (node.Generator is { } generator && (generator.Category is not ("image" or "model" or "video") ||
                     string.IsNullOrWhiteSpace(generator.Channel) || generator.Count < 1)))
             {

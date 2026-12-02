@@ -35,7 +35,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     const card = template.content.firstElementChild.cloneNode(true);
     const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
     const id = initialNode.id;
-    const kind = field('kind'), titleText = field('title-text'), title = field('title'), rank = field('rank');
+    const kind = field('kind'), textRole = field('text-role'), titleText = field('title-text'), title = field('title'), rank = field('rank');
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
     const channel = field('channel'), model = field('model'), count = field('count'), scenario = field('scenario');
     const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
@@ -43,10 +43,12 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     const quality = field('quality'), seedInput = field('seed'), watermarkSelect = field('watermark');
     const workflow = field('workflow'), media = field('image'), details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
+    const textNode = initialNode.kind === 'text';
     const assetNode = initialNode.kind === 'asset';
     const generatorNode = initialNode.kind === 'generator';
     const previewNode = assetNode || initialNode.kind === 'task-output';
-    if (initialNode.kind !== 'text') prompt.remove();
+    if (!textNode) { prompt.remove(); textRole.remove(); }
+    else textRole.hidden = false;
     if (!assetNode) field('asset-fields').remove();
     if (!generatorNode) field('generator-fields').remove();
     if (!previewNode) media.remove();
@@ -156,6 +158,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       title.placeholder = info?.name || caption;
       updateTitleDisplay();
       if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
+      if (textNode && textRole.value !== (node.textRole ?? 'normal')) textRole.value = node.textRole ?? 'normal';
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
       if (assetNode) {
         setOptions(assetSelect, [['', text('chooseProjectAsset')], ...[...assets.values()].map((asset) => [asset.assetId, asset.name])], node.assetId ?? '');
@@ -267,17 +270,22 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     title.addEventListener('blur', () => {
       if (renaming && composing !== title) endRename(true);
     });
+    const syncWorkflowParams = (event) => {
+      if (!canEdit() || event.isComposing) return;
+      try {
+        displayedParameters = workflowParameters(workflow);
+        setError();
+        updateGenerator({ parameters: displayedParameters }, event.target);
+      } catch { setError(text('invalidNodeParameter')); }
+    };
     for (const eventName of ['input', 'compositionend']) {
       title.addEventListener(eventName, (event) => { if (!event.isComposing) apply({ title: title.value.trim() || null }, title); });
       prompt.addEventListener(eventName, (event) => { if (!event.isComposing) apply({ text: prompt.value }, prompt); });
-      workflow.addEventListener(eventName, (event) => {
-        if (!canEdit() || event.isComposing) return;
-        try {
-          displayedParameters = workflowParameters(workflow);
-          setError();
-          updateGenerator({ parameters: displayedParameters }, event.target);
-        } catch { setError(text('invalidNodeParameter')); }
-      });
+      workflow.addEventListener(eventName, syncWorkflowParams);
+    }
+    workflow.addEventListener('change', syncWorkflowParams);
+    if (textNode) {
+      textRole.addEventListener('change', () => apply({ textRole: textRole.value === 'normal' ? null : textRole.value }, textRole));
     }
     if (generatorNode) {
       for (const select of [aspectRatio, outputFormat, quality, watermarkSelect]) {

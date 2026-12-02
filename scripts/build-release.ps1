@@ -89,9 +89,10 @@ try {
     $setup = Join-Path $work "Apeiform-v$version-win-x64-setup.exe"
     $framework = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319'
     $setupCode = @('Setup.cs','SetupInstall.cs','SetupWizard.cs' | ForEach-Object { Join-Path $root ('packaging/' + $_) })
+    $setupIcon = Join-Path $root 'src/Apeiform.Desktop/Assets/apeiform.ico'
     & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ `
         /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll `
-        "/resource:$setupZip,Apeiform.Payload" "/out:$setup" @setupCode
+        "/win32icon:$setupIcon" "/resource:$setupZip,Apeiform.Payload" "/out:$setup" @setupCode
     if ($LASTEXITCODE -ne 0) { throw 'Setup compilation failed.' }
 
     $sums = Join-Path $work 'SHA256SUMS.txt'

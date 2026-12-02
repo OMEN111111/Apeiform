@@ -225,6 +225,53 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     load(id);
     if (!id && method === 'api') get('url').focus();
     else get('name').focus();
+    if (!id && method === 'comfy') void detectLocalComfy(true);
+  }
+
+  async function detectLocalComfy(silent = false) {
+    try {
+      const info = await call('providers.detectComfy');
+      if (method !== 'comfy') return;
+      if (!val('url').trim() || val('url').trim() === 'http://127.0.0.1:8188/') get('url').value = info.endpoint || 'http://127.0.0.1:8188/';
+      if (!val('name').trim()) get('name').value = '本地 ComfyUI';
+      if (info.pythonPath) get('python').value = info.pythonPath;
+      if (info.entryPoint) get('main').value = info.entryPoint;
+      if (info.packagesDirectory) get('packages').value = info.packagesDirectory;
+      if (info.modelsConfig) get('models-config').value = info.modelsConfig;
+      get('idle').value = info.idleSeconds ?? 300;
+      get('autostart').checked = info.startOnDemand ?? true;
+      get('cpu').checked = !!info.cpu;
+      get('offline').checked = !!info.offline;
+      if (info.pythonPath && info.entryPoint) {
+        get('managed').checked = true;
+        get('managed-fields').hidden = false;
+      }
+      if (!silent) feedback(text(info.pythonPath && info.entryPoint ? 'managedInstanceReady' : 'providerReachable'));
+    } catch (error) {
+      if (!silent) feedback(error.message || text('genericError'), true);
+    }
+  }
+
+  async function syncWorkflowSchema(model, silent = false) {
+    if (!model?.workflow || adapter() !== 'comfyui') return;
+    const classTypes = [...new Set(nodeValues(model.workflow).map(([, n]) => n?.class_type).filter(Boolean))];
+    if (!classTypes.length) return;
+    try {
+      const schema = await call('providers.nodeInfo', {
+        id: editing?.id ?? null,
+        endpoint: val('url').trim() || null,
+        classTypes,
+      });
+      if (schema && Object.keys(schema).length) {
+        model.schema = { ...(model.schema ?? {}), ...schema };
+        if (model.id === workflowId) renderWorkflows(model.id);
+        if (!silent) feedback(text('workflowSchemaSynced'));
+      } else if (!silent) {
+        feedback(text('providerNoDiscoveredModels'));
+      }
+    } catch (error) {
+      if (!silent) feedback(error.message || text('genericError'), true);
+    }
   }
 
   function applyApiDefaults(presetKey = 'custom', { focusCredential = false } = {}) {
@@ -333,11 +380,14 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     const current = workflows.find((model) => model.id === workflowId);
     get('workflow-name').disabled = !current;
     get('remove-flow').disabled = !current;
+    get('sync-schema').disabled = !current || adapter() !== 'comfyui';
     get('workflow-name').value = current?.name ?? '';
     get('workflow-output').replaceChildren();
     const rows = get('workflow-bindings');
     rows.replaceChildren();
     if (!current?.workflow) return;
+    const ignoredSet = new Set(current.ignored ?? []);
+    const schema = current.schema ?? {};
     for (const [nodeId, node] of nodeValues(current.workflow)) {
       if (node.class_type !== 'PreviewImage') {
         const choice = option(nodeId, `#${nodeId} · ${node.class_type}`);
@@ -345,25 +395,75 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
         get('workflow-output').append(choice);
       }
       const fields = Object.entries(node.inputs ?? {}).filter(([key, value]) => !credentialField(key) && (value === null || typeof value !== 'object'));
-      if (!fields.length) continue;
+      const nodeIgnored = ignoredSet.has(nodeId);
       const group = document.createElement('details');
+      group.dataset.ignored = String(nodeIgnored);
       const summary = document.createElement('summary');
-      summary.textContent = `#${nodeId} · ${node.class_type}`;
+      const header = document.createElement('div');
+      header.className = 'workflow-node-summary';
+      const title = document.createElement('span');
+      title.textContent = `#${nodeId} · ${node.class_type}`;
+      const ignoreNodeLabel = document.createElement('label');
+      ignoreNodeLabel.className = 'check-label';
+      const ignoreNodeCheck = document.createElement('input');
+      ignoreNodeCheck.type = 'checkbox';
+      ignoreNodeCheck.dataset.ignoreNode = nodeId;
+      ignoreNodeCheck.checked = nodeIgnored;
+      ignoreNodeCheck.addEventListener('click', (event) => event.stopPropagation());
+      ignoreNodeCheck.addEventListener('change', () => { group.dataset.ignored = String(ignoreNodeCheck.checked); });
+      ignoreNodeLabel.append(ignoreNodeCheck, document.createTextNode(text('ignoreWorkflowNode')));
+      header.append(title, ignoreNodeLabel);
+      summary.append(header);
       group.append(summary);
-      for (const [name] of fields) {
+      for (const [name, value] of fields) {
+        const fieldKey = `${nodeId}.${name}`;
+        const fieldIgnored = ignoredSet.has(fieldKey);
         const binding = current.bindings?.find((candidate) => candidate.node === nodeId && candidate.input === name);
-        const row = document.createElement('label');
+        const spec = schema[node.class_type]?.[name];
+        const row = document.createElement('div');
         row.className = 'provider-binding';
+        row.dataset.ignored = String(fieldIgnored);
         const caption = document.createElement('span');
         caption.textContent = name;
+
+        let valueControl;
+        if (spec?.choices?.length) {
+          valueControl = document.createElement('select');
+          const list = value !== null && value !== undefined && !spec.choices.includes(String(value))
+            ? [String(value), ...spec.choices] : spec.choices;
+          valueControl.append(...list.map((c) => option(c, c)));
+          valueControl.value = String(value ?? list[0] ?? '');
+          valueControl.dataset.workflowValueType = typeof value;
+        } else if (typeof value === 'boolean' || spec?.type === 'boolean') {
+          valueControl = document.createElement('input');
+          valueControl.type = 'checkbox';
+          valueControl.checked = !!value;
+        } else if (typeof value === 'number' || spec?.type === 'int' || spec?.type === 'float') {
+          valueControl = document.createElement('input');
+          valueControl.type = 'number';
+          valueControl.step = spec?.type === 'int' ? '1' : 'any';
+          if (spec?.min !== null && spec?.min !== undefined) valueControl.min = String(spec.min);
+          if (spec?.max !== null && spec?.max !== undefined) valueControl.max = String(spec.max);
+          valueControl.value = String(value ?? 0);
+        } else {
+          valueControl = document.createElement('input');
+          valueControl.type = 'text';
+          valueControl.value = String(value ?? '');
+        }
+        valueControl.dataset.workflowDefaultNode = nodeId;
+        valueControl.dataset.workflowDefaultInput = name;
+        valueControl.setAttribute('aria-label', name);
+
         const source = document.createElement('select');
         source.dataset.bindingNode = nodeId;
         source.dataset.bindingInput = name;
         source.setAttribute('aria-label', `${name} · ${text('mappingSource')}`);
         source.append(option('', text('mappingLiteral')),
-          ...[['text', 'prompt'], ['image', 'kindImage'], ['mask', 'kindMask'], ['model', 'kindModel'], ['video', 'kindVideo'], ['audio', 'kindAudio']]
-            .map(([value, label]) => option(value, text(label))));
+          ...[['text', 'prompt'], ['positive', 'mappingPositive'], ['negative', 'mappingNegative'],
+            ['image', 'kindImage'], ['mask', 'kindMask'], ['model', 'kindModel'], ['video', 'kindVideo'], ['audio', 'kindAudio']]
+            .map(([valKey, label]) => option(valKey, text(label))));
         source.value = binding?.source ?? '';
+
         const index = document.createElement('input');
         index.type = 'number';
         index.min = '1';
@@ -372,7 +472,17 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
         index.disabled = !source.value;
         index.setAttribute('aria-label', `${name} · ${text('referenceNumber')}`);
         source.addEventListener('change', () => { index.disabled = !source.value; });
-        row.append(caption, source, index);
+
+        const ignoreFieldLabel = document.createElement('label');
+        ignoreFieldLabel.className = 'check-label';
+        const ignoreFieldCheck = document.createElement('input');
+        ignoreFieldCheck.type = 'checkbox';
+        ignoreFieldCheck.dataset.ignoreField = fieldKey;
+        ignoreFieldCheck.checked = fieldIgnored;
+        ignoreFieldCheck.addEventListener('change', () => { row.dataset.ignored = String(ignoreFieldCheck.checked); });
+        ignoreFieldLabel.append(ignoreFieldCheck, document.createTextNode(text('ignoreWorkflowField')));
+
+        row.append(caption, valueControl, source, index, ignoreFieldLabel);
         group.append(row);
       }
       rows.append(group);
@@ -384,9 +494,33 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     if (!current) return;
     current.name = val('workflow-name').trim();
     current.outputs = [...get('workflow-output').selectedOptions].map((item) => item.value);
+    const parsedGraph = JSON.parse(current.workflow);
+    for (const control of get('workflow-bindings').querySelectorAll('[data-workflow-default-node]')) {
+      const { workflowDefaultNode: nodeId, workflowDefaultInput: inputName, workflowValueType: valType } = control.dataset;
+      const inputs = parsedGraph[nodeId]?.inputs;
+      if (!inputs) continue;
+      if (control.type === 'checkbox') inputs[inputName] = control.checked;
+      else if (control.type === 'number') {
+        if (!Number.isNaN(control.valueAsNumber)) inputs[inputName] = control.valueAsNumber;
+      } else if (control.tagName === 'SELECT' && valType === 'number') {
+        const num = Number(control.value);
+        if (!Number.isNaN(num)) inputs[inputName] = num;
+      } else {
+        inputs[inputName] = control.value;
+      }
+    }
+    current.workflow = JSON.stringify(parsedGraph);
     current.bindings = [...get('workflow-bindings').querySelectorAll('select[data-binding-node]')].filter((select) => select.value)
       .map((select) => ({ node: select.dataset.bindingNode, input: select.dataset.bindingInput, source: select.value,
         index: Number(select.nextElementSibling.value) - 1 }));
+    const ignored = [];
+    for (const box of get('workflow-bindings').querySelectorAll('[data-ignore-node]')) {
+      if (box.checked) ignored.push(box.dataset.ignoreNode);
+    }
+    for (const box of get('workflow-bindings').querySelectorAll('[data-ignore-field]')) {
+      if (box.checked) ignored.push(box.dataset.ignoreField);
+    }
+    current.ignored = ignored.length ? ignored : null;
   }
 
   async function refresh() { profiles = await call('providers.list'); onChange?.(); }
@@ -432,6 +566,12 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     }
   });
   get('managed').addEventListener('change', () => { get('managed-fields').hidden = !get('managed').checked; });
+  get('detect-comfy').addEventListener('click', () => void detectLocalComfy(false));
+  get('sync-schema').addEventListener('click', () => {
+    captureWorkflow();
+    const current = workflows.find((model) => model.id === workflowId);
+    if (current) void syncWorkflowSchema(current, false);
+  });
   get('workflow').addEventListener('change', () => {
     captureWorkflow();
     renderWorkflows(val('workflow') || null);
@@ -460,6 +600,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     if (!imported.length) return;
     workflows.push(...imported);
     renderWorkflows(imported[0].id);
+    if (adapter() === 'comfyui') void syncWorkflowSchema(imported[0], true);
   }));
   get('browse-flows').addEventListener('click', () => void io(async () => {
     if (editing?.kind !== 'comfyui') return;
@@ -481,6 +622,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     workflows.push(...imported);
     renderWorkflows(imported[0].id);
     get('select-flows').hidden = true;
+    void syncWorkflowSchema(imported[0], true);
   }));
 
   get('form').addEventListener('submit', (event) => {
@@ -605,9 +747,13 @@ export function renderWorkflowParameters(container, model, overrides = null) {
   container.hidden = !model?.workflow;
   if (container.hidden) return;
   const saved = JSON.parse(overrides ?? '{}');
+  const ignoredSet = new Set(model.ignored ?? []);
+  const schema = model.schema ?? {};
   for (const [nodeId, node] of nodeValues(model.workflow)) {
+    if (ignoredSet.has(nodeId)) continue;
     const fields = Object.entries(node.inputs ?? {}).filter(([key, value]) => ['number', 'string', 'boolean'].includes(typeof value) &&
-      !credentialField(key) && !model.bindings?.some((binding) => binding.node === nodeId && binding.input === key));
+      !credentialField(key) && !ignoredSet.has(`${nodeId}.${key}`) &&
+      !model.bindings?.some((binding) => binding.node === nodeId && binding.input === key));
     if (!fields.length) continue;
     const group = document.createElement('details');
     const summary = document.createElement('summary');
@@ -616,15 +762,31 @@ export function renderWorkflowParameters(container, model, overrides = null) {
     for (const [name, value] of fields) {
       const row = document.createElement('label');
       row.textContent = name;
-      const input = document.createElement('input');
-      input.dataset.parameterNode = nodeId;
-      input.dataset.parameterName = name;
-      input.dataset.parameterOriginal = JSON.stringify(value);
-      input.type = typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'checkbox' : 'text';
-      if (input.type === 'number') input.step = 'any';
-      if (input.type === 'checkbox') input.checked = saved[nodeId]?.[name] ?? value;
-      else input.value = saved[nodeId]?.[name] ?? value;
-      row.append(input);
+      const spec = schema[node.class_type]?.[name];
+      const currentValue = saved[nodeId]?.[name] ?? value;
+      let control;
+      if (spec?.choices?.length) {
+        control = document.createElement('select');
+        const list = currentValue !== null && currentValue !== undefined && !spec.choices.includes(String(currentValue))
+          ? [String(currentValue), ...spec.choices] : spec.choices;
+        control.append(...list.map((choice) => option(choice, choice)));
+        control.value = String(currentValue ?? list[0] ?? '');
+        control.dataset.parameterType = typeof value;
+      } else {
+        control = document.createElement('input');
+        control.type = typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'checkbox' : 'text';
+        if (control.type === 'number') {
+          control.step = spec?.type === 'int' ? '1' : 'any';
+          if (spec?.min !== null && spec?.min !== undefined) control.min = String(spec.min);
+          if (spec?.max !== null && spec?.max !== undefined) control.max = String(spec.max);
+        }
+        if (control.type === 'checkbox') control.checked = currentValue;
+        else control.value = currentValue;
+      }
+      control.dataset.parameterNode = nodeId;
+      control.dataset.parameterName = name;
+      control.dataset.parameterOriginal = JSON.stringify(value);
+      row.append(control);
       group.append(row);
     }
     container.append(group);
@@ -633,9 +795,12 @@ export function renderWorkflowParameters(container, model, overrides = null) {
 
 export function workflowParameters(container) {
   const changes = Object.create(null);
-  for (const input of container.querySelectorAll('[data-parameter-node]')) {
-    const { parameterNode: node, parameterName: name, parameterOriginal: original } = input.dataset;
-    const value = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value;
+  for (const control of container.querySelectorAll('[data-parameter-node]')) {
+    const { parameterNode: node, parameterName: name, parameterOriginal: original, parameterType: paramType } = control.dataset;
+    const value = control.tagName === 'SELECT'
+      ? (paramType === 'number' ? Number(control.value) : control.value)
+      : control.type === 'checkbox' ? control.checked
+      : control.type === 'number' ? control.valueAsNumber : control.value;
     if (Number.isNaN(value)) throw new Error(`Invalid workflow parameter: ${name}`);
     if (JSON.stringify(value) !== original) (changes[node] ??= Object.create(null))[name] = value;
   }

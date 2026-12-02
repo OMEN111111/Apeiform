@@ -20,9 +20,11 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
         if (model.Outputs is { } outputs && (outputs.Length > 64 || outputs.Any(node => node is null || !graph.ContainsKey(node)) ||
             outputs.Distinct(StringComparer.Ordinal).Count() != outputs.Length))
             throw ProviderRegistry.Invalid("Select distinct existing workflow nodes for formal results.");
+        if (model.Ignored is { } ignored && (ignored.Length > 1024 || ignored.Any(item => string.IsNullOrWhiteSpace(item) || item.Length > 200)))
+            throw ProviderRegistry.Invalid("Ignored workflow entries must be valid node or input identifiers.");
         var bindings = model.Bindings ?? [];
         if (bindings.Length > 128 || bindings.Any(binding => binding is null || binding.Index is < 0 or > 127 ||
-            binding.Source is not ("text" or "image" or "mask" or "model" or "video" or "audio") ||
+            binding.Source is not ("text" or "positive" or "negative" or "image" or "mask" or "model" or "video" or "audio") ||
             binding.Node is null || binding.Input is null || IsCredentialField(binding.Input) ||
             graph[binding.Node]?["inputs"] is not JsonObject inputs || !inputs.ContainsKey(binding.Input) ||
             inputs[binding.Input] is JsonArray or JsonObject) || bindings.Select(binding => (binding.Node, binding.Input)).Distinct().Count() != bindings.Length)
@@ -59,6 +61,68 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
         string key = name.Replace("-", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
         return key is "apikey" or "authorization" or "password" or "accesstoken" or "token" or "secret" or "credential" or "clientsecret";
     }
+
+    internal async Task<Dictionary<string, Dictionary<string, ComfyFieldSpec>>> ReadNodeInfo(string[] classTypes, CancellationToken token)
+    {
+        var result = new Dictionary<string, Dictionary<string, ComfyFieldSpec>>(StringComparer.Ordinal);
+        foreach (string classType in classTypes.Where(ct => !string.IsNullOrWhiteSpace(ct) && ct.Length <= 128 && !ct.Any(char.IsControl) && !ct.Contains('/') && !ct.Contains('\\'))
+            .Distinct(StringComparer.Ordinal).Take(128))
+        {
+            JsonNode response;
+            try { response = await http.Json("object_info/" + Uri.EscapeDataString(classType), token: token).ConfigureAwait(false); }
+            catch (Exception error) when (error is ProviderHttpError or BackendException or HttpRequestException or OperationCanceledException or IOException)
+            { continue; }
+            if (response[classType]?["input"] is not JsonObject inputSection) continue;
+            var fields = new Dictionary<string, ComfyFieldSpec>(StringComparer.Ordinal);
+            foreach (string sectionName in new[] { "required", "optional" })
+            {
+                if (inputSection[sectionName] is not JsonObject section) continue;
+                foreach (var (fieldName, rawSpec) in section)
+                {
+                    if (IsCredentialField(fieldName) || rawSpec is not JsonArray arr || arr.Count == 0) continue;
+                    if (ParseFieldSpec(arr) is { } spec) fields[fieldName] = spec;
+                }
+            }
+            if (fields.Count > 0) result[classType] = fields;
+        }
+        return result;
+    }
+
+    private static ComfyFieldSpec? ParseFieldSpec(JsonArray spec)
+    {
+        var meta = spec.Count > 1 ? spec[1] as JsonObject : null;
+        if (spec[0] is JsonArray list)
+        {
+            string[] choices = list.Select(ReadChoice).OfType<string>().Distinct(StringComparer.Ordinal).Take(500).ToArray();
+            return new ComfyFieldSpec("choice", choices);
+        }
+        string? kind = ProviderHttp.String(spec[0]);
+        if (kind == "COMBO" && meta?["options"] is JsonArray comboOptions)
+        {
+            string[] choices = comboOptions.Select(ReadChoice).OfType<string>().Distinct(StringComparer.Ordinal).Take(500).ToArray();
+            return new ComfyFieldSpec("choice", choices);
+        }
+        return kind switch
+        {
+            "INT" => new ComfyFieldSpec("int", null, Number(meta?["min"]), Number(meta?["max"]), Number(meta?["step"])),
+            "FLOAT" => new ComfyFieldSpec("float", null, Number(meta?["min"]), Number(meta?["max"]), Number(meta?["step"])),
+            "BOOLEAN" => new ComfyFieldSpec("boolean"),
+            "STRING" => new ComfyFieldSpec("string"),
+            _ => null,
+        };
+    }
+
+    private static string? ReadChoice(JsonNode? node)
+    {
+        if (node is not JsonValue val) return null;
+        if (val.TryGetValue<string>(out var s)) return s;
+        if (val.TryGetValue<long>(out var l)) return l.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (val.TryGetValue<double>(out var d)) return d.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return null;
+    }
+
+    private static double? Number(JsonNode? node) =>
+        node is JsonValue val && val.TryGetValue<double>(out double d) && double.IsFinite(d) ? d : null;
 
     internal async Task<ProviderDiagnostic> Diagnose(CancellationToken token)
     {
@@ -108,9 +172,16 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
     {
         var used = new HashSet<Guid>();
         var uploaded = new Dictionary<(Guid, string), JsonNode?>();
+        bool hasNegativeBinding = (model.Bindings ?? []).Any(b => b.Source == "negative");
         foreach (var binding in model.Bindings ?? [])
         {
-            var inputs = task.Inputs.Where(input => (input.Text is not null) == (binding.Source == "text")).ToArray();
+            var inputs = binding.Source switch
+            {
+                "positive" => task.Inputs.Where(input => input.Text is not null && input.TextRole != "negative").ToArray(),
+                "negative" => task.Inputs.Where(input => input.Text is not null && input.TextRole == "negative").ToArray(),
+                "text" => task.Inputs.Where(input => input.Text is not null && (!hasNegativeBinding || input.TextRole != "negative")).ToArray(),
+                _ => task.Inputs.Where(input => input.Text is null).ToArray(),
+            };
             if (binding.Index >= inputs.Length)
                 throw new BackendException("workflow-input-missing", $"Workflow node {binding.Node} requires reference {binding.Index + 1}.");
             var input = inputs[binding.Index];

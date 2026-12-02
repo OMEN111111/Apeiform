@@ -94,7 +94,8 @@ internal sealed class ProviderRegistry(string dataDirectory)
                 if (profile.Kind == "comfy-v2" && model.Outputs is not { Length: > 0 })
                     throw Invalid("Choose the formal output nodes when importing a Comfy API v2 workflow.");
             }
-            else if (model.Workflow is not null || model.Bindings is not null || model.Outputs is not null)
+            else if (model.Workflow is not null || model.Bindings is not null || model.Outputs is not null ||
+                model.Ignored is not null || model.Schema is not null)
                 throw Invalid("Workflow settings belong to ComfyUI channels.");
         }
         if (profile.Kind == "json-api") CustomJsonApi.Validate(profile.Api);

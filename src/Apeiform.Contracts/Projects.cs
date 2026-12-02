@@ -19,6 +19,12 @@ public sealed record SaveCanvasRequest(string ManifestPath, Guid CanvasId, long 
 
 public sealed record ImportAssetRequest(string ManifestPath, string SourcePath, string Kind);
 
+public sealed record ImportAssetBytesRequest(string ManifestPath, string Kind, string FileName, string DataBase64);
+
+public sealed record ImportAssetBytesResult(ProjectSnapshot Project, AssetSnapshot Asset);
+
+public sealed record EncodeImageRequest(string ManifestPath, string Format, string FileName, string RgbaBase64, int Width, int Height);
+
 public sealed record RecentProject(string ManifestPath, string Name, DateTimeOffset OpenedAt);
 
 public sealed class ProjectException(string code, string message, bool retryable = false) : Exception(message)

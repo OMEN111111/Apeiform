@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Apeiform.Contracts;
 using Microsoft.Win32.SafeHandles;
 
@@ -11,6 +13,122 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Instance> instances = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> retained = new(StringComparer.Ordinal);
     private readonly string root = Path.Combine(dataDirectory, "managed-comfy");
+
+    internal static DetectedComfyInstall DetectLocal()
+    {
+        var candidates = new List<string>();
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        string desktopInstalls = Path.Combine(appData, "Comfy Desktop", "installations.json");
+        if (IsSafeFile(desktopInstalls))
+        {
+            try
+            {
+                if (JsonNode.Parse(File.ReadAllText(desktopInstalls)) is JsonArray installs)
+                {
+                    foreach (var item in installs.OfType<JsonObject>()
+                        .Where(o => ProviderHttp.String(o["sourceId"]) != "cloud")
+                        .OrderByDescending(o => o["lastLaunchedAt"]?.GetValue<long>() ?? 0))
+                    {
+                        if (ProviderHttp.String(item["installPath"]) is { Length: > 0 } p) candidates.Add(p);
+                    }
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { }
+        }
+
+        string desktopConfig = Path.Combine(appData, "ComfyUI", "config.json");
+        if (IsSafeFile(desktopConfig))
+        {
+            try
+            {
+                if (JsonNode.Parse(File.ReadAllText(desktopConfig)) is JsonObject cfg)
+                {
+                    foreach (string key in new[] { "installPath", "basePath", "comfyPath" })
+                        if (ProviderHttp.String(cfg[key]) is { Length: > 0 } p) candidates.Add(p);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        }
+
+        candidates.AddRange([
+            @"D:\Software\05_AI\ComfyUI\ComfyUI",
+            @"D:\Software\05_AI\ComfyUI",
+            @"D:\ComfyUI",
+            @"C:\ComfyUI",
+            Path.Combine(localAppData, "Programs", "ComfyUI"),
+            Path.Combine(userProfile, "ComfyUI"),
+        ]);
+
+        foreach (string rawRoot in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (TryResolveInstall(rawRoot, appData) is { } detected)
+                return detected;
+        }
+        return new DetectedComfyInstall("http://127.0.0.1:8188/", null, null, null, null);
+    }
+
+    private static DetectedComfyInstall? TryResolveInstall(string rootPath, string appData)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath) || !Path.IsPathFullyQualified(rootPath) || !IsSafeDir(rootPath))
+            return null;
+
+        string? entry = new[] { Path.Combine(rootPath, "ComfyUI", "main.py"), Path.Combine(rootPath, "main.py") }
+            .FirstOrDefault(IsSafeFile);
+        if (entry is null) return null;
+
+        string entryDir = Path.GetDirectoryName(entry)!;
+        string? parentDir = Directory.GetParent(entryDir)?.FullName;
+        string[] searchBases = new[] { rootPath, entryDir, parentDir }.OfType<string>()
+            .Where(IsSafeDir).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+        string? python = null;
+        foreach (string baseDir in searchBases)
+        {
+            python = new[]
+            {
+                Path.Combine(baseDir, "standalone-env", "python.exe"),
+                Path.Combine(baseDir, "python_embeded", "python.exe"),
+                Path.Combine(baseDir, "python_embedded", "python.exe"),
+                Path.Combine(baseDir, ".venv", "Scripts", "python.exe"),
+                Path.Combine(baseDir, "venv", "Scripts", "python.exe"),
+                Path.Combine(baseDir, "python", "python.exe"),
+            }.FirstOrDefault(IsSafeFile);
+            if (python is not null) break;
+        }
+
+        string? packages = null;
+        if (python is not null)
+        {
+            string pyDir = Path.GetDirectoryName(python)!;
+            string? pyRoot = Path.GetFileName(pyDir).Equals("Scripts", StringComparison.OrdinalIgnoreCase)
+                ? Directory.GetParent(pyDir)?.FullName
+                : pyDir;
+            if (pyRoot is not null)
+            {
+                string sitePackages = Path.Combine(pyRoot, "Lib", "site-packages");
+                if (IsSafeDir(sitePackages)) packages = sitePackages;
+            }
+        }
+
+        string? modelsConfig = null;
+        foreach (string dir in searchBases.Concat([Path.Combine(appData, "Comfy Desktop")]).Where(Directory.Exists))
+        {
+            modelsConfig = new[]
+            {
+                Path.Combine(dir, "extra_model_paths.yaml"),
+                Path.Combine(dir, "extra_models_config.yaml"),
+            }.FirstOrDefault(IsSafeFile);
+            if (modelsConfig is not null) break;
+        }
+
+        return new DetectedComfyInstall("http://127.0.0.1:8188/", python, entry, packages, modelsConfig);
+    }
+
+    private static bool IsSafeDir(string path) => Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
+    private static bool IsSafeFile(string path) => File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
 
     internal void Retain(string endpoint) => retained.AddOrUpdate(endpoint, 1, (_, count) => count + 1);
     internal void Release(string endpoint)

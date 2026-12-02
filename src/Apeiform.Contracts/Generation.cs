@@ -4,7 +4,7 @@ public sealed record GeneratorSettings(string Category, string Channel, string? 
     string Scenario = "success", Guid? ProviderId = null, string? Parameters = null);
 
 public sealed record FrozenInput(Guid NodeId, string Kind, string? Text = null, Guid? AssetId = null,
-    string? AssetHash = null, Guid? DependencyTaskId = null);
+    string? AssetHash = null, Guid? DependencyTaskId = null, string? TextRole = null);
 
 public sealed record GenerationOutput(Guid NodeId, double X, double Y, double Width, double Height,
     string Status, Guid? AssetId = null, string? Error = null);

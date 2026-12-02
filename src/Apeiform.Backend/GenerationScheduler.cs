@@ -365,7 +365,7 @@ internal sealed partial class GenerationScheduler
             switch (node?.Kind)
             {
                 case "text" when !string.IsNullOrWhiteSpace(node.Text):
-                    inputs.Add(new FrozenInput(id, "text", node.Text));
+                    inputs.Add(new FrozenInput(id, "text", node.Text, TextRole: node.TextRole));
                     break;
                 case "asset" when node.AssetId is Guid assetId:
                     AssetSnapshot asset = RequireAsset(assets, assetId);

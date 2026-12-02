@@ -115,8 +115,16 @@ internal sealed partial class MainWindow
                 RequireAuthorizedPath(import.ManifestPath, activeManifest);
                 RequireAuthorizedPath(import.SourcePath, pickedAsset);
                 return await BackendCall<ProjectSnapshot>(call.Method, import);
+            case "assets.importBytes":
+                return await CanvasCommand<ImportAssetBytesRequest, ImportAssetBytesResult>(call, request => request.ManifestPath);
+            case "images.encodeRgba":
+                return await CanvasCommand<EncodeImageRequest, ImportAssetBytesResult>(call, request => request.ManifestPath);
             case "providers.list":
                 return await BackendCall<ProviderProfile[]>(call.Method);
+            case "providers.detectComfy":
+                return await BackendCall<DetectedComfyInstall>(call.Method);
+            case "providers.nodeInfo":
+                return await BackendCall<Dictionary<string, Dictionary<string, ComfyFieldSpec>>>(call.Method, Payload<ProviderNodeInfoRequest>(call));
             case "providers.save":
                 return await BackendCall<ProviderProfile>(call.Method, Payload<SaveProviderRequest>(call));
             case "providers.delete":
