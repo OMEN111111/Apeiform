@@ -2,6 +2,8 @@ import { desktopEvents, request } from './bridge.mjs';
 import { createCanvasEditor } from './canvas-editor.mjs';
 import { canvasGraph } from './canvas-model.mjs';
 import { applyLanguage, translate } from './locale.mjs';
+import { createProvidersPane } from './providers-pane.mjs';
+import { createNodeEditor, newCanvasNode, nodeControlZoom } from './node-editor.mjs';
 import { createTasksPane } from './tasks-pane.mjs';
 
 const byId = (id) => document.getElementById(id);
@@ -14,7 +16,9 @@ const t = (key) => translate(state.settings.language, key);
 const current = () => state.project?.canvases.find(({ canvasId }) => canvasId === state.selectedCanvas);
 const panel = byId('asset-panel');
 const stage = byId('canvas-stage');
-let newNodePosition = null, editorDialog = null;
+const nodePicker = byId('node-picker');
+let newNodePosition = null;
+let refreshNodeControls = false;
 let chosenNodes = [], canUndo = false, canRedo = false;
 const canEdit = () => !!state.draft && !state.working && !state.conflict;
 const taskScope = () => state.project && state.selectedCanvas ? {
@@ -23,8 +27,12 @@ const taskScope = () => state.project && state.selectedCanvas ? {
 
 const editor = createCanvasEditor({
   surface: stage, gpuLayer: byId('canvas-gpu'), lineLayer: byId('canvas-lines'), textLayer: byId('canvas-labels'),
-  text: t, canEdit, onAdd: chooseNodeType, onEdit: showNodeEditor,
-  onChange: syncGraph,
+  text: t, canEdit, onAdd: chooseNodeType,
+  onChange: syncGraph, onFrame: (frame) => {
+    const controls = nodeEditor.draw(frame, refreshNodeControls);
+    refreshNodeControls = false;
+    return controls;
+  },
   onSelection: (nodes, undo, redo) => {
     chosenNodes = nodes;
     canUndo = undo;
@@ -36,8 +44,16 @@ const tasks = createTasksPane({
   byId, text: t, element, call, run, scope: taskScope, busy: () => state.working,
   onTasks: (next) => { editor.setTasks(next); renderCanvasState(); },
   onShow: () => { panel.hidden = true; },
-  onLocate: locateTask, onRestore: restoreTaskInputs,
+  onLocate: locateTask, onRestore: restoreTaskInputs, canRun: (task) => providers.canRun(task.provider), openDialog,
 });
+const providers = createProvidersPane({ byId, text: t, call, openDialog, onChange: () => { tasks.render(); refreshNodes(); } });
+const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
+  getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode, openAssets: toggleAssets });
+
+function refreshNodes() {
+  refreshNodeControls = true;
+  editor.draw();
+}
 
 function isDirty() {
   const canvas = current();
@@ -55,6 +71,8 @@ function updateStatus() {
   byId('asset-import').disabled = !canEdit();
   byId('add-node').disabled = !canEdit();
   byId('generate').disabled = !canEdit();
+  if (!canEdit()) closeNodePicker();
+  nodeEditor.setEditable();
   if (panel.dataset.working !== String(!canEdit())) {
     panel.dataset.working = String(!canEdit());
     for (const input of byId('asset-list').querySelectorAll('input[type=checkbox]')) input.disabled = !canEdit();
@@ -228,7 +246,6 @@ function renderSelection() {
   const selectedGroup = sole?.kind === 'group' ? sole : null;
   byId('selection-tools').hidden = !count;
   byId('selection-count').textContent = count ? `${t('nodeSelected')} ${count}` : '';
-  byId('edit-node').hidden = !sole || !['group', 'text', 'generator'].includes(sole.kind);
   byId('group-nodes').hidden = count < 2;
   byId('multiview-nodes').hidden = count < 2 || !chosenNodes.every(
     (node) => node.category === 'image' || state.assetsById.get(node.assetId)?.kind === 'image',
@@ -284,7 +301,7 @@ function setSettings(settings) {
   document.documentElement.dataset.theme = settings.theme;
   renderProject();
   renderRecents();
-  editor.draw();
+  refreshNodes();
   tasks.render();
   draftChanged();
 }
@@ -295,15 +312,25 @@ async function save() {
   const canvas = current();
   const name = state.draft.name.trim();
   if (!name) throw new Error(t('unnamed'));
-  const project = await call('canvases.save', {
+  const payload = {
     manifestPath: state.project.manifestPath,
     canvasId: canvas.canvasId,
     expectedRevision: canvas.revision,
     name,
     assetIds: [...state.draft.assetIds],
     graph: state.draft.graph,
-  });
-  loadProject(project, canvas.canvasId);
+  };
+  for (let delay = 50; ; delay *= 2) {
+    try {
+      const project = await call('canvases.save', payload);
+      loadProject(project, canvas.canvasId);
+      return;
+    } catch (error) {
+      if (error.code !== 'project_busy' || delay > 200) throw error;
+      // Preview reads can briefly hold the project lock. Keep the original revision on retry.
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
 }
 
 function draftChanged() {
@@ -311,7 +338,7 @@ function draftChanged() {
   updateStatus();
   if (state.settings.autoSaveSeconds && isDirty() && !state.conflict) {
     state.timer = setTimeout(function autoSave() {
-      if (state.working) state.timer = setTimeout(autoSave, 500);
+      if (state.working || nodeEditor.isComposing()) state.timer = setTimeout(autoSave, 500);
       else run(save);
     }, state.settings.autoSaveSeconds * 1000);
   }
@@ -363,27 +390,23 @@ async function reload() {
   loadProject(project, state.selectedCanvas);
 }
 
-function chooseNodeType(point = editor.center()) {
+function chooseNodeType(point = editor.center(), toolbar = false) {
   if (!canEdit()) return;
+  if (!nodePicker.hidden && toolbar) { closeNodePicker(); return; }
   newNodePosition = point;
-  openDialog('add-node-dialog');
+  const anchor = toolbar ? { x: 14, y: 54 } : editor.screen(point);
+  nodePicker.hidden = false;
+  byId('add-node').setAttribute('aria-expanded', 'true');
+  nodePicker.style.left = `${Math.min(Math.max(10, anchor.x), Math.max(10, stage.clientWidth - nodePicker.offsetWidth - 10))}px`;
+  nodePicker.style.top = `${Math.min(Math.max(8, anchor.y), Math.max(8, stage.clientHeight - nodePicker.offsetHeight - 10))}px`;
+  nodePicker.querySelector('button')?.focus({ preventScroll: true });
 }
 
-function showNodeEditor(node, category) {
-  if (!canEdit()) return;
-  const kind = node?.kind ?? (category === 'text' ? 'text' : 'generator');
-  if (!['text', 'generator', 'group'].includes(kind)) return;
-  const generator = node?.generator ?? { category, model: null, count: 1, scenario: 'success' };
-  editorDialog = { node, kind, category: generator.category };
-  byId('node-dialog-title').textContent = t(kind === 'generator' ? `generator-${generator.category}` : `node-${kind}`);
-  byId('node-title').value = node?.title ?? '';
-  byId('text-node-fields').hidden = kind !== 'text';
-  byId('generator-node-fields').hidden = kind !== 'generator';
-  byId('node-text').value = node?.text ?? '';
-  byId('node-model').value = generator.model ?? '';
-  byId('node-count').value = generator.count;
-  byId('node-scenario').value = generator.scenario;
-  openDialog('node-dialog');
+function closeNodePicker() {
+  if (nodePicker.hidden) return;
+  nodePicker.hidden = true;
+  newNodePosition = null;
+  byId('add-node').setAttribute('aria-expanded', 'false');
 }
 
 function locateTask(task) {
@@ -421,10 +444,12 @@ function restoreTaskInputs(task) {
 
 async function submitSelection() {
   const ids = editor.selection();
-  const generators = ids.map((id) => editor.nodes().get(id)).filter((node) => node?.kind === 'generator');
+  const nodes = ids.map((id) => editor.nodes().get(id));
+  const generators = nodes.filter((node) => node?.kind === 'generator');
   if (!generators.length) throw new Error(t('generatorNeeded'));
   if (new Set(generators.map((node) => node.generator?.category)).size > 1) throw new Error(t('mismatchGenerators'));
   if (generators.some((node) => !node.generator?.model)) throw new Error(t('modelNeeded'));
+  if (nodes.some((node) => node?.kind === 'asset' && !node.assetId)) throw new Error(t('chooseProjectAsset'));
   await save();
   const issued = await call('tasks.submit', { ...taskScope(), requestId: crypto.randomUUID(), selectedNodeIds: ids });
   tasks.ingest(issued);
@@ -432,6 +457,10 @@ async function submitSelection() {
 }
 
 byId('project-button').addEventListener('click', () => openDialog('project-menu'));
+byId('menu-providers').addEventListener('click', () => {
+  byId('project-menu').close();
+  void providers.open().catch(showError);
+});
 byId('home-button').addEventListener('click', () => run(home));
 byId('welcome-new').addEventListener('click', createProjectDialog);
 byId('welcome-open').addEventListener('click', () => run(chooseProject));
@@ -445,7 +474,7 @@ byId('menu-exit').addEventListener('click', () => {
 byId('save-button').addEventListener('click', () => run(save));
 byId('assets-button').addEventListener('click', () => toggleAssets());
 byId('canvas-assets').addEventListener('click', () => chooseNodeType());
-byId('add-node').addEventListener('click', () => chooseNodeType());
+byId('add-node').addEventListener('click', () => chooseNodeType(editor.center(), true));
 byId('generate').addEventListener('click', () => run(submitSelection));
 byId('edge-filter').addEventListener('change', (event) => editor.setEdges(event.target.value));
 byId('zoom-in').addEventListener('click', () => editor.zoom(1.2));
@@ -453,7 +482,6 @@ byId('zoom-out').addEventListener('click', () => editor.zoom(1 / 1.2));
 byId('fit-canvas').addEventListener('click', () => editor.fit());
 byId('undo-canvas').addEventListener('click', editor.undo);
 byId('redo-canvas').addEventListener('click', editor.redo);
-byId('edit-node').addEventListener('click', () => showNodeEditor(chosenNodes[0]));
 byId('group-nodes').addEventListener('click', () => editor.group(editor.selection(), t('node-group')));
 byId('multiview-nodes').addEventListener('click', () => editor.group(editor.selection(), t('multiView')));
 byId('delete-nodes').addEventListener('click', () => editor.erase());
@@ -463,26 +491,27 @@ byId('collapse-group').addEventListener('click', () => {
 });
 for (const option of document.querySelectorAll('[data-add-kind]')) {
   option.addEventListener('click', () => {
-    byId('add-node-dialog').close();
-    if (option.dataset.addKind === 'asset') toggleAssets(true);
-    else showNodeEditor(null, option.dataset.addKind);
+    if (nodePicker.hidden || !canEdit()) return;
+    const point = newNodePosition ?? editor.center();
+    closeNodePicker();
+    const node = editor.addNode(newCanvasNode(option.dataset.addKind), point);
+    if (node) {
+      editor.reveal(node, nodeControlZoom);
+      requestAnimationFrame(() => {
+        if (editor.selection()[0] === node.id) nodeEditor.focus(node.id);
+      });
+    }
   });
 }
-byId('node-form').addEventListener('submit', (event) => {
+nodePicker.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
   event.preventDefault();
-  if (!editorDialog || !canEdit()) return;
-  const { node, kind, category } = editorDialog;
-  const fields = { kind, title: byId('node-title').value.trim() || null };
-  if (kind === 'text') fields.text = byId('node-text').value;
-  if (kind === 'generator') {
-    fields.generator = { category, channel: byId('node-channel').value, model: byId('node-model').value || null,
-      count: Number(byId('node-count').value) || 1, scenario: byId('node-scenario').value };
-  }
-  if (node) editor.updateNode(node.id, fields);
-  else editor.addNode(fields, newNodePosition ?? editor.center());
-  byId('node-dialog').close();
+  closeNodePicker();
   stage.focus({ preventScroll: true });
 });
+document.addEventListener('pointerdown', (event) => {
+  if (event.target instanceof Element && !event.target.closest('#node-picker, #add-node, #canvas-assets')) closeNodePicker();
+}, true);
 byId('asset-panel-close').addEventListener('click', () => toggleAssets(false));
 byId('notice-close').addEventListener('click', clearError);
 byId('asset-search').addEventListener('input', renderLibrary);
@@ -556,7 +585,7 @@ for (const dismiss of document.querySelectorAll('[data-dismiss]')) {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (!event.ctrlKey || event.altKey || event.metaKey || document.querySelector('dialog[open]')) return;
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || document.querySelector('dialog[open]')) return;
   const key = event.key.toLowerCase();
   if (!['s', 'n', 'o'].includes(key)) return;
   event.preventDefault();
@@ -598,6 +627,7 @@ run(async () => {
   const { initialProject, settings } = await request('desktop.ready');
   setSettings(settings);
   state.recents = await call('projects.recent');
+  void providers.refresh().catch(showError);
   renderRecents();
   if (initialProject) await openProject(initialProject);
 }).then((ok) => {

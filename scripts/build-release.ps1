@@ -88,10 +88,10 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($payload,$setupZip,[IO.Compression.CompressionLevel]::Optimal,$false)
     $setup = Join-Path $work "Apeiform-v$version-win-x64-setup.exe"
     $framework = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319'
-    $setupCode = Join-Path $root 'packaging/Setup.cs'
+    $setupCode = @('Setup.cs','SetupInstall.cs','SetupWizard.cs' | ForEach-Object { Join-Path $root ('packaging/' + $_) })
     & (Join-Path $framework 'csc.exe') /nologo /target:winexe /platform:x64 /optimize+ `
-        /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll `
-        "/resource:$setupZip,Apeiform.Payload" "/out:$setup" $setupCode
+        /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll `
+        "/resource:$setupZip,Apeiform.Payload" "/out:$setup" @setupCode
     if ($LASTEXITCODE -ne 0) { throw 'Setup compilation failed.' }
 
     $sums = Join-Path $work 'SHA256SUMS.txt'

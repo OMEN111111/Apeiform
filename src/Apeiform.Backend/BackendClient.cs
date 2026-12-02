@@ -52,7 +52,7 @@ public sealed class BackendClient : IAsyncDisposable
             throw new BackendException("request-too-large", "The request exceeds the IPC size limit.");
         }
 
-        bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list";
+        bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list" or "tasks.costSummary" or "providers.list" or "providers.diagnose";
         try
         {
             return await ExchangeAsync<T>(request, requestBytes, readOnly, token).ConfigureAwait(false);

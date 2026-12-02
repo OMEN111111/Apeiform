@@ -1,7 +1,7 @@
 namespace Apeiform.Contracts;
 
 public sealed record GeneratorSettings(string Category, string Channel, string? Model, int Count,
-    string Scenario = "success");
+    string Scenario = "success", Guid? ProviderId = null, string? Parameters = null);
 
 public sealed record FrozenInput(Guid NodeId, string Kind, string? Text = null, Guid? AssetId = null,
     string? AssetHash = null, Guid? DependencyTaskId = null);
@@ -13,9 +13,12 @@ public sealed record GenerationTask(Guid TaskId, Guid RequestId, Guid ProjectId,
     Guid GeneratorId, GeneratorSettings Settings, FrozenInput[] Inputs, GenerationOutput[] Outputs,
     string Status, int Priority, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     string? ErrorCode = null, string? Error = null, Guid? RetryOf = null,
-    decimal EstimatedCost = 0m, decimal ActualCost = 0m);
+    decimal? EstimatedCost = 0m, decimal? ActualCost = 0m, FrozenProvider? Provider = null, string? RemoteTaskId = null,
+    string? ExecutionWorkflow = null, string? DispatchProof = null);
 
-public sealed record CanvasTaskQueue(GenerationTask[] Tasks, bool Paused);
+public sealed record CanvasTaskQueue(GenerationTask[] Tasks, bool Paused, TaskProgress[]? Progress = null);
+
+public sealed record TaskProgress(Guid TaskId, string? Node, long? Value, long? Maximum, string? Preview);
 
 public sealed record SubmitGenerationRequest(string ManifestPath, Guid CanvasId, Guid RequestId, Guid[] SelectedNodeIds);
 

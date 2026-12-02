@@ -113,8 +113,8 @@ export function descendants(scene, ids) {
 
 function persistent(node) {
   if (node.kind !== 'task-output') return node;
-  const { id, x, y, width, height, taskId, groupId } = node;
-  return { id, kind: 'task-output', x, y, width, height, taskId, groupId };
+  const { id, x, y, width, height, taskId, groupId, title } = node;
+  return { id, kind: 'task-output', x, y, width, height, taskId, groupId, title };
 }
 
 export function editNodes(graph, scene, changes) {

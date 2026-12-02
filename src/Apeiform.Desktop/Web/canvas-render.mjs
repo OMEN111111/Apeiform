@@ -69,7 +69,7 @@ const dark = {
   fault: '#ffb5a2', grid: '#34473b', node: '#1d271f',
 };
 
-export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer) {
+export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, drawControls) {
   let drawGpu = webgl(gpuLayer);
   const links = lineLayer.getContext('2d');
   const labels = textLayer.getContext('2d');
@@ -117,7 +117,8 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer) {
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.clearRect(0, 0, width, height);
     }
-    const { scene, viewport, selected, box, edges, assetMap, text, preview } = frame;
+    const { scene, viewport, selected, edges, assetMap, text, preview } = frame;
+    const controlIds = drawControls?.(frame);
     const colors = document.documentElement.dataset.theme === 'light' ? light : dark;
     const z = viewport.zoom;
     const positions = (node) => {
@@ -157,6 +158,7 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer) {
     const visible = [];
     const buffer = [];
     for (const node of scene.visible) {
+      if (controlIds?.has(node.id) && (node.kind !== 'group' || node.collapsed)) continue;
       const rect = positions(node);
       if (!intersection(rect, restrict)) continue;
       const { x, y, width: w, height: h } = rect;
@@ -178,6 +180,7 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer) {
       labels.strokeStyle = rank ? colors.accent : (failed ? colors.fault : colors.line);
       labels.lineWidth = rank ? 2 : .8;
       labels.strokeRect(x, y, w, h);
+      if (controlIds?.has(node.id)) continue;
       if (rank && z >= .3) {
         labels.fillStyle = colors.accent;
         labels.font = 'bold 11px system-ui';
@@ -190,10 +193,11 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer) {
       if (z < .27 || w < 44 || h < 15) continue;
       const asset = assetMap.get(node.assetId);
       const kind = asset?.kind ?? node.category ?? node.generator?.category;
+      const state = node.outputStatus ?? node.taskStatus;
       const label = node.kind === 'task-output'
-        ? text(`status-${node.outputStatus ?? node.taskStatus}`)
-        : node.kind === 'asset' ? text(`kind${kind ? kind[0].toUpperCase() + kind.slice(1) : 'Image'}`)
-          : text(node.kind === 'generator' ? 'simulation' : `node-${node.kind}`);
+        ? text(state ? `status-${state}` : 'node-task-output')
+        : node.kind === 'asset' && kind ? text(`kind${kind[0].toUpperCase() + kind.slice(1)}`)
+          : text(node.kind === 'generator' ? (node.generator?.providerId ? 'channel' : 'simulation') : `node-${node.kind}`);
       const title = node.title || asset?.name || (node.kind === 'generator' ? text(`generator-${kind}`)
         : node.kind === 'task-output' ? text(`kind${kind ? kind[0].toUpperCase() + kind.slice(1) : 'Image'}`)
           : text(`node-${node.kind}`));
@@ -226,7 +230,8 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer) {
             labels.fillRect(x + inset, titleY + 8, wMax, hMax);
           }
         } else {
-          const detail = node.text || node.generator?.model || node.error || (asset?.missing ? text('missing') : '');
+          const detail = node.text || node.generator?.model || node.error || (asset?.missing ? text('missing') :
+            node.kind === 'asset' && !node.assetId ? text('chooseProjectAsset') : '');
           if (detail) {
             labels.fillStyle = colors.muted;
             labels.font = '12px system-ui';
@@ -236,13 +241,6 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer) {
         }
       }
       labels.restore();
-    }
-    if (box) {
-      labels.fillStyle = colors.accent + '22';
-      labels.strokeStyle = colors.accent;
-      labels.lineWidth = 1;
-      labels.fillRect(box.x, box.y, box.width, box.height);
-      labels.strokeRect(box.x, box.y, box.width, box.height);
     }
   }
 

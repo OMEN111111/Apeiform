@@ -96,17 +96,35 @@ internal sealed partial class MainWindow
                 RequireAuthorizedPath(import.ManifestPath, activeManifest);
                 RequireAuthorizedPath(import.SourcePath, pickedAsset);
                 return await BackendCall<ProjectSnapshot>(call.Method, import);
+            case "providers.list":
+                return await BackendCall<ProviderProfile[]>(call.Method);
+            case "providers.save":
+                return await BackendCall<ProviderProfile>(call.Method, Payload<SaveProviderRequest>(call));
+            case "providers.delete":
+                return await BackendCall<bool>(call.Method, Payload<ProviderRequest>(call));
+            case "providers.diagnose":
+                return await BackendCall<ProviderDiagnostic>(call.Method, Payload<ProviderRequest>(call));
+            case "providers.start":
+            case "providers.stop":
+                return await BackendCall<ManagedComfyStatus>(call.Method, Payload<ProviderRequest>(call));
+            case "providers.workflowFiles":
+                return await BackendCall<string[]>(call.Method, Payload<ProviderRequest>(call));
+            case "providers.readWorkflow":
+                return await BackendCall<ProviderWorkflowFile>(call.Method, Payload<ProviderWorkflowFileRequest>(call));
             case "tasks.submit":
                 return await CanvasCommand<SubmitGenerationRequest, GenerationTask[]>(call, request => request.ManifestPath);
             case "tasks.list":
                 return await CanvasCommand<CanvasTaskRequest, CanvasTaskQueue>(call, request => request.ManifestPath);
             case "tasks.cancel":
             case "tasks.retry":
+            case "tasks.queryRemote":
                 return await CanvasCommand<GenerationTaskAction, CanvasTaskQueue>(call, request => request.ManifestPath);
             case "tasks.priority":
                 return await CanvasCommand<GenerationPriorityRequest, CanvasTaskQueue>(call, request => request.ManifestPath);
             case "tasks.pause":
                 return await CanvasCommand<CanvasPauseRequest, CanvasTaskQueue>(call, request => request.ManifestPath);
+            case "tasks.costSummary":
+                return await CanvasCommand<OpenProjectRequest, TaskCostSummary[]>(call, request => request.ManifestPath);
             case "service.status":
                 return await BackendCall<ServiceStatus>(call.Method);
             default:

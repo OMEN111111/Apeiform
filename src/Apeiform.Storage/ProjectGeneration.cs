@@ -147,7 +147,10 @@ public sealed partial class ProjectStore
             string.IsNullOrWhiteSpace(task.Settings.Channel) || string.IsNullOrWhiteSpace(task.Settings.Model) ||
             task.Settings.Count < 1 || task.Inputs is null || task.Outputs is null || task.Outputs.Length != task.Settings.Count ||
             string.IsNullOrWhiteSpace(task.Status) || task.CreatedAt > task.UpdatedAt ||
-            task.EstimatedCost < 0 || task.ActualCost < 0)
+            task.EstimatedCost < 0 || task.ActualCost < 0 || task.RemoteTaskId is { Length: > 160 } ||
+            task.ExecutionWorkflow is { Length: > 400000 } || task.DispatchProof is { Length: not 64 } ||
+            (task.Provider is null && (task.RemoteTaskId is not null || task.ExecutionWorkflow is not null || task.DispatchProof is not null)) ||
+            (task.Provider is { } provider && (provider.Id == Guid.Empty || provider.Revision == Guid.Empty || provider.Id != task.Settings.ProviderId)))
         {
             throw InvalidTask("The generation task has invalid identifiers, settings, or timing.");
         }
@@ -172,7 +175,9 @@ public sealed partial class ProjectStore
         if (previous.RequestId != next.RequestId || previous.ProjectId != next.ProjectId ||
             previous.CanvasId != next.CanvasId || previous.GeneratorId != next.GeneratorId ||
             previous.CreatedAt != next.CreatedAt || previous.RetryOf != next.RetryOf || previous.Settings != next.Settings ||
-            previous.EstimatedCost != next.EstimatedCost ||
+            previous.EstimatedCost != next.EstimatedCost || previous.Provider != next.Provider || previous.DispatchProof != next.DispatchProof ||
+            (previous.RemoteTaskId is not null && previous.RemoteTaskId != next.RemoteTaskId) ||
+            (previous.ExecutionWorkflow is not null && previous.ExecutionWorkflow != next.ExecutionWorkflow) ||
             previous.Inputs.Length != next.Inputs.Length || previous.Outputs.Length != next.Outputs.Length)
         {
             throw TaskConflict();

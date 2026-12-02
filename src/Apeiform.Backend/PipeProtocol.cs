@@ -9,7 +9,7 @@ namespace Apeiform.Backend;
 
 internal static class PipeProtocol
 {
-    internal const int Version = 2;
+    internal const int Version = 3;
     internal const int MaximumFrameBytes = 16 * 1024 * 1024;
     internal const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
 

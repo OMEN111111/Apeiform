@@ -16,7 +16,9 @@ const strings = {
     closePending: '仍有后台任务。请等待任务完成后退出。',
     localError: '无法访问本地文件或后台。请检查文件权限、文件占用或后台连接后重试。',
     genericError: '无法完成此操作。',
-    addNode: '添加节点', editNode: '编辑', nodeTitle: '显示名称', 'node-text': '文本节点', 'node-group': '分组',
+    addNode: '添加节点', editNode: '编辑', doneEditing: '完成编辑', nodeTitle: '显示名称', 'node-text': '文本节点', 'node-group': '分组',
+    'node-asset': '资产节点', 'node-task-output': '结果节点', 'node-multiview': '多视图', 'node-director': '导演台引用',
+    projectAsset: '项目资产', chooseProjectAsset: '选择项目资产', invalidNodeCount: '数量需为 1 至 8 的整数。', invalidNodeParameter: '请输入有效的工作流参数。',
     prompt: '文本', 'generator-image': '图片生成器', 'generator-model': '三维生成器', 'generator-video': '视频生成器',
     generate: '生成', simulation: '本地模拟', channel: '渠道', model: '模型', chooseModel: '请选择模型',
     scenario: '模拟情景', scenarioSuccess: '正常完成', scenarioOffline: '断网', scenarioRate: '限流',
@@ -37,6 +39,33 @@ const strings = {
     mismatchGenerators: '请只选择同一类别的生成器。', generatorNeeded: '请先选择至少一个生成器。',
     modelNeeded: '请为所选生成器手动选择模型。', missingOutput: '结果节点已移除。原任务保留在历史记录中。',
     inputsUnavailable: '历史记录中有不可用的输入。已恢复可用内容。',
+    providers: '渠道与账户', account: '账户', newProvider: '新建账户', providerName: '显示名称', providerCategory: '媒体类别', kind: '类型',
+    customApi: '自定义 JSON API', comfyCloudTrial: 'Comfy API v2（试验）', openAiPreset: 'OpenAI 图片预设', baseUrl: '服务地址', authHeader: '认证请求头', credential: '认证值',
+    credentialStored: '已保存，留空沿用', clearCredential: '清除已保存的认证值', credentialHint: '认证值以明文保存在本机当前用户的应用配置中。',
+    workflow: '工作流', chooseWorkflow: '选择工作流', addWorkflow: '导入 API JSON', removeWorkflow: '移除',
+    importWorkflow: '添加 ComfyUI 导出的 API 格式 JSON', workflowName: '工作流名称', formalOutputs: '正式结果节点',
+    formalOutputHint: '单一正式终点可自动识别。多个终点请明确选择需要入库的节点。',
+    mappingSource: '映射来源', mappingLiteral: '原工作流值', referenceNumber: '参考编号', invalidWorkflow: '请选择不超过 300 KB 的 ComfyUI API 格式 JSON。',
+    modelsPerLine: '模型，以每行「ID | 显示名称」填写', submitPath: '提交路径', resultPath: '产物 JSON 指针', fileExtension: '结果扩展名',
+    modelsPath: '模型列表路径', modelListPath: '模型列表 JSON 指针', requestTemplate: 'JSON 请求模板',
+    templateHint: '使用完整字符串 {{model}}、{{prompt}}、{{count}}、{{requestId}} 或 {{asset:1}}（Base64）映射输入。产物支持 Base64 或同站点文件 URL。',
+    advanced: '高级选项', jobIdPath: '任务 ID JSON 指针', statusPath: '查询路径', statePath: '任务状态 JSON 指针',
+    successState: '成功状态值', failureState: '失败状态值', cancelPath: '取消路径', actualCostPath: '实际费用 JSON 指针', currency: '币种',
+    removeProvider: '删除账户', confirmRemoveProvider: '确认删除账户', deleteProviderHint: '将删除账户配置。已有项目产物和执行记录会保留，删除后原渠道不可重跑。',
+    providerDeleted: '该账户已删除。', providerSaved: '渠道设置已保存。', checkProvider: '检查连接',
+    checkingProvider: '正在读取服务信息…', providerReachable: '连接可用', useDiscovered: '添加发现的模型',
+    discoveredModels: '个模型', unavailableProvider: '渠道已不可用', estimatedCost: '预估', actualCost: '实际',
+    runningNode: '正在执行节点', taskProgress: '任务进度', livePreview: '临时预览', queryRemote: '查询原任务',
+    managedInstance: '本地实例管理', manageLocally: '由 Apeiform 启动此实例', pythonPath: 'Python 可执行文件完整路径',
+    mainPath: 'ComfyUI main.py 完整路径', packagesPath: '附加 Python 包目录（可选）', modelsConfig: '额外模型路径配置（可选）',
+    instanceIdle: '空闲关闭秒数（0 为禁用）', startOnDemand: '任务需要时启动', cpuOnly: '使用 CPU',
+    offlineBuiltin: '离线运行，仅载入内置节点', startInstance: '启动实例', stopInstance: '停止实例',
+    managedInstanceReady: 'Apeiform 管理的实例已就绪。', externalInstanceReady: '外部实例正在运行。', managedStopped: 'Apeiform 管理的实例已停止。',
+    resultDataKey: 'Base64 字段名（可选）', resultUrlKey: '文件 URL 字段名（可选）', balancePath: '余额查询路径',
+    balanceValuePath: '余额 JSON 指针', lowBalanceThreshold: '低余额提醒阈值', balance: '余额', lowBalance: '余额偏低',
+    pricesHint: '可选估价表，每行填写「模型 ID | 币种 | 单份价格 | 版本 | 来源」', invalidPrices: '请填写有效且不重复的模型估价记录。',
+    costSummary: '费用统计', costUnavailable: '项未知', allCanvases: '项目全部画布',
+    browseRemoteWorkflows: '浏览实例工作流', remoteWorkflows: '实例工作流文件', addSelectedWorkflows: '导入选中文件', noRemoteWorkflows: '该实例没有可读取的工作流 JSON。',
   },
   en: {
     project: 'Project', assets: 'Assets', preferences: 'Settings', save: 'Save', close: 'Close', cancel: 'Cancel', create: 'Create', browse: 'Browse',
@@ -55,7 +84,9 @@ const strings = {
     closePending: 'Background work is still running. Wait for it to finish before exiting.',
     localError: 'Could not reach a local file or the background service. Check access, file locks, or the service connection and try again.',
     genericError: 'Apeiform could not complete this action.',
-    addNode: 'Add node', editNode: 'Edit', nodeTitle: 'Display name', 'node-text': 'Text node', 'node-group': 'Group',
+    addNode: 'Add node', editNode: 'Edit', doneEditing: 'Finish editing', nodeTitle: 'Display name', 'node-text': 'Text node', 'node-group': 'Group',
+    'node-asset': 'Asset node', 'node-task-output': 'Result node', 'node-multiview': 'Multi-view', 'node-director': 'Director reference',
+    projectAsset: 'Project asset', chooseProjectAsset: 'Select a project asset', invalidNodeCount: 'Enter a whole number from 1 to 8.', invalidNodeParameter: 'Enter a valid workflow parameter.',
     prompt: 'Text', 'generator-image': 'Image generator', 'generator-model': '3D generator', 'generator-video': 'Video generator',
     generate: 'Generate', simulation: 'Local simulation', channel: 'Channel', model: 'Model', chooseModel: 'Select a model',
     scenario: 'Simulation scenario', scenarioSuccess: 'Success', scenarioOffline: 'Offline', scenarioRate: 'Rate limit',
@@ -76,6 +107,33 @@ const strings = {
     mismatchGenerators: 'Select generators of one type.', generatorNeeded: 'Select at least one generator.',
     modelNeeded: 'Choose a model for each selected generator.', missingOutput: 'The result nodes were removed. The tasks remain in history.',
     inputsUnavailable: 'Some historical inputs are unavailable. Available inputs were restored.',
+    providers: 'Channels and accounts', account: 'Account', newProvider: 'New account', providerName: 'Display name', providerCategory: 'Media category', kind: 'Type',
+    customApi: 'Custom JSON API', comfyCloudTrial: 'Comfy API v2 (experimental)', openAiPreset: 'OpenAI Images preset', baseUrl: 'Base URL', authHeader: 'Authentication header', credential: 'Credential value',
+    credentialStored: 'Saved. Leave blank to reuse.', clearCredential: 'Clear saved credential', credentialHint: 'Credentials are stored in plain text in this Windows user’s local application configuration.',
+    workflow: 'Workflow', chooseWorkflow: 'Choose a workflow', addWorkflow: 'Import API JSON', removeWorkflow: 'Remove',
+    importWorkflow: 'Add JSON files exported in ComfyUI API format', workflowName: 'Workflow name', formalOutputs: 'Formal output nodes',
+    formalOutputHint: 'A single output can be detected automatically. Choose which nodes to save when a workflow has several outputs.',
+    mappingSource: 'Mapping source', mappingLiteral: 'Workflow value', referenceNumber: 'Reference number', invalidWorkflow: 'Choose a ComfyUI API format JSON file up to 300 KB.',
+    modelsPerLine: 'Models, one ID | display name per line', submitPath: 'Submission path', resultPath: 'Result JSON pointer', fileExtension: 'File extension',
+    modelsPath: 'Model listing path', modelListPath: 'Model list JSON pointer', requestTemplate: 'JSON request template',
+    templateHint: 'Map inputs with whole strings {{model}}, {{prompt}}, {{count}}, {{requestId}}, or {{asset:1}} (Base64). Results can be Base64 or same-site file URLs.',
+    advanced: 'Advanced', jobIdPath: 'Job ID JSON pointer', statusPath: 'Status path', statePath: 'State JSON pointer',
+    successState: 'Success state', failureState: 'Failure state', cancelPath: 'Cancellation path', actualCostPath: 'Actual cost JSON pointer', currency: 'Currency',
+    removeProvider: 'Delete account', confirmRemoveProvider: 'Confirm account deletion', deleteProviderHint: 'Account configuration will be deleted. Project results and execution history are kept. This account can no longer rerun tasks.',
+    providerDeleted: 'Account deleted.', providerSaved: 'Channel settings saved.', checkProvider: 'Check connection',
+    checkingProvider: 'Reading service information…', providerReachable: 'Connection available', useDiscovered: 'Add discovered models',
+    discoveredModels: 'models', unavailableProvider: 'Channel unavailable', estimatedCost: 'Estimated', actualCost: 'Actual',
+    runningNode: 'Executing node', taskProgress: 'Task progress', livePreview: 'Temporary preview', queryRemote: 'Check original task',
+    managedInstance: 'Local instance management', manageLocally: 'Let Apeiform start this instance', pythonPath: 'Absolute path to Python',
+    mainPath: 'Absolute path to ComfyUI main.py', packagesPath: 'Additional Python packages directory (optional)', modelsConfig: 'Extra model paths file (optional)',
+    instanceIdle: 'Idle timeout in seconds (0 disables)', startOnDemand: 'Start when a task needs it', cpuOnly: 'Use CPU',
+    offlineBuiltin: 'Run offline with built-in nodes only', startInstance: 'Start instance', stopInstance: 'Stop instance',
+    managedInstanceReady: 'The Apeiform-managed instance is ready.', externalInstanceReady: 'An external instance is running.', managedStopped: 'The Apeiform-managed instance is stopped.',
+    resultDataKey: 'Base64 field name (optional)', resultUrlKey: 'File URL field name (optional)', balancePath: 'Balance route',
+    balanceValuePath: 'Balance JSON pointer', lowBalanceThreshold: 'Low balance threshold', balance: 'Balance', lowBalance: 'Low balance',
+    pricesHint: 'Optional price table, one model ID | currency | unit price | version | source per line', invalidPrices: 'Enter one valid price record per configured model.',
+    costSummary: 'Task costs', costUnavailable: 'unknown', allCanvases: 'All project canvases',
+    browseRemoteWorkflows: 'Browse instance workflows', remoteWorkflows: 'Instance workflow files', addSelectedWorkflows: 'Import selected files', noRemoteWorkflows: 'This instance has no readable workflow JSON files.',
   },
 };
 
@@ -83,16 +141,16 @@ export function translate(language, key) {
   return strings[language]?.[key] ?? strings.en[key] ?? key;
 }
 
-export function applyLanguage(language) {
-  document.documentElement.lang = language;
-  for (const element of document.querySelectorAll('[data-i18n]')) {
+export function applyLanguage(language, root = document) {
+  if (root === document) document.documentElement.lang = language;
+  for (const element of root.querySelectorAll('[data-i18n]')) {
     element.textContent = translate(language, element.dataset.i18n);
   }
-  for (const element of document.querySelectorAll('[data-label]')) {
+  for (const element of root.querySelectorAll('[data-label]')) {
     element.setAttribute('aria-label', translate(language, element.dataset.label));
   }
-  for (const element of document.querySelectorAll('[data-title]')) element.title = translate(language, element.dataset.title);
-  for (const control of document.querySelectorAll('[data-placeholder]')) {
+  for (const element of root.querySelectorAll('[data-title]')) element.title = translate(language, element.dataset.title);
+  for (const control of root.querySelectorAll('[data-placeholder]')) {
     const hint = translate(language, control.dataset.placeholder);
     control.placeholder = hint;
     if (control.type === 'search') control.setAttribute('aria-label', hint);

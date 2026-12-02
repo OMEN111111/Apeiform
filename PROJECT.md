@@ -1,11 +1,11 @@
 # 项目说明
 
-Apeiform 将文本、图片、三维模型、视频、音频和生成相关资料组织在同一个本地项目里。`v0.2.0` 提供画布编辑与本地模拟任务。正式生成渠道、ComfyUI、媒体编辑器和导演台随各自的阶段交付。
+Apeiform 将文本、图片、三维模型、视频、音频和生成相关资料组织在同一个本地项目里。`v0.3.0` 覆盖画布编辑、模拟任务、自定义 API 和本地 ComfyUI 工作流。远端公开 API 的真实账户验收、媒体编辑器和导演台随验收进度交付。
 
 | 目录 | 职责 |
 |---|---|
 | `src/Apeiform.Desktop` | Windows 窗口、托盘、文件对话框、WebView2 本地界面 |
-| `src/Apeiform.Backend` | 当前用户命名管道、独立后台、任务排队与本地模拟 |
+| `src/Apeiform.Backend` | 当前用户命名管道、独立后台、任务调度、渠道接入和本地模拟 |
 | `src/Apeiform.Storage` | 项目清单、画布图、SQLite 索引、任务历史与恢复 |
 | `src/Apeiform.Contracts` | 桌面、后台与存储共享的消息和数据结构 |
 | `packaging`、`scripts` | 安装程序和发布包构建 |

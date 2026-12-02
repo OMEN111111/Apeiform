@@ -1,11 +1,12 @@
 export const activeTask = (task) => ['queued', 'waiting', 'running'].includes(task.status);
 const failedTask = (task) => ['failed', 'blocked', 'cancelled', 'unknown', 'interrupted', 'partial', 'partial-success'].includes(task.status);
 
-export function createTasksPane({ byId, text, element, call, run, scope, busy, onTasks, onShow, onLocate, onRestore }) {
+export function createTasksPane({ byId, text, element, call, run, scope, busy, onTasks, onShow, onLocate, onRestore, canRun, openDialog }) {
   const panel = byId('task-panel');
   let queue = { tasks: [], paused: false };
   let key = null, history = false, signature = '', reading = null, epoch = 0;
   let timer = null;
+  let costRows = [];
 
   function taskAction(label, action, disabled = false) {
     const button = element('button', 'quiet', text(label));
@@ -24,6 +25,36 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
       if (activeKey === key) update(incoming);
     });
   }
+
+  function renderCosts() {
+    const canvas = byId('cost-canvas').value;
+    const rows = costRows.filter((row) => !canvas || canvas === row.canvasId);
+    const amount = (value, unknown, row) => {
+      const known = unknown === row.count ? '—' : `${value} ${row.currency ?? ''}`.trim();
+      return unknown ? `${known} · ${unknown} ${text('costUnavailable')}` : known;
+    };
+    byId('cost-summary-empty').hidden = rows.length > 0;
+    byId('cost-summary-table').hidden = rows.length === 0;
+    byId('cost-summary-rows').replaceChildren(...rows.map((row) => {
+      const tableRow = document.createElement('tr');
+      for (const value of [row.canvasName, row.accountName || text('simulation'), row.modelName, row.count,
+        amount(row.estimated, row.unestimated, row), amount(row.actual, row.unconfirmed, row)]) tableRow.append(element('td', '', value));
+      return tableRow;
+    }));
+  }
+
+  byId('cost-canvas').addEventListener('change', renderCosts);
+  byId('task-cost-summary').addEventListener('click', () => run(async () => {
+    const context = scope();
+    if (!context) return;
+    costRows = await call('tasks.costSummary', { manifestPath: context.manifestPath });
+    const canvases = new Map(costRows.map((row) => [row.canvasId, row.canvasName]));
+    const select = byId('cost-canvas');
+    select.replaceChildren(new Option(text('allCanvases'), ''), ...[...canvases].map(([id, name]) => new Option(name, id)));
+    select.value = canvases.has(context.canvasId) ? context.canvasId : '';
+    renderCosts();
+    openDialog('task-cost-dialog');
+  }));
 
   function render() {
     const pending = queue.tasks.filter(activeTask).length;
@@ -49,9 +80,31 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
       state.dataset.error = failedTask(task);
       const result = task.outputs.filter((output) => output.assetId).length;
       const tags = element('p', 'task-tags');
-      tags.append(state, element('span', '', task.settings.model ?? ''), element('span', '', `${result}/${task.outputs.length}`),
-        element('span', '', `${text('simulationCost')} ${task.actualCost ?? '—'}`));
+      tags.append(state, element('span', '', task.provider?.modelName ?? task.settings.model ?? ''), element('span', '', `${result}/${task.outputs.length}`));
+      if (task.provider) {
+        tags.append(element('span', '', task.provider.name),
+          element('span', '', `${text('estimatedCost')} ${task.estimatedCost == null ? '—' : `${task.estimatedCost} ${task.provider.price?.currency ?? task.provider.currency ?? ''}`.trim()}`),
+          element('span', '', `${text('actualCost')} ${task.actualCost == null ? '—' : `${task.actualCost} ${task.provider.currency ?? ''}`.trim()}`));
+      } else tags.append(element('span', '', `${text('simulationCost')} ${task.actualCost ?? '—'}`));
       card.append(title, tags);
+      const progress = queue.progress?.find((item) => item.taskId === task.taskId);
+      if (progress) {
+        if (progress.node) card.append(element('p', 'subtle', `${text('runningNode')} #${progress.node}`));
+        if (progress.maximum > 0 && progress.value != null) {
+          const gauge = document.createElement('progress');
+          gauge.max = progress.maximum;
+          gauge.value = progress.value;
+          gauge.setAttribute('aria-label', text('taskProgress'));
+          card.append(gauge);
+        }
+        if (progress.preview && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(progress.preview)) {
+          const preview = document.createElement('img');
+          preview.className = 'task-preview';
+          preview.alt = text('livePreview');
+          preview.src = progress.preview;
+          card.append(preview);
+        }
+      }
       if (task.error) card.append(element('p', 'issue', task.error));
       const actions = element('div', 'task-actions');
       actions.append(taskAction('locateTask', () => onLocate(task), !task.outputs.length));
@@ -64,10 +117,13 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
           );
         }
       } else {
+        const runnable = canRun(task);
+        if (task.status === 'unknown' && task.remoteTaskId && runnable)
+          actions.append(taskAction('queryRemote', () => runUpdate('tasks.queryRemote', { taskId: task.taskId }), busy()));
         actions.append(
           taskAction('restoreInputs', () => onRestore(task), busy()),
-          taskAction(task.status === 'succeeded' ? 'runAgain' : 'retryTask',
-            () => runUpdate('tasks.retry', { taskId: task.taskId, requestId: crypto.randomUUID() }), busy()),
+          taskAction(runnable ? (task.status === 'succeeded' ? 'runAgain' : 'retryTask') : 'unavailableProvider',
+            () => runUpdate('tasks.retry', { taskId: task.taskId, requestId: crypto.randomUUID() }), busy() || !runnable),
         );
       }
       card.append(actions);

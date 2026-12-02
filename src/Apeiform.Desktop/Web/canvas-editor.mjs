@@ -9,23 +9,28 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const rectangle = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) });
 const rounded = (value) => Math.round(value * 10) / 10;
 const editableTarget = (target) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable=true]');
+const canvasControl = (target) => target instanceof Element && target.closest('[data-canvas-control]');
+const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
+const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, label, button');
 
-export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onEdit }) {
-  const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer);
+export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame }) {
+  const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
   const undoStack = [], redoStack = [];
   let graph = canvasGraph();
   let tasks = [], selected = [], assetMap = new Map(), context = null;
   let scene = sceneFrom(graph, tasks);
   let gesture, transientView, preview, box;
-  let space = false;
+  let space = false, lastEdit = null;
+  let cursor = null, hovering = false;
 
   function announce() {
     onSelection(selected.map((id) => scene.nodes.get(id)).filter(Boolean), undoStack.length > 0, redoStack.length > 0);
   }
 
   function draw() {
-    renderer.invalidate({ scene, viewport: transientView ?? graph.viewport, edges: graph.edgeFilter,
-      selected, box, assetMap, text, preview });
+    const frame = { scene, viewport: transientView ?? graph.viewport, edges: graph.edgeFilter,
+      selected, box, assetMap, text, preview };
+    renderer.invalidate(frame);
   }
 
   function clearGesture() {
@@ -41,17 +46,22 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   }
 
   function choose(ids) {
-    selected = [...new Set(ids)].filter((id) => scene.visibleIds.has(id));
+    const next = [...new Set(ids)].filter((id) => scene.visibleIds.has(id));
+    if (next.length !== selected.length || next.some((id, index) => selected[index] !== id)) lastEdit = null;
+    selected = next;
     announce();
     draw();
   }
 
-  function commit(next, history = true) {
+  function commit(next, history = true, edit = null) {
     if (next === graph) return;
     if (history) {
-      undoStack.push(graph);
-      if (undoStack.length > 60) undoStack.shift();
+      if (!edit || lastEdit !== edit) {
+        undoStack.push(graph);
+        if (undoStack.length > 60) undoStack.shift();
+      }
       redoStack.length = 0;
+      lastEdit = edit;
     }
     const changeScene = next.nodes !== graph.nodes || next.hiddenOutputIds !== graph.hiddenOutputIds;
     graph = next;
@@ -67,6 +77,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     if (!canEdit() || !from.length) return;
     to.push(graph);
     const previous = from.pop();
+    lastEdit = null;
     commit(previous, false);
   }
 
@@ -77,6 +88,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       selected = [];
       tasks = [];
       undoStack.length = redoStack.length = 0;
+      lastEdit = null;
       if (key) surface.scrollIntoView({ block: 'nearest' });
     }
     graph = nextGraph;
@@ -100,11 +112,14 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   }
 
   function addNode(data, point = worldPoint(center(), graph.viewport)) {
-    const origin = { x: rounded(point.x - 100), y: rounded(point.y - 60), width: 220, height: 148 };
+    if (!canEdit()) return;
+    const width = data.kind === 'generator' ? 290 : data.kind === 'text' ? 248 : 224;
+    const height = data.kind === 'generator' ? 194 : 150;
+    const origin = { x: rounded(point.x - width / 2), y: rounded(point.y - height / 2), width, height };
     let placement = origin;
     const obstacles = scene.visible.filter((node) => node.kind !== 'group');
     for (let i = 0; i < 18; i++) {
-      const candidate = { ...origin, x: origin.x + i % 3 * 242, y: origin.y + Math.floor(i / 3) * 170 };
+      const candidate = { ...origin, x: origin.x + i % 3 * (width + 22), y: origin.y + Math.floor(i / 3) * (height + 22) };
       placement = candidate;
       if (!obstacles.some((node) => intersection(node, candidate))) break;
     }
@@ -115,9 +130,10 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     return node;
   }
 
-  function updateNode(id, patch) {
-    if (!canEdit() || !scene.nodes.has(id)) return;
-    commit(editNodes(graph, scene, new Map([[id, patch]])));
+  function updateNode(id, patch, edit = null) {
+    const current = scene.nodes.get(id);
+    if (!canEdit() || !current || Object.entries(patch).every(([key, value]) => current[key] === value)) return;
+    commit(editNodes(graph, scene, new Map([[id, patch]])), true, edit);
   }
 
   function erase(ids = selected) {
@@ -150,6 +166,13 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   surface.addEventListener('pointerdown', (event) => {
     if (!context || !canEdit() || (event.button !== 0 && event.button !== 1)) return;
+    if (canvasControl(event.target)) return;
+    const cardId = cardTarget(event.target);
+    const append = event.ctrlKey || event.metaKey;
+    if (cardId && cardField(event.target) && !append && event.button === 0 && !space) {
+      if (!selected.includes(cardId)) choose([cardId]);
+      return;
+    }
     event.preventDefault();
     surface.focus({ preventScroll: true });
     const start = local(event);
@@ -157,8 +180,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     if (event.button === 1 || space) {
       gesture = { mode: 'pan', pointer: event.pointerId, start, viewport: graph.viewport };
     } else {
-      const node = hitTest(scene, world);
-      const append = event.ctrlKey || event.metaKey;
+      const node = scene.nodes.get(cardId) ?? hitTest(scene, world);
       if (!node) {
         gesture = { mode: 'box', pointer: event.pointerId, start, world, before: selected, append };
         if (!append) choose([]);
@@ -175,12 +197,21 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
         };
       }
     }
+    gesture.button = event.button === 1 ? 4 : 1;
     surface.setPointerCapture(event.pointerId);
     surface.dataset.mode = gesture.mode;
   });
 
+  function trackPointer(event) {
+    hovering = true;
+    cursor = local(event);
+  }
+  surface.addEventListener('pointerenter', trackPointer);
+  surface.addEventListener('pointermove', trackPointer);
+  surface.addEventListener('pointerleave', () => { hovering = false; });
   window.addEventListener('pointermove', (event) => {
     if (!gesture || gesture.pointer !== event.pointerId) return;
+    if (!(event.buttons & gesture.button)) { clearGesture(); draw(); return; }
     const end = local(event);
     if (distance(gesture.start, end) < 3 && !gesture.moved) return;
     gesture.moved = true;
@@ -215,7 +246,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     if (canEdit()) {
       if (transientView) commit({ ...graph, viewport: transientView }, false);
       else if (preview) commit(editNodes(graph, scene, preview));
-      else if (box) {
+      else if (gesture.mode === 'box' && distance(gesture.start, local(event)) >= 3) {
         const rect = rectangle(gesture.world, worldPoint(local(event), graph.viewport));
         const hits = selectionIn(scene.visible.map(cardBounds), rect);
         choose(gesture.append ? [...gesture.before, ...hits] : hits);
@@ -225,33 +256,39 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     draw();
   });
 
-  surface.addEventListener('pointercancel', () => { clearGesture(); draw(); });
-  surface.addEventListener('lostpointercapture', () => {
-    if (gesture) { clearGesture(); draw(); }
+  // Pointer events still reach the window if WebView2 releases capture during a drag.
+  window.addEventListener('pointercancel', (event) => {
+    if (gesture?.pointer === event.pointerId) { clearGesture(); draw(); }
   });
   surface.addEventListener('wheel', (event) => {
-    if (!context || !canEdit() || gesture) return;
+    if (!context || !canEdit() || gesture || canvasControl(event.target)) return;
+    const fields = event.target instanceof Element && event.target.closest('.canvas-node-fields');
+    if (fields && fields.scrollHeight > fields.clientHeight && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     const delta = event.deltaY * (event.deltaMode === 1 ? 15 : event.deltaMode === 2 ? surface.clientHeight : 1);
     commit({ ...graph, viewport: zoomAt(graph.viewport, local(event), graph.viewport.zoom * Math.exp(-.00145 * delta)) }, false);
   }, { passive: false });
   surface.addEventListener('dblclick', (event) => {
-    if (!canEdit()) return;
+    if (!canEdit() || canvasControl(event.target) || cardField(event.target)) return;
     const point = worldPoint(local(event), graph.viewport);
-    const target = hitTest(scene, point);
+    const target = scene.nodes.get(cardTarget(event.target)) ?? hitTest(scene, point);
     if (!target) onAdd(point);
     else if (target.kind === 'group') updateNode(target.id, { collapsed: !target.collapsed });
-    else onEdit(target);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
+        !context || !canEdit() || gesture || (!hovering && event.target !== surface) ||
+        editableTarget(event.target) || canvasControl(event.target) || cardField(event.target) && cardTarget(event.target) ||
+        document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    onAdd(worldPoint(cursor ?? center(), graph.viewport));
   });
   surface.addEventListener('keydown', (event) => {
-    if (!context || editableTarget(event.target) || document.querySelector('dialog[open]')) return;
+    if (event.defaultPrevented || !context || canvasControl(event.target) || cardField(event.target) || document.querySelector('dialog[open]')) return;
     const key = event.key.toLowerCase();
     if (event.code === 'Space') {
       space = true;
       event.preventDefault();
-    } else if (key === 'tab' && !event.shiftKey && canEdit()) {
-      event.preventDefault();
-      onAdd(worldPoint(center(), graph.viewport));
     } else if (key === 'delete' || key === 'backspace') {
       event.preventDefault();
       erase();
@@ -267,7 +304,6 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     } else if (key === 'enter' && selected.length === 1 && canEdit()) {
       const node = scene.nodes.get(selected[0]);
       if (node.kind === 'group') updateNode(node.id, { collapsed: !node.collapsed });
-      else onEdit(node);
     }
   });
   window.addEventListener('keyup', (event) => { if (event.code === 'Space') space = false; });
@@ -283,11 +319,28 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       y: midpoint.y - (bounds.y + bounds.height / 2) * zoom, zoom } }, false);
   }
 
+  function reveal(node, minimumZoom) {
+    if (!canEdit()) return;
+    const { x: fromX, y: fromY, zoom: fromZoom } = graph.viewport;
+    const maxRevealZoom = Math.min((surface.clientWidth - 24) / node.width, (surface.clientHeight - 100) / node.height);
+    const zoom = Math.max(minimumZoom, Math.min(fromZoom, maxRevealZoom));
+    const x = node.x * fromZoom + fromX;
+    const y = node.y * fromZoom + fromY;
+    const right = Math.max(12, surface.clientWidth - node.width * zoom - 12);
+    const bottom = Math.max(54, surface.clientHeight - node.height * zoom - 46);
+    const dx = Math.min(right, Math.max(12, x)) - x;
+    const dy = Math.min(bottom, Math.max(54, y)) - y;
+    if (dx || dy || zoom !== fromZoom) {
+      commit({ ...graph, viewport: { x: x + dx - node.x * zoom, y: y + dy - node.y * zoom, zoom } }, false);
+    }
+  }
+
   return {
-    bind, draw, addNode, addNodes, updateNode, erase, choose, fit, group,
+    bind, draw, addNode, addNodes, updateNode, erase, choose, fit, group, reveal,
     selection: () => [...selected],
     nodes: () => scene.nodes,
     center: () => worldPoint(center(), graph.viewport),
+    screen: (point) => ({ x: point.x * graph.viewport.zoom + graph.viewport.x, y: point.y * graph.viewport.zoom + graph.viewport.y }),
     setTasks: (next) => { tasks = next; rebuild(); },
     setEdges: (edgeFilter) => { if (canEdit()) commit({ ...graph, edgeFilter }); },
     undo: () => historyStep(undoStack, redoStack),

@@ -1,0 +1,182 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using Apeiform.Contracts;
+using Microsoft.Win32.SafeHandles;
+
+namespace Apeiform.Backend;
+
+internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
+{
+    private readonly SemaphoreSlim gate = new(1);
+    private readonly ConcurrentDictionary<string, Instance> instances = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> retained = new(StringComparer.Ordinal);
+    private readonly string root = Path.Combine(dataDirectory, "managed-comfy");
+
+    internal void Retain(string endpoint) => retained.AddOrUpdate(endpoint, 1, (_, count) => count + 1);
+    internal void Release(string endpoint)
+    {
+        retained.AddOrUpdate(endpoint, 0, (_, count) => Math.Max(0, count - 1));
+        if (instances.TryGetValue(endpoint, out Instance? instance)) instance.Touch();
+    }
+
+    internal async Task<ManagedComfyStatus> Start(ProviderAccount account, CancellationToken token)
+    {
+        var settings = account.Profile.Managed ?? throw new BackendException("instance-external", "This ComfyUI instance is managed externally.");
+        string endpoint = account.Profile.Endpoint;
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (instances.TryGetValue(endpoint, out Instance? existing))
+            {
+                if (!existing.Process.HasExited)
+                {
+                    existing.Touch();
+                    return new(true, true);
+                }
+                Close(endpoint, existing);
+            }
+            if (await Reachable(account, token).ConfigureAwait(false)) return new(true, false);
+            string directory = EnsureTemporaryFolders(account.Profile.Id);
+            var start = new ProcessStartInfo(settings.PythonPath)
+            {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            string scratch = Path.Combine(directory, "scratch");
+            foreach (string argument in new[] { "-B", "-u", settings.EntryPoint, "--listen", "127.0.0.1", "--port",
+                new Uri(endpoint).Port.ToString(System.Globalization.CultureInfo.InvariantCulture), "--base-directory", directory,
+                "--database-url", "sqlite:///:memory:", "--temp-directory", scratch, "--front-end-root", Path.Combine(directory, "frontend"),
+                "--disable-partner-nodes", "--disable-metadata", "--disable-assets" }) start.ArgumentList.Add(argument);
+            if (settings.Cpu) start.ArgumentList.Add("--cpu");
+            if (settings.Offline)
+            {
+                start.ArgumentList.Add("--offline");
+                start.ArgumentList.Add("--disable-all-custom-nodes");
+                start.Environment["HF_HUB_OFFLINE"] = "1";
+            }
+            if (settings.ModelsConfig is { } modelConfig)
+            {
+                start.ArgumentList.Add("--extra-model-paths-config");
+                start.ArgumentList.Add(modelConfig);
+            }
+            foreach (string variable in new[] { "TEMP", "TMP" }) start.Environment[variable] = scratch;
+            foreach (string variable in new[] { "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CACHE_HOME", "TORCH_HOME", "HF_HOME" })
+                start.Environment[variable] = directory;
+            start.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+            if (settings.PackagesDirectory is { } packages) start.Environment["PYTHONPATH"] = packages;
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(55));
+            var process = Process.Start(start) ?? throw new InvalidOperationException();
+            var instance = new Instance(process, settings.IdleSeconds);
+            try
+            {
+                if (OperatingSystem.IsWindows()) instance.Job = ManagedProcessLifetime.Own(process);
+                _ = Drain(process.StandardOutput);
+                _ = Drain(process.StandardError);
+                while (!process.HasExited)
+                {
+                    if (await Reachable(account, deadline.Token).ConfigureAwait(false))
+                    {
+                        instances[endpoint] = instance;
+                        return new(true, true);
+                    }
+                    await Task.Delay(550, deadline.Token).ConfigureAwait(false);
+                }
+                throw new BackendException("instance-start-failed", "The selected ComfyUI runtime exited before becoming ready. Check its Python, dependencies and port.");
+            }
+            catch
+            {
+                Close(endpoint, instance);
+                throw;
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    internal async Task<ManagedComfyStatus> Stop(ProviderAccount account, CancellationToken token)
+    {
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            string endpoint = account.Profile.Endpoint;
+            if (!instances.TryGetValue(endpoint, out Instance? instance))
+                return new(await Reachable(account, token).ConfigureAwait(false), false);
+            if (retained.GetValueOrDefault(endpoint) > 0)
+                throw new BackendException("instance-busy", "This managed instance is in use by an Apeiform task.");
+            Close(endpoint, instance);
+            return new(false, false);
+        }
+        finally { gate.Release(); }
+    }
+
+    internal void Trim()
+    {
+        if (!gate.Wait(0)) return;
+        try
+        {
+            foreach (var (endpoint, instance) in instances)
+                if (instance.Process.HasExited || (instance.IdleSeconds > 0 && retained.GetValueOrDefault(endpoint) == 0 && instance.Idle.TotalSeconds >= instance.IdleSeconds))
+                    Close(endpoint, instance);
+        }
+        finally { gate.Release(); }
+    }
+
+    private string EnsureTemporaryFolders(Guid id)
+    {
+        Directory.CreateDirectory(root);
+        string directory = Path.Combine(root, id.ToString("N"));
+        foreach (string path in new[] { root, directory, Path.Combine(directory, "scratch"), Path.Combine(directory, "frontend") })
+        {
+            Directory.CreateDirectory(path);
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Managed instance storage uses a link.");
+        }
+        string index = Path.Combine(directory, "frontend", "index.html");
+        if (!File.Exists(index)) File.WriteAllText(index, "<!doctype html><title>Apeiform managed ComfyUI</title>");
+        return directory;
+    }
+
+    private static async Task<bool> Reachable(ProviderAccount account, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(900);
+        try { return (await new ComfyWorkflow(new ProviderHttp(account)).Diagnose(deadline.Token).ConfigureAwait(false)).Reachable; }
+        catch (Exception error) when (!token.IsCancellationRequested && error is HttpRequestException or ProviderHttpError or BackendException or OperationCanceledException or IOException)
+        { return false; }
+    }
+
+    private static async Task Drain(StreamReader output)
+    {
+        try { while (await output.ReadAsync(new char[1024]).ConfigureAwait(false) != 0) { } }
+        catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+    }
+
+    private void Close(string endpoint, Instance instance)
+    {
+        instances.TryRemove(endpoint, out _);
+        try
+        {
+            if (instance.Job is { } job) job.Dispose();
+            else if (!instance.Process.HasExited) instance.Process.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException) { }
+        finally { instance.Process.Dispose(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try { foreach (var (endpoint, instance) in instances) Close(endpoint, instance); }
+        finally { gate.Release(); }
+    }
+
+    private sealed class Instance(Process process, int idleSeconds)
+    {
+        private long lastActivity = Stopwatch.GetTimestamp();
+        internal Process Process { get; } = process;
+        internal SafeFileHandle? Job { get; set; }
+        internal int IdleSeconds { get; } = idleSeconds;
+        internal TimeSpan Idle => Stopwatch.GetElapsedTime(Interlocked.Read(ref lastActivity));
+        internal void Touch() => Interlocked.Exchange(ref lastActivity, Stopwatch.GetTimestamp());
+    }
+}

@@ -1,0 +1,257 @@
+import { cardBounds, intersection } from './canvas-model.mjs';
+import { applyLanguage } from './locale.mjs';
+import { renderWorkflowParameters, workflowParameters } from './providers-pane.mjs';
+
+const simulations = [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }];
+const scenarios = [
+  ['success', 'scenarioSuccess'], ['offline', 'scenarioOffline'], ['rate-limit', 'scenarioRate'],
+  ['low-balance', 'scenarioBalance'], ['partial', 'scenarioPartial'], ['cancel-failed', 'scenarioCancel'], ['unknown', 'scenarioUnknown'],
+];
+const editableKinds = new Set(['text', 'generator', 'asset', 'group', 'task-output', 'multiview', 'director']);
+export const nodeControlZoom = .55;
+
+export function newCanvasNode(kind) {
+  if (kind === 'text') return { kind, text: '' };
+  if (kind === 'asset') return { kind, assetId: null };
+  return { kind: 'generator', generator: { category: kind, channel: 'local-simulation', model: null, count: 1, scenario: 'success' } };
+}
+
+function setOptions(select, items, value) {
+  if (select.options.length !== items.length || items.some(([id, label], index) =>
+    select.options[index].value !== id || select.options[index].text !== label)) {
+    select.replaceChildren(...items.map(([id, label]) => new Option(label, id)));
+  }
+  if (select.value !== value) select.value = value;
+}
+
+export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles, openAssets }) {
+  const layer = byId('canvas-node-layer');
+  const template = byId('canvas-node-template');
+  const marquee = byId('canvas-marquee');
+  const views = new Map();
+  let frame, composing = null;
+
+  function createView(initialNode) {
+    const card = template.content.firstElementChild.cloneNode(true);
+    const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
+    const id = initialNode.id;
+    const kind = field('kind'), title = field('title'), rank = field('rank');
+    const prompt = field('text'), assetSelect = field('asset'), assetsButton = field('open-assets');
+    const channel = field('channel'), model = field('model'), count = field('count'), scenario = field('scenario');
+    const workflow = field('workflow'), media = field('image'), details = field('detail'), error = field('error');
+    const assetNode = initialNode.kind === 'asset';
+    const generatorNode = initialNode.kind === 'generator';
+    const previewNode = assetNode || initialNode.kind === 'task-output';
+    if (initialNode.kind !== 'text') prompt.remove();
+    if (!assetNode) field('asset-fields').remove();
+    if (!generatorNode) field('generator-fields').remove();
+    if (!previewNode) media.remove();
+    if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
+    card.dataset.nodeId = id;
+    card.dataset.kind = initialNode.kind;
+    applyLanguage(document.documentElement.lang, card);
+
+    let current, assets, focusEdit, editable, workflowModel, displayedParameters, mediaUrl;
+    let geometry = '';
+    function setError(message = '') {
+      error.textContent = message;
+      error.hidden = !message;
+    }
+
+    function setEditable(force = false) {
+      const enabled = canEdit();
+      if (!force && editable === enabled) return;
+      editable = enabled;
+      for (const control of card.querySelectorAll('input, textarea, select, button')) {
+        if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
+        else control.disabled = !enabled;
+      }
+    }
+
+    function syncGenerator(settings) {
+      const available = profiles(settings.category);
+      const profile = available.find(({ id }) => id === settings.providerId);
+      const provider = settings.providerId ?? 'local-simulation';
+      const items = [['local-simulation', text('simulation')], ...available.map(({ id, name }) => [id, name])];
+      if (settings.providerId && !profile) items.push([settings.providerId, text('unavailableProvider')]);
+      setOptions(channel, items, provider);
+      const simulated = provider === 'local-simulation';
+      const models = simulated ? simulations : profile?.models ?? [];
+      const selected = models.find((entry) => entry.id === settings.model);
+      const options = [['', text('chooseModel')], ...models.map(({ id, name }) => [id, name])];
+      if (settings.model && !selected) options.push([settings.model, settings.model]);
+      setOptions(model, options, settings.model ?? '');
+      setOptions(scenario, scenarios.map(([id, key]) => [id, text(key)]), settings.scenario ?? 'success');
+      field('scenario-label').hidden = !simulated;
+      if (count.valueAsNumber !== settings.count && (document.activeElement !== count || count.validity.valid)) count.value = settings.count;
+      const parameters = settings.parameters ?? null;
+      if ((workflowModel !== selected || displayedParameters !== parameters) && !workflow.contains(composing)) {
+        try { renderWorkflowParameters(workflow, selected, parameters); }
+        catch { renderWorkflowParameters(workflow, selected); setError(text('invalidNodeParameter')); }
+        workflowModel = selected;
+        displayedParameters = parameters;
+        setEditable(true);
+      }
+    }
+
+    function sync(node, assetMap, force) {
+      if (!force && node === current && assets === assetMap) return;
+      current = node;
+      assets = assetMap;
+      const info = assets.get(node.assetId);
+      const caption = text(generatorNode ? `generator-${node.generator.category}` : `node-${node.kind}`);
+      kind.title = caption;
+      if (kind.textContent !== caption) kind.textContent = caption;
+      card.setAttribute('aria-label', caption);
+      if (composing !== title && title.value.trim() !== (node.title ?? '')) title.value = node.title ?? '';
+      title.placeholder = info?.name || caption;
+      if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
+      if (assetNode) {
+        setOptions(assetSelect, [['', text('chooseProjectAsset')], ...[...assets.values()].map((asset) => [asset.assetId, asset.name])], node.assetId ?? '');
+        assetsButton.hidden = assets.size > 0;
+      }
+      if (generatorNode) syncGenerator(node.generator);
+      const problem = info?.missing ? text('missing') : info?.changedOnDisk ? text('changed') : '';
+      const status = node.outputStatus ?? node.taskStatus;
+      const state = node.kind === 'task-output' && status ? text(`status-${status}`) : '';
+      const detail = [state, problem, node.error].filter(Boolean).join(' · ');
+      if (details.textContent !== detail) details.textContent = detail;
+      details.hidden = !detail;
+      const mediaKind = info?.kind ?? node.category;
+      const url = previewNode && node.assetId && !info?.missing && ['image', 'mask'].includes(mediaKind)
+        ? `https://media.apeiform.local.invalid/${node.assetId}${info?.sha256 ? `?v=${encodeURIComponent(info.sha256)}` : ''}` : null;
+      if (url !== mediaUrl) {
+        mediaUrl = url;
+        media.hidden = !url;
+        if (url) media.src = url;
+        else media.removeAttribute('src');
+      }
+    }
+
+    function apply(patch, control) {
+      if (canEdit()) updateNode(id, patch, document.activeElement === control ? focusEdit : null);
+    }
+
+    function updateGenerator(patch, control) {
+      const settings = getNode(id)?.generator;
+      if (!settings) return;
+      if (Object.entries(patch).some(([key, value]) => settings[key] !== value)) apply({ generator: { ...settings, ...patch } }, control);
+    }
+
+    card.addEventListener('focusin', () => { focusEdit = {}; });
+    card.addEventListener('compositionstart', (event) => { composing = event.target; });
+    card.addEventListener('compositionend', () => { composing = null; }, true);
+    card.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
+        event.preventDefault();
+        stage.focus({ preventScroll: true });
+      }
+    });
+    for (const eventName of ['input', 'compositionend']) {
+      title.addEventListener(eventName, (event) => { if (!event.isComposing) apply({ title: title.value.trim() || null }, title); });
+      prompt.addEventListener(eventName, (event) => { if (!event.isComposing) apply({ text: prompt.value }, prompt); });
+      workflow.addEventListener(eventName, (event) => {
+        if (!canEdit() || event.isComposing) return;
+        try {
+          displayedParameters = workflowParameters(workflow);
+          setError();
+          updateGenerator({ parameters: displayedParameters }, event.target);
+        } catch { setError(text('invalidNodeParameter')); }
+      });
+    }
+    assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
+    assetsButton.addEventListener('click', () => openAssets(true));
+    channel.addEventListener('change', () => {
+      const simulated = channel.value === 'local-simulation';
+      setError();
+      updateGenerator({ channel: simulated ? 'local-simulation' : 'provider', providerId: simulated ? null : channel.value,
+        model: null, scenario: 'success', parameters: null }, channel);
+    });
+    model.addEventListener('change', () => { setError(); updateGenerator({ model: model.value || null, parameters: null }, model); });
+    count.addEventListener('input', () => {
+      if (count.validity.valid) { setError(); updateGenerator({ count: count.valueAsNumber }, count); }
+      else setError(text('invalidNodeCount'));
+    });
+    count.addEventListener('blur', () => {
+      if (current?.generator && !count.validity.valid) { count.value = current.generator.count; setError(); }
+    });
+    scenario.addEventListener('change', () => updateGenerator({ scenario: scenario.value }, scenario));
+    media.addEventListener('error', () => { media.hidden = true; });
+    layer.append(card);
+    setEditable();
+    return {
+      card, setEditable, sync,
+      focus() { title.focus({ preventScroll: true }); title.select(); },
+      place(rect, order, selected) {
+        const next = `${rect.x},${rect.y},${rect.width},${rect.height},${order}`;
+        if (geometry !== next) {
+          geometry = next;
+          card.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
+          card.style.width = `${rect.width}px`;
+          card.style.height = `${rect.height}px`;
+          card.style.zIndex = order;
+        }
+        if (rank.textContent !== String(selected ?? '')) {
+          rank.textContent = String(selected ?? '');
+          rank.hidden = !selected;
+          card.dataset.selected = !!selected;
+          field('resize').hidden = !selected || !previewNode;
+        }
+      },
+    };
+  }
+
+  function draw(next = frame, force = false) {
+    frame = next;
+    if (!frame) return;
+    const { viewport, assetMap, scene, preview, selected, box } = frame;
+    const { x, y, zoom } = viewport;
+    marquee.hidden = !box;
+    if (box) {
+      marquee.style.transform = `translate(${box.x}px, ${box.y}px)`;
+      marquee.style.width = `${box.width}px`;
+      marquee.style.height = `${box.height}px`;
+    }
+    layer.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+    const ids = new Set();
+    if (zoom >= nodeControlZoom) {
+      const margin = 32 / zoom;
+      const bounds = { x: -x / zoom - margin, y: -y / zoom - margin,
+        width: stage.clientWidth / zoom + 2 * margin, height: stage.clientHeight / zoom + 2 * margin };
+      const selection = new Map(selected.map((id, index) => [id, index + 1]));
+      for (let index = scene.visible.length - 1; index >= 0 && ids.size < 120; index--) {
+        const node = scene.visible[index];
+        if (!editableKinds.has(node.kind)) continue;
+        const rect = { ...cardBounds(node), ...preview?.get(node.id) };
+        if (node.kind === 'group' && !node.collapsed) {
+          rect.width = Math.min(rect.width, 264);
+          rect.height = 38;
+        }
+        if (!intersection(rect, bounds)) continue;
+        ids.add(node.id);
+        let view = views.get(node.id);
+        if (!view || view.card.dataset.kind !== node.kind) {
+          view?.card.remove();
+          view = createView(node);
+          views.set(node.id, view);
+        }
+        view.place(rect, index + 1, selection.get(node.id));
+        view.sync(node, assetMap, force);
+      }
+    }
+    for (const [id, view] of views) {
+      if (ids.has(id)) continue;
+      if (view.card.contains(composing)) composing = null;
+      view.card.remove();
+      views.delete(id);
+    }
+    return ids;
+  }
+
+  return {
+    draw,
+    isComposing: () => composing !== null,
+    setEditable() { for (const view of views.values()) view.setEditable(); },
+    focus(id) { views.get(id)?.focus(); },
+  };
+}

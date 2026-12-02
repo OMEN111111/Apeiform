@@ -18,7 +18,8 @@ public static class BackendHost
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var serializer = new SemaphoreSlim(1);
-        var state = new ServiceState(fullPath);
+        await using var managed = new ManagedComfy(fullPath);
+        var state = new ServiceState(fullPath, managed, stop.Token);
         string pipeName = PipeProtocol.PipeName(fullPath);
         await Task.WhenAll(Enumerable.Range(0, ListenerCount).Select(_ => ListenAsync(pipeName, state, serializer, stop))
             .Append(AdvanceTasksAsync(state, serializer, stop))).ConfigureAwait(false);
@@ -100,6 +101,13 @@ public static class BackendHost
         catch (Exception error) when (error is JsonException or InvalidDataException)
         {
             await ReplyAsync(pipe, WireResponse.Failure(Guid.Empty, "invalid-request", "Invalid IPC request envelope."), stop.Token).ConfigureAwait(false);
+            return;
+        }
+
+        if (request.Method is "providers.diagnose" or "providers.start" or "providers.stop" or "providers.workflowFiles" or "providers.readWorkflow")
+        {
+            WireResponse diagnostic = await state.Diagnose(request, stop.Token).ConfigureAwait(false);
+            await ReplyAsync(pipe, diagnostic, stop.Token).ConfigureAwait(false);
             return;
         }
 

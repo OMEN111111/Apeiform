@@ -8,7 +8,8 @@ public sealed partial class ProjectStore : IDisposable
     public const string ManifestFileName = "project.apeiform";
     private const int ManifestSchemaVersion = 1;
     private const int LegacySchemaVersion = 1;
-    private const int SchemaVersion = 2;
+    private const int CanvasSchemaVersion = 2;
+    private const int SchemaVersion = 3;
     private const int ApplicationId = 0x41504549;
     private const string SystemDirectoryName = ".apeiform";
     private const string IndexName = "project.sqlite";
@@ -161,13 +162,13 @@ public sealed partial class ProjectStore : IDisposable
         if (current.Name == canvasName && current.AssetIds.SequenceEqual(nextAssetIds) && GraphEquals(currentGraph, nextGraph))
             return true;
 
-        WriteCanvas(new CanvasDocument(SchemaVersion, canvasId, checked(expectedRevision + 1), canvasName, nextAssetIds, nextGraph), canvas);
+        WriteCanvas(new CanvasDocument(CanvasSchemaVersion, canvasId, checked(expectedRevision + 1), canvasName, nextAssetIds, nextGraph), canvas);
         return true;
     });
 
     private void AddCanvas(string name)
     {
-        WriteCanvas(new CanvasDocument(SchemaVersion, Guid.NewGuid(), 0, name, [], new CanvasGraph(new(0, 0, 1), [], [])), previous: null);
+        WriteCanvas(new CanvasDocument(CanvasSchemaVersion, Guid.NewGuid(), 0, name, [], new CanvasGraph(new(0, 0, 1), [], [])), previous: null);
     }
 
     private void WriteCanvas(CanvasDocument document, CanvasRow? previous)
@@ -350,7 +351,7 @@ public sealed partial class ProjectStore : IDisposable
     private static void CheckDatabase(SqliteDatabase database, Manifest manifest)
     {
         var version = ReadPragma(database, "PRAGMA user_version");
-        if (version is not (LegacySchemaVersion or SchemaVersion))
+        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or SchemaVersion))
             throw new ProjectException("unsupported_schema", "This project index version is unsupported. Its files were preserved.");
         if (ReadPragma(database, "PRAGMA application_id") != ApplicationId ||
             database.Query("SELECT name FROM project WHERE id=?", row => row.Text(0), Id(manifest.ProjectId)).SingleOrDefault() != manifest.Name)
@@ -361,11 +362,11 @@ public sealed partial class ProjectStore : IDisposable
 
     private static void MigrateDatabase(SqliteDatabase database)
     {
-        if (ReadPragma(database, "PRAGMA user_version") != LegacySchemaVersion)
-            return;
+        long version = ReadPragma(database, "PRAGMA user_version");
+        if (version == SchemaVersion) return;
         database.Transaction(() =>
         {
-            CreateTaskTables(database);
+            if (version == LegacySchemaVersion) CreateTaskTables(database);
             database.Execute($"PRAGMA user_version={SchemaVersion}");
         });
     }
@@ -475,7 +476,7 @@ public sealed partial class ProjectStore : IDisposable
 
     private static bool IsCanvasSchemaSupported(CanvasDocument document) =>
         document.SchemaVersion == LegacySchemaVersion && document.Graph is null ||
-        document.SchemaVersion == SchemaVersion && document.Graph is not null;
+        document.SchemaVersion == CanvasSchemaVersion && document.Graph is not null;
 
     private sealed record CanvasDocument(int SchemaVersion, Guid CanvasId, long Revision, string Name, Guid[] AssetIds, CanvasGraph? Graph = null)
     {

@@ -74,7 +74,7 @@ public sealed partial class ProjectStore
                 node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "director" or "task-output") ||
                 !BoundedCoordinate(node.X) || !BoundedCoordinate(node.Y) ||
                 !BoundedCoordinate(node.Width) || node.Width <= 0 || !BoundedCoordinate(node.Height) || node.Height <= 0 ||
-                (node.Kind == "asset" && node.AssetId is null) || node.AssetId == Guid.Empty ||
+                node.AssetId == Guid.Empty ||
                 (node.Kind == "task-output" && node.TaskId is null) || node.TaskId == Guid.Empty ||
                 (node.Kind != "generator" && node.Generator is not null) ||
                 (node.Generator is { } generator && (generator.Category is not ("image" or "model" or "video") ||

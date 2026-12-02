@@ -14,7 +14,7 @@
     <span class="top-divider"></span>
     <button id="project-button" type="button" class="quiet" data-i18n="project"></button>
     <button id="assets-button" type="button" class="quiet" data-i18n="assets" disabled></button>
-    <button id="add-node" type="button" class="secondary add-node" hidden><span aria-hidden="true">+</span> <span data-i18n="addNode"></span></button>
+    <button id="add-node" type="button" class="secondary add-node" aria-controls="node-picker" aria-expanded="false" hidden><span aria-hidden="true">+</span> <span data-i18n="addNode"></span></button>
     <div class="grow"></div>
     <button id="queue-button" type="button" class="quiet" aria-controls="task-panel" aria-expanded="false" hidden><span data-i18n="queue"></span><span id="task-count" class="task-count" hidden></span></button>
     <button id="preferences-button" type="button" class="quiet" data-i18n="preferences"></button>
@@ -45,6 +45,46 @@
         <canvas id="canvas-lines" aria-hidden="true"></canvas>
         <canvas id="canvas-gpu" aria-hidden="true"></canvas>
         <canvas id="canvas-labels" aria-hidden="true"></canvas>
+        <div id="canvas-node-layer"></div>
+        <div id="canvas-marquee" aria-hidden="true" hidden></div>
+        <template id="canvas-node-template">
+          <section class="canvas-node-card" role="group">
+            <header class="canvas-node-header">
+              <span data-node-control="kind"></span>
+              <input data-node-control="title" data-label="nodeTitle" maxlength="100" autocomplete="off">
+              <span data-node-control="rank" aria-hidden="true" hidden></span>
+            </header>
+            <div class="canvas-node-fields">
+              <textarea data-node-control="text" data-label="prompt" data-placeholder="prompt" maxlength="12000"></textarea>
+              <div data-node-control="asset-fields" class="node-fields">
+                <select data-node-control="asset" data-label="projectAsset"></select>
+                <button data-node-control="open-assets" type="button" class="quiet" data-i18n="openAssets" hidden></button>
+              </div>
+              <div data-node-control="generator-fields" class="node-fields">
+                <div class="node-field-pair">
+                  <label><span data-i18n="channel"></span><select data-node-control="channel"></select></label>
+                  <label><span data-i18n="model"></span><select data-node-control="model"></select></label>
+                </div>
+                <div class="node-field-pair">
+                  <label><span data-i18n="count"></span><input data-node-control="count" type="number" min="1" max="8" step="1" required></label>
+                  <label data-node-control="scenario-label"><span data-i18n="scenario"></span><select data-node-control="scenario"></select></label>
+                </div>
+                <div data-node-control="workflow" class="node-fields" hidden></div>
+              </div>
+              <p data-node-control="detail" class="subtle" hidden></p>
+              <img data-node-control="image" class="node-card-image" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
+              <p data-node-control="error" class="issue" role="status" hidden></p>
+            </div>
+            <span data-node-control="resize" aria-hidden="true" hidden></span>
+          </section>
+        </template>
+        <div id="node-picker" class="node-choices" data-canvas-control role="group" data-label="addNode" hidden>
+          <button type="button" class="quiet" data-add-kind="text" data-i18n="node-text"></button>
+          <button type="button" class="quiet" data-add-kind="asset" data-i18n="node-asset"></button>
+          <button type="button" class="quiet" data-add-kind="image" data-i18n="generator-image"></button>
+          <button type="button" class="quiet" data-add-kind="model" data-i18n="generator-model"></button>
+          <button type="button" class="quiet" data-add-kind="video" data-i18n="generator-video"></button>
+        </div>
       </div>
       <header class="canvas-tools">
         <label class="canvas-field">
@@ -57,7 +97,6 @@
         <button id="redo-canvas" type="button" class="icon-button compact" data-label="redo" data-title="redo">↷</button>
         <div id="selection-tools" class="selection-tools" hidden>
           <span id="selection-count"></span>
-          <button id="edit-node" type="button" class="quiet" data-i18n="editNode"></button>
           <button id="group-nodes" type="button" class="quiet" data-i18n="groupNodes"></button>
           <button id="multiview-nodes" type="button" class="quiet" data-i18n="multiView"></button>
           <button id="collapse-group" type="button" class="quiet" data-i18n="collapseGroup"></button>
@@ -116,6 +155,7 @@
           <button id="queue-history" type="button" class="quiet" aria-pressed="false" data-i18n="history"></button>
         </div>
         <button id="pause-tasks" type="button" class="secondary" data-i18n="pauseQueue"></button>
+        <button id="task-cost-summary" type="button" class="quiet" data-i18n="costSummary"></button>
       </div>
       <p id="queue-error" class="issue" role="status" hidden></p>
       <p id="queue-empty" class="subtle" data-i18n="queueEmpty"></p>
@@ -127,56 +167,6 @@
       <button id="notice-close" type="button" class="icon-button" data-label="close">×</button>
     </div>
   </main>
-
-  <dialog id="add-node-dialog">
-    <h2 data-i18n="addNode"></h2>
-    <div class="node-choices">
-      <button type="button" class="secondary" data-add-kind="text" data-i18n="node-text"></button>
-      <button type="button" class="secondary" data-add-kind="asset" data-i18n="openAssets"></button>
-      <button type="button" class="secondary" data-add-kind="image" data-i18n="generator-image"></button>
-      <button type="button" class="secondary" data-add-kind="model" data-i18n="generator-model"></button>
-      <button type="button" class="secondary" data-add-kind="video" data-i18n="generator-video"></button>
-    </div>
-    <div class="dialog-actions"><button type="button" class="quiet" data-dismiss="add-node-dialog" data-i18n="cancel"></button></div>
-  </dialog>
-
-  <dialog id="node-dialog">
-    <form id="node-form">
-      <h2 id="node-dialog-title"></h2>
-      <label for="node-title" data-i18n="nodeTitle"></label>
-      <input id="node-title" maxlength="100" autocomplete="off">
-      <div id="text-node-fields" class="node-fields">
-        <label for="node-text" data-i18n="prompt"></label>
-        <textarea id="node-text" rows="6" maxlength="12000"></textarea>
-      </div>
-      <div id="generator-node-fields" class="node-fields" hidden>
-        <label for="node-channel" data-i18n="channel"></label>
-        <select id="node-channel"><option value="local-simulation" data-i18n="simulation"></option></select>
-        <label for="node-model" data-i18n="model"></label>
-        <select id="node-model">
-          <option value="" data-i18n="chooseModel"></option>
-          <option value="sim-standard">Sim Standard</option>
-          <option value="sim-fast">Sim Fast</option>
-        </select>
-        <label for="node-count" data-i18n="count"></label>
-        <input id="node-count" type="number" min="1" max="8" value="1">
-        <label for="node-scenario" data-i18n="scenario"></label>
-        <select id="node-scenario">
-          <option value="success" data-i18n="scenarioSuccess"></option>
-          <option value="offline" data-i18n="scenarioOffline"></option>
-          <option value="rate-limit" data-i18n="scenarioRate"></option>
-          <option value="low-balance" data-i18n="scenarioBalance"></option>
-          <option value="partial" data-i18n="scenarioPartial"></option>
-          <option value="cancel-failed" data-i18n="scenarioCancel"></option>
-          <option value="unknown" data-i18n="scenarioUnknown"></option>
-        </select>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" class="quiet" data-dismiss="node-dialog" data-i18n="cancel"></button>
-        <button type="submit" class="primary" data-i18n="save"></button>
-      </div>
-    </form>
-  </dialog>
 
   <footer class="statusbar">
     <span class="status-dot" aria-hidden="true"></span><span id="connection-status"></span>
@@ -190,6 +180,7 @@
     <div class="menu-actions">
       <button id="menu-new" class="quiet" type="button" data-i18n="newProject"></button>
       <button id="menu-open" class="quiet" type="button" data-i18n="openProject"></button>
+      <button id="menu-providers" class="quiet" type="button" data-i18n="providers"></button>
       <button id="menu-home" class="quiet" type="button" data-i18n="recent"></button>
       <button id="menu-exit" class="quiet" type="button" data-i18n="exit"></button>
     </div>
@@ -242,6 +233,105 @@
     </form>
   </dialog>
 
+  <dialog id="providers-dialog" class="provider-dialog">
+    <form id="provider-form">
+      <h2 data-i18n="providers"></h2>
+      <label for="provider-account" data-i18n="account"></label>
+      <div class="folder-field">
+        <select id="provider-account"></select>
+        <button id="provider-openai-preset" type="button" class="secondary" data-i18n="openAiPreset"></button>
+      </div>
+      <div class="provider-grid">
+        <label><span data-i18n="providerName"></span><input id="provider-name" maxlength="100" required></label>
+        <label><span data-i18n="kind"></span><select id="provider-kind"><option value="comfyui">ComfyUI</option><option value="comfy-v2" data-i18n="comfyCloudTrial"></option><option value="json-api" data-i18n="customApi"></option></select></label>
+        <label><span data-i18n="providerCategory"></span><select id="provider-category"><option value="image" data-i18n="kindImage"></option><option value="model" data-i18n="kindModel"></option><option value="video" data-i18n="kindVideo"></option></select></label>
+        <label><span data-i18n="baseUrl"></span><input id="provider-url" type="url" required spellcheck="false" placeholder="http://127.0.0.1:8188/"></label>
+        <label><span data-i18n="authHeader"></span><input id="provider-header" maxlength="64" spellcheck="false" placeholder="Authorization"></label>
+        <label><span data-i18n="credential"></span><input id="provider-credential" type="password" maxlength="4096" autocomplete="off"></label>
+      </div>
+      <label id="provider-clear-label" class="check-label"><input id="provider-clear-secret" type="checkbox"><span data-i18n="clearCredential"></span></label>
+      <p class="subtle" data-i18n="credentialHint"></p>
+      <section id="provider-comfy" class="provider-fields">
+        <label for="provider-workflow" data-i18n="workflow"></label>
+        <div class="folder-field">
+          <select id="provider-workflow"></select>
+          <button id="provider-add-flow" type="button" class="secondary" data-i18n="addWorkflow" data-title="importWorkflow"></button>
+          <button id="provider-remove-flow" type="button" class="quiet" data-i18n="removeWorkflow"></button>
+        </div>
+        <input id="provider-import-flow" type="file" accept="application/json,.json" multiple hidden>
+        <button id="provider-browse-flows" type="button" class="secondary" data-i18n="browseRemoteWorkflows" hidden></button>
+        <div id="provider-select-flows" class="provider-fields" hidden>
+          <label for="provider-remote-flow-list" data-i18n="remoteWorkflows"></label>
+          <select id="provider-remote-flow-list" multiple size="4"></select>
+          <button id="provider-use-flows" type="button" class="secondary" data-i18n="addSelectedWorkflows"></button>
+        </div>
+        <label for="provider-workflow-name" data-i18n="workflowName"></label>
+        <input id="provider-workflow-name" maxlength="160">
+        <label for="provider-workflow-output" data-i18n="formalOutputs"></label>
+        <select id="provider-workflow-output" multiple size="3"></select>
+        <p class="subtle" data-i18n="formalOutputHint"></p>
+        <div id="provider-workflow-bindings"></div>
+        <details id="provider-managed-section">
+          <summary data-i18n="managedInstance"></summary>
+          <label class="check-label"><input id="provider-managed" type="checkbox"><span data-i18n="manageLocally"></span></label>
+          <div id="provider-managed-fields" class="provider-grid" hidden>
+            <label><span data-i18n="pythonPath"></span><input id="provider-python" spellcheck="false"></label>
+            <label><span data-i18n="mainPath"></span><input id="provider-main" spellcheck="false"></label>
+            <label><span data-i18n="packagesPath"></span><input id="provider-packages" spellcheck="false"></label>
+            <label><span data-i18n="modelsConfig"></span><input id="provider-models-config" spellcheck="false"></label>
+            <label><span data-i18n="instanceIdle"></span><input id="provider-idle" type="number" min="0" max="86400" step="1" value="300"></label>
+            <label class="check-label"><input id="provider-autostart" type="checkbox"><span data-i18n="startOnDemand"></span></label>
+            <label class="check-label"><input id="provider-cpu" type="checkbox"><span data-i18n="cpuOnly"></span></label>
+            <label class="check-label"><input id="provider-offline" type="checkbox"><span data-i18n="offlineBuiltin"></span></label>
+            <button id="provider-start" type="button" class="secondary" data-i18n="startInstance"></button>
+            <button id="provider-stop" type="button" class="secondary" data-i18n="stopInstance"></button>
+          </div>
+        </details>
+      </section>
+      <section id="provider-custom" class="provider-fields" hidden>
+        <label for="provider-models" data-i18n="modelsPerLine"></label>
+        <textarea id="provider-models" rows="3" spellcheck="false"></textarea>
+        <div class="provider-grid">
+          <label><span data-i18n="submitPath"></span><input id="provider-submit-path" spellcheck="false" placeholder="v1/images/generations"></label>
+          <label><span data-i18n="resultPath"></span><input id="provider-result-path" spellcheck="false" placeholder="/data"></label>
+          <label><span data-i18n="fileExtension"></span><input id="provider-extension" spellcheck="false" placeholder=".png"></label>
+          <label><span data-i18n="modelsPath"></span><input id="provider-models-path" spellcheck="false" placeholder="v1/models"></label>
+          <label><span data-i18n="modelListPath"></span><input id="provider-model-list" spellcheck="false" placeholder="/data"></label>
+        </div>
+        <label for="provider-template" data-i18n="requestTemplate"></label>
+        <textarea id="provider-template" rows="5" spellcheck="false" placeholder='{"model":"{{model}}","prompt":"{{prompt}}","n":"{{count}}"}'></textarea>
+        <p class="subtle" data-i18n="templateHint"></p>
+        <details><summary data-i18n="advanced"></summary>
+          <div class="provider-grid">
+            <label><span data-i18n="jobIdPath"></span><input id="provider-job-id" spellcheck="false" placeholder="/job_id"></label>
+            <label><span data-i18n="statusPath"></span><input id="provider-status-path" spellcheck="false" placeholder="jobs/{jobId}"></label>
+            <label><span data-i18n="statePath"></span><input id="provider-state-path" spellcheck="false" placeholder="/state"></label>
+            <label><span data-i18n="successState"></span><input id="provider-success" spellcheck="false" placeholder="completed"></label>
+            <label><span data-i18n="failureState"></span><input id="provider-failure" spellcheck="false" placeholder="failed"></label>
+            <label><span data-i18n="cancelPath"></span><input id="provider-cancel-path" spellcheck="false" placeholder="jobs/{jobId}/cancel"></label>
+            <label><span data-i18n="actualCostPath"></span><input id="provider-actual-cost" spellcheck="false" placeholder="/cost"></label>
+            <label><span data-i18n="currency"></span><input id="provider-currency" maxlength="3" spellcheck="false" placeholder="USD"></label>
+            <label><span data-i18n="resultDataKey"></span><input id="provider-result-data" spellcheck="false" placeholder="base64"></label>
+            <label><span data-i18n="resultUrlKey"></span><input id="provider-result-url" spellcheck="false" placeholder="url"></label>
+            <label><span data-i18n="balancePath"></span><input id="provider-balance-path" spellcheck="false" placeholder="account/balance"></label>
+            <label><span data-i18n="balanceValuePath"></span><input id="provider-balance-value" spellcheck="false" placeholder="/remaining"></label>
+            <label><span data-i18n="lowBalanceThreshold"></span><input id="provider-balance-low" type="number" min="0" step="any"></label>
+          </div>
+          <label for="provider-prices" data-i18n="pricesHint"></label>
+          <textarea id="provider-prices" rows="3" spellcheck="false"></textarea>
+        </details>
+      </section>
+      <p id="provider-feedback" role="status" aria-live="polite" hidden></p>
+      <div class="dialog-actions provider-actions">
+        <button id="provider-remove" type="button" class="quiet" data-i18n="removeProvider"></button>
+        <button id="provider-check" type="button" class="secondary" data-i18n="checkProvider"></button>
+        <button id="provider-use-models" type="button" class="secondary" data-i18n="useDiscovered" hidden></button>
+        <button type="button" class="quiet" data-dismiss="providers-dialog" data-i18n="close"></button>
+        <button type="submit" class="primary" data-i18n="save"></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="reload-dialog">
     <form method="dialog">
       <h2 data-i18n="reload"></h2>
@@ -251,6 +341,18 @@
         <button type="submit" class="primary" value="reload" data-i18n="discardAndReload"></button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="task-cost-dialog" class="provider-dialog">
+    <h2 data-i18n="costSummary"></h2>
+    <label for="cost-canvas" data-i18n="canvasTabs"></label>
+    <select id="cost-canvas"></select>
+    <p id="cost-summary-empty" class="subtle" data-i18n="historyEmpty" hidden></p>
+    <table id="cost-summary-table" class="cost-table">
+      <thead><tr><th data-i18n="canvasName"></th><th data-i18n="channel"></th><th data-i18n="model"></th><th data-i18n="queue"></th><th data-i18n="estimatedCost"></th><th data-i18n="actualCost"></th></tr></thead>
+      <tbody id="cost-summary-rows"></tbody>
+    </table>
+    <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>
   </dialog>
 </body>
 </html>

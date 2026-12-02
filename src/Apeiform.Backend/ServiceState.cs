@@ -5,14 +5,24 @@ using Apeiform.Storage;
 
 namespace Apeiform.Backend;
 
-internal sealed class ServiceState(string dataDirectory)
+internal sealed class ServiceState
 {
     private const int EventLimit = 256;
-    private readonly RecentProjects _recents = new(dataDirectory);
-    private readonly GenerationScheduler _generation = new(dataDirectory);
+    private readonly RecentProjects _recents;
+    private readonly GenerationScheduler _generation;
+    private readonly ProviderRegistry _providers;
+    private readonly ManagedComfy _managed;
     private readonly Guid _instanceId = Guid.NewGuid();
     private readonly Queue<ServiceEvent> _events = new(EventLimit);
     private long _sequence;
+
+    internal ServiceState(string dataDirectory, ManagedComfy managed, CancellationToken lifetime)
+    {
+        _recents = new(dataDirectory);
+        _providers = new(dataDirectory);
+        _managed = managed;
+        _generation = new(dataDirectory, _providers, managed, lifetime);
+    }
 
     internal WireResponse Dispatch(WireRequest request)
     {
@@ -31,10 +41,15 @@ internal sealed class ServiceState(string dataDirectory)
                 "canvases.create" => CreateCanvas(RequirePayload<CreateCanvasRequest>(request)),
                 "canvases.save" => SaveCanvas(RequirePayload<SaveCanvasRequest>(request)),
                 "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
+                "providers.list" => WithoutPayload(request, _providers.List),
+                "providers.save" => _providers.Save(RequirePayload<SaveProviderRequest>(request)),
+                "providers.delete" => _providers.Delete(RequirePayload<ProviderRequest>(request).Id),
                 "tasks.submit" => SubmitTasks(RequirePayload<SubmitGenerationRequest>(request)),
                 "tasks.list" => _generation.List(RequirePayload<CanvasTaskRequest>(request)),
                 "tasks.cancel" => _generation.Cancel(RequirePayload<GenerationTaskAction>(request), NotifyTask),
                 "tasks.retry" => RetryTask(RequirePayload<GenerationTaskAction>(request)),
+                "tasks.queryRemote" => _generation.QueryRemote(RequirePayload<GenerationTaskAction>(request), NotifyTask),
+                "tasks.costSummary" => _generation.CostSummary(RequirePayload<OpenProjectRequest>(request)),
                 "tasks.priority" => _generation.Reorder(RequirePayload<GenerationPriorityRequest>(request), NotifyTask),
                 "tasks.pause" => PauseTasks(RequirePayload<CanvasPauseRequest>(request)),
                 "service.status" => WithoutPayload(request, () => new ServiceStatus(_instanceId, _generation.PendingCount)),
@@ -64,6 +79,42 @@ internal sealed class ServiceState(string dataDirectory)
         {
             Trace.WriteLine($"Background service error: {error.GetType().Name}");
             return WireResponse.Failure(request.RequestId, "internal-error", "The background operation could not be confirmed. Refresh before retrying.");
+        }
+    }
+
+    internal async Task<WireResponse> Diagnose(WireRequest request, CancellationToken token)
+    {
+        if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
+            return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        try
+        {
+            var workflowFile = request.Method == "providers.readWorkflow" ? RequirePayload<ProviderWorkflowFileRequest>(request) : null;
+            ProviderAccount account = _providers.Require(workflowFile?.Id ?? RequirePayload<ProviderRequest>(request).Id);
+            if (request.Method == "providers.start") return WireResponse.Success(request.RequestId, await _managed.Start(account, token).ConfigureAwait(false));
+            if (request.Method == "providers.stop") return WireResponse.Success(request.RequestId, await _managed.Stop(account, token).ConfigureAwait(false));
+            var http = new ProviderHttp(account);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(7));
+            if (request.Method is "providers.workflowFiles" or "providers.readWorkflow")
+            {
+                if (account.Profile.Kind != "comfyui") throw new BackendException("workflow-library-unavailable", "Use a connected ComfyUI instance to browse its workflow files.");
+                var workflow = new ComfyWorkflow(http);
+                return WireResponse.Success(request.RequestId, workflowFile is not null
+                    ? await workflow.ReadWorkflow(workflowFile.File, deadline.Token).ConfigureAwait(false)
+                    : await workflow.ListWorkflows(deadline.Token).ConfigureAwait(false));
+            }
+            ProviderDiagnostic diagnostic = account.Profile.Kind switch
+            {
+                "comfyui" => await new ComfyWorkflow(http).Diagnose(deadline.Token).ConfigureAwait(false),
+                "comfy-v2" => await new ComfyCloudV2(http).Diagnose(deadline.Token).ConfigureAwait(false),
+                _ => await new CustomJsonApi(http, account.Profile.Api!).Diagnose(deadline.Token).ConfigureAwait(false)
+            };
+            return WireResponse.Success(request.RequestId, diagnostic);
+        }
+        catch (Exception error)
+        {
+            var mapped = ProviderHttp.RequestError(error);
+            return WireResponse.Failure(request.RequestId, mapped.Code, mapped.Message);
         }
     }
 

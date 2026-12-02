@@ -5,7 +5,7 @@ using Apeiform.Storage;
 
 namespace Apeiform.Backend;
 
-internal sealed class GenerationScheduler
+internal sealed partial class GenerationScheduler
 {
     private const int GlobalLimit = 2;
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -17,10 +17,13 @@ internal sealed class GenerationScheduler
     private HashSet<string> _projects = new(PathComparer);
     private BackendException? _catalogError;
 
-    internal GenerationScheduler(string directory)
+    internal GenerationScheduler(string directory, ProviderRegistry providers, ManagedComfy managed, CancellationToken lifetime)
     {
         _catalogPath = Path.Combine(directory, "task-projects.json");
         _artifacts = new(directory);
+        this.providers = providers;
+        this.managed = managed;
+        providerExecution = new(directory, providers, managed, lifetime);
         ReadCatalog();
     }
 
@@ -61,8 +64,7 @@ internal sealed class GenerationScheduler
             ?? throw Error("invalid-selection", "Save the canvas with its generators and references before submitting.");
         GenerationTask[] canvasesTasks = all.Where(task => task.CanvasId == request.CanvasId).ToArray();
         var (generators, inputs) = FreezeSelection(project, graph, request.SelectedNodeIds, canvasesTasks);
-        foreach (CanvasNode generator in generators)
-            ValidateSettings(generator.Generator);
+        var bindings = generators.Select(generator => ValidateSettings(generator.Generator)).ToArray();
         if (generators.Select(node => node.Generator!.Category).Distinct().Count() != 1)
             throw Error("mixed-generators", "Select generators of one category for a submission.");
 
@@ -72,7 +74,10 @@ internal sealed class GenerationScheduler
         var tasks = generators.Select((node, order) =>
             new GenerationTask(Guid.NewGuid(), request.RequestId, project.ProjectId, request.CanvasId, node.Id,
                 node.Generator!, inputs, GenerationPlacement.Reserve(node, node.Generator!.Count, status, occupied),
-                status, 0, now.AddTicks(order), now.AddTicks(order))).ToArray();
+                status, 0, now.AddTicks(order), now.AddTicks(order),
+                EstimatedCost: bindings[order] is null ? 0m : bindings[order]!.Price?.PerOutput * node.Generator!.Count,
+                ActualCost: bindings[order] is null ? 0m : null,
+                Provider: bindings[order])).Select(task => task.Provider is null ? task : providerExecution.Seal(store.ManifestPath, task)).ToArray();
         Register(store.ManifestPath);
         store.WriteGenerationTasks(tasks);
         _pending[store.ManifestPath] = all.Count(IsActive) + tasks.Length;
@@ -86,6 +91,8 @@ internal sealed class GenerationScheduler
         if (task.Status == "cancelled") return ReadQueue(store, request.CanvasId);
         if (!IsActive(task))
             throw Error("task-not-cancellable", "Only queued, waiting, or running tasks can be cancelled.");
+        if (task.Status == "running" && task.Provider is not null)
+            return CancelProvider(store, task);
         if (task.Status == "running" && task.Settings.Scenario == "cancel-failed")
             throw Error("cancel-rejected", "The simulation declined cancellation. The running task will continue.");
 
@@ -117,7 +124,8 @@ internal sealed class GenerationScheduler
         }
         if (IsActive(previous))
             throw Error("task-not-retryable", "Only tasks with a recorded outcome can be rerun.");
-        ValidateSettings(previous.Settings);
+        if (previous.Provider is { } binding) _ = providers.Require(binding);
+        else ValidateSettings(previous.Settings);
         ProjectSnapshot project = store.GetSnapshot();
         CanvasGraph graph = RequireCanvas(project, request.CanvasId).Graph
             ?? throw Error("canvas-not-found", "The canvas does not have saved generator data.");
@@ -133,8 +141,10 @@ internal sealed class GenerationScheduler
         {
             TaskId = Guid.NewGuid(), RequestId = requestId, Inputs = inputs, Status = "queued",
             Outputs = GenerationPlacement.Reserve(anchor, previous.Settings.Count, "queued", occupied),
-            CreatedAt = now, UpdatedAt = now, RetryOf = previous.TaskId, ErrorCode = null, Error = null
+            CreatedAt = now, UpdatedAt = now, RetryOf = previous.TaskId, ErrorCode = null, Error = null,
+            ActualCost = previous.Provider is null ? 0m : null, RemoteTaskId = null, ExecutionWorkflow = null, DispatchProof = null
         };
+        if (retry.Provider is not null) retry = providerExecution.Seal(store.ManifestPath, retry);
         Register(store.ManifestPath);
         store.WriteGenerationTasks([retry]);
         _pending[store.ManifestPath] = all.Count(IsActive) + 1;
@@ -169,6 +179,7 @@ internal sealed class GenerationScheduler
 
     internal void Advance(Action<string, GenerationTask> notify)
     {
+        managed.Trim();
         var candidates = new List<(string Path, GenerationTask Task)>();
         var completedProjects = new List<string>();
         foreach (string path in _projects)
@@ -180,6 +191,11 @@ internal sealed class GenerationScheduler
                 foreach (GenerationTask task in all.Values.Where(task => task.Status == "running").ToArray())
                 {
                     var job = new Job(path, task.TaskId);
+                    if (task.Provider is not null)
+                    {
+                        all[task.TaskId] = AdvanceProvider(store, task, job, notify);
+                        continue;
+                    }
                     if (_running.TryGetValue(job, out InFlight entry) && _clock.GetElapsedTime(entry.Started) < entry.Delay)
                         continue;
                     GenerationTask complete;
@@ -230,7 +246,7 @@ internal sealed class GenerationScheduler
 
         foreach (var candidate in candidates.OrderByDescending(item => item.Task.Priority).ThenBy(item => item.Task.CreatedAt).ThenBy(item => item.Task.TaskId))
         {
-            if (_running.Count >= GlobalLimit) break;
+            if (_running.Count + providerJobs.Count >= GlobalLimit) break;
             if (_running.Values.Any(entry => entry.Category == candidate.Task.Settings.Category && entry.Model == candidate.Task.Settings.Model))
                 continue;
             Start(candidate.Path, candidate.Task, notify);
@@ -260,6 +276,11 @@ internal sealed class GenerationScheduler
                 return;
             }
             GenerationTask active = ChangeStatus(task with { Inputs = inputs }, "running");
+            if (active.Provider is not null)
+            {
+                StartProvider(store, active, notify);
+                return;
+            }
             store.WriteGenerationTasks([active]);
             TimeSpan duration = TimeSpan.FromMilliseconds(task.Settings.Scenario == "cancel-failed" ? 2200 :
                 task.Settings.Model == "sim-fast" ? 650 : 1250);
@@ -406,15 +427,18 @@ internal sealed class GenerationScheduler
         return !pending;
     }
 
-    private static void ValidateSettings(GeneratorSettings? settings)
+    private FrozenProvider? ValidateSettings(GeneratorSettings? settings)
     {
-        if (settings is null || settings.Category is not ("image" or "model" or "video") ||
-            settings.Channel != "local-simulation" || settings.Count is < 1 or > 8 ||
+        if (settings is null || settings.Category is not ("image" or "model" or "video") || settings.Count is < 1 or > 8)
+            throw Error("invalid-task-settings", "Choose a generator and a supported output quantity.");
+        if (settings.Channel == "provider") return providerExecution.Freeze(settings);
+        if (settings.Channel != "local-simulation" || settings.ProviderId is not null ||
             settings.Scenario is not ("success" or "offline" or "rate-limit" or "low-balance" or "partial" or "cancel-failed" or "unknown") ||
             (settings.Scenario == "partial" && settings.Count == 1))
             throw Error("invalid-task-settings", "Choose a supported local simulation and output quantity. Partial success requires at least two outputs.");
         if (settings.Model is not ("sim-standard" or "sim-fast"))
             throw Error("model-required", "Select a compatible simulation model on each generator.");
+        return null;
     }
 
     internal static bool IsActive(GenerationTask task) => task.Status is "waiting" or "queued" or "running";
@@ -434,8 +458,14 @@ internal sealed class GenerationScheduler
         store.GetGenerationTasks(canvasId).FirstOrDefault(task => task.TaskId == id)
             ?? throw Error("task-not-found", "The task does not belong to this canvas.");
 
-    private static CanvasTaskQueue ReadQueue(ProjectStore store, Guid canvasId) => new(
-        store.GetGenerationTasks(canvasId), store.IsCanvasQueuePaused(canvasId));
+    private CanvasTaskQueue ReadQueue(ProjectStore store, Guid canvasId)
+    {
+        var tasks = store.GetGenerationTasks(canvasId);
+        var progress = tasks.Where(task => task.Status == "running" && task.RemoteTaskId is not null)
+            .Select(task => providerJobs.TryGetValue(new Job(store.ManifestPath, task.TaskId), out var run)
+                ? run.Monitor?.Snapshot(task.RemoteTaskId!) ?? run.Progress : null).OfType<TaskProgress>().ToArray();
+        return new(tasks, store.IsCanvasQueuePaused(canvasId), progress);
+    }
 
     private DateTimeOffset UpdateTime(GenerationTask task)
     {
