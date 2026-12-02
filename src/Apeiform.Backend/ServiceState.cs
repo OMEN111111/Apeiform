@@ -9,6 +9,7 @@ internal sealed class ServiceState(string dataDirectory)
 {
     private const int EventLimit = 256;
     private readonly RecentProjects _recents = new(dataDirectory);
+    private readonly GenerationScheduler _generation = new(dataDirectory);
     private readonly Guid _instanceId = Guid.NewGuid();
     private readonly Queue<ServiceEvent> _events = new(EventLimit);
     private long _sequence;
@@ -30,7 +31,13 @@ internal sealed class ServiceState(string dataDirectory)
                 "canvases.create" => CreateCanvas(RequirePayload<CreateCanvasRequest>(request)),
                 "canvases.save" => SaveCanvas(RequirePayload<SaveCanvasRequest>(request)),
                 "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
-                "service.status" => WithoutPayload(request, () => new ServiceStatus(_instanceId, 0)),
+                "tasks.submit" => SubmitTasks(RequirePayload<SubmitGenerationRequest>(request)),
+                "tasks.list" => _generation.List(RequirePayload<CanvasTaskRequest>(request)),
+                "tasks.cancel" => _generation.Cancel(RequirePayload<GenerationTaskAction>(request), NotifyTask),
+                "tasks.retry" => RetryTask(RequirePayload<GenerationTaskAction>(request)),
+                "tasks.priority" => _generation.Reorder(RequirePayload<GenerationPriorityRequest>(request), NotifyTask),
+                "tasks.pause" => PauseTasks(RequirePayload<CanvasPauseRequest>(request)),
+                "service.status" => WithoutPayload(request, () => new ServiceStatus(_instanceId, _generation.PendingCount)),
                 "service.events" => GetEvents(RequirePayload<ServiceEventRequest>(request)),
                 "service.shutdown" => WithoutPayload(request, () => true),
                 _ => throw new BackendException("unknown-method", "Unknown background service method.")
@@ -84,7 +91,7 @@ internal sealed class ServiceState(string dataDirectory)
         if (request.CanvasId == Guid.Empty || request.ExpectedRevision < 0 || request.AssetIds.Contains(Guid.Empty))
             throw new BackendException("invalid-payload", "A canvas ID, valid revision and valid asset IDs are required.");
         using var project = ProjectStore.Open(RequireText(request.ManifestPath));
-        project.SaveCanvas(request.CanvasId, request.ExpectedRevision, RequireText(request.Name), request.AssetIds);
+        project.SaveCanvas(request.CanvasId, request.ExpectedRevision, RequireText(request.Name), request.AssetIds, request.Graph);
         return RecordChange(project.GetSnapshot(), "canvas.saved");
     }
 
@@ -94,6 +101,36 @@ internal sealed class ServiceState(string dataDirectory)
         project.ImportAsset(RequireText(request.SourcePath), RequireText(request.Kind));
         return RecordChange(project.GetSnapshot(), "asset.imported");
     }
+
+    internal void AdvanceTasks() => _generation.Advance(NotifyTask);
+
+    private GenerationTask[] SubmitTasks(SubmitGenerationRequest request)
+    {
+        GenerationTask[] tasks = _generation.Submit(request);
+        foreach (GenerationTask task in tasks.Where(GenerationScheduler.IsActive))
+            NotifyTask(request.ManifestPath, task);
+        return tasks;
+    }
+
+    private CanvasTaskQueue RetryTask(GenerationTaskAction request)
+    {
+        CanvasTaskQueue queue = _generation.Retry(request);
+        GenerationTask? task = queue.Tasks.FirstOrDefault(candidate =>
+            candidate.RequestId == request.RequestId && candidate.RetryOf == request.TaskId);
+        if (task is not null && GenerationScheduler.IsActive(task))
+            NotifyTask(request.ManifestPath, task);
+        return queue;
+    }
+
+    private CanvasTaskQueue PauseTasks(CanvasPauseRequest request)
+    {
+        CanvasTaskQueue queue = _generation.Pause(request);
+        AppendEvent("tasks.queue-changed", request.ManifestPath, request.CanvasId);
+        return queue;
+    }
+
+    private void NotifyTask(string path, GenerationTask task) => AppendEvent(
+        GenerationScheduler.IsActive(task) ? "task.changed" : "task.finished", path, task.CanvasId, task.TaskId);
 
     private ProjectSnapshot RecordOpen(ProjectSnapshot project, string eventType)
     {
@@ -115,10 +152,10 @@ internal sealed class ServiceState(string dataDirectory)
         return project;
     }
 
-    private void AppendEvent(string eventType, string manifestPath)
+    private void AppendEvent(string eventType, string manifestPath, Guid? canvasId = null, Guid? taskId = null)
     {
         if (_events.Count == EventLimit) _events.Dequeue();
-        _events.Enqueue(new ServiceEvent(++_sequence, eventType, manifestPath));
+        _events.Enqueue(new ServiceEvent(++_sequence, eventType, manifestPath, canvasId, taskId));
     }
 
     private ServiceEventBatch GetEvents(ServiceEventRequest request)

@@ -8,7 +8,24 @@ public sealed partial class ProjectStore
 {
     private readonly Dictionary<Guid, Fingerprint> fingerprints = new();
 
-    public void ImportAsset(string sourcePath, string kind) => InProject(() =>
+    public void ImportAsset(string sourcePath, string kind) => InProject(() => ImportAssetCore(sourcePath, kind));
+
+    public AssetSnapshot ImportGeneratedAsset(string sourcePath, string kind) => InProject(() => SnapshotAsset(ImportAssetCore(sourcePath, kind)));
+
+    public Stream OpenAssetRead(Guid assetId, out string extension, out string assetKind)
+    {
+        var result = InProject(() =>
+        {
+            var asset = FindAssetRow(assetId);
+            var path = ResolveAsset(asset);
+            return (File: StoragePaths.OpenVerifiedRead(path), Extension: Path.GetExtension(path), asset.Kind);
+        });
+        extension = result.Extension;
+        assetKind = result.Kind;
+        return result.File;
+    }
+
+    private AssetRow ImportAssetCore(string sourcePath, string kind)
     {
         Recover();
         var source = StoragePaths.AbsoluteProjectPath(sourcePath);
@@ -29,7 +46,7 @@ public sealed partial class ProjectStore
                     ObserveAsset(asset, force: true) is { } current &&
                     current.Sha == imported.Sha && current.Size == imported.Size)
                 {
-                    return true;
+                    return asset;
                 }
             }
 
@@ -38,18 +55,19 @@ public sealed partial class ProjectStore
             database.Transaction(() => WriteAssetRow("asset_intent", pending));
             journaled = true;
             ApplyAssetIntent(pending, validateStage: false);
-            return true;
+            fingerprints[assetId] = imported with { ModifiedUtc = File.GetLastWriteTimeUtc(ResolveAsset(pending)) };
+            return pending;
         }
         finally
         {
             if (!journaled)
                 StoragePaths.TryDelete(staging);
         }
-    });
+    }
 
     private static Fingerprint CopyAndDigest(string source, string staging, string extension)
     {
-        using var from = StoragePaths.OpenRead(source);
+        using var from = StoragePaths.OpenVerifiedRead(source);
         StoragePaths.Check(staging);
         using var to = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, FileOptions.SequentialScan);
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -121,13 +139,15 @@ public sealed partial class ProjectStore
         StoragePaths.TryDelete(temporary);
     }
 
-    private AssetSnapshot[] AssetSnapshots() => AssetRows().Select(asset =>
+    private AssetSnapshot[] AssetSnapshots() => AssetRows().Select(SnapshotAsset).ToArray();
+
+    private AssetSnapshot SnapshotAsset(AssetRow asset)
     {
         var fingerprint = ObserveAsset(asset, force: false);
         return new AssetSnapshot(asset.Id, asset.Kind, asset.Name, asset.RelativePath,
             fingerprint?.Sha ?? asset.ImportedSha, fingerprint?.Size ?? asset.ImportedSize,
             ChangedOnDisk: fingerprint is not null && fingerprint.Sha != asset.ImportedSha, Missing: fingerprint is null);
-    }).ToArray();
+    }
 
     private Fingerprint? ObserveAsset(AssetRow asset, bool force)
     {
@@ -137,7 +157,7 @@ public sealed partial class ProjectStore
             fingerprints.Remove(asset.Id);
             return null;
         }
-        using var file = StoragePaths.OpenRead(path);
+        using var file = StoragePaths.OpenVerifiedRead(path);
         var modified = File.GetLastWriteTimeUtc(file.SafeFileHandle);
         if (!force && fingerprints.TryGetValue(asset.Id, out var cached) && cached.Size == file.Length && cached.ModifiedUtc == modified)
             return cached;
@@ -148,7 +168,7 @@ public sealed partial class ProjectStore
 
     private static Fingerprint DigestFile(string path)
     {
-        using var file = StoragePaths.OpenRead(path);
+        using var file = StoragePaths.OpenVerifiedRead(path);
         return DigestFile(file, File.GetLastWriteTimeUtc(file.SafeFileHandle));
     }
 
@@ -157,6 +177,10 @@ public sealed partial class ProjectStore
 
     private List<AssetRow> AssetRows() => database.Query(
         "SELECT id, kind, name, relative_path, imported_sha, imported_size FROM asset ORDER BY rowid", ReadAssetRow);
+
+    private AssetRow FindAssetRow(Guid assetId) => database.Query(
+        "SELECT id, kind, name, relative_path, imported_sha, imported_size FROM asset WHERE id=?", ReadAssetRow, Id(assetId)).SingleOrDefault()
+        ?? throw new ProjectException("asset_missing", "The selected asset no longer exists in this project.");
 
     private static AssetRow ReadAssetRow(SqliteDatabase.Statement row) =>
         new(ReadId(row.Text(0)), row.Text(1), row.Text(2), row.Text(3), row.Text(4), row.Integer(5));

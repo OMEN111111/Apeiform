@@ -1,0 +1,516 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Apeiform.Contracts;
+using Apeiform.Storage;
+
+namespace Apeiform.Backend;
+
+internal sealed class GenerationScheduler
+{
+    private const int GlobalLimit = 2;
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private readonly string _catalogPath;
+    private readonly SimulationArtifacts _artifacts;
+    private readonly Dictionary<Job, InFlight> _running = [];
+    private readonly Dictionary<string, int> _pending = new(PathComparer);
+    private readonly TimeProvider _clock = TimeProvider.System;
+    private HashSet<string> _projects = new(PathComparer);
+    private BackendException? _catalogError;
+
+    internal GenerationScheduler(string directory)
+    {
+        _catalogPath = Path.Combine(directory, "task-projects.json");
+        _artifacts = new(directory);
+        ReadCatalog();
+    }
+
+    internal int PendingCount => _pending.Values.Sum();
+
+    internal CanvasTaskQueue List(CanvasTaskRequest request)
+    {
+        using ProjectStore store = ProjectStore.Open(request.ManifestPath);
+        CanvasTaskQueue queue = ReadQueue(store, request.CanvasId);
+        if (queue.Tasks.Any(IsActive))
+            Register(store.ManifestPath);
+        return queue;
+    }
+
+    internal GenerationTask[] Submit(SubmitGenerationRequest request)
+    {
+        if (request.RequestId == Guid.Empty)
+            throw Error("request-id-required", "A submission requires a stable request ID.");
+        if (request.SelectedNodeIds.Length < 2 ||
+            request.SelectedNodeIds.Contains(Guid.Empty) ||
+            request.SelectedNodeIds.Distinct().Count() != request.SelectedNodeIds.Length)
+            throw Error("invalid-selection", "Select a generator and one or more reference or text nodes without duplicates.");
+
+        using ProjectStore store = ProjectStore.Open(request.ManifestPath);
+        GenerationTask[] all = store.GetGenerationTasks();
+        GenerationTask[] previous = all.Where(task => task.RequestId == request.RequestId).OrderBy(task => task.CreatedAt).ToArray();
+        if (previous.Length > 0)
+        {
+            if (previous.Any(task => task.CanvasId != request.CanvasId || task.RetryOf is not null))
+                throw Error("request-id-in-use", "This request ID was already used for a different submission.");
+            if (previous.Any(IsActive))
+                Register(store.ManifestPath);
+            return previous;
+        }
+
+        ProjectSnapshot project = store.GetSnapshot();
+        CanvasGraph graph = RequireCanvas(project, request.CanvasId).Graph
+            ?? throw Error("invalid-selection", "Save the canvas with its generators and references before submitting.");
+        GenerationTask[] canvasesTasks = all.Where(task => task.CanvasId == request.CanvasId).ToArray();
+        var (generators, inputs) = FreezeSelection(project, graph, request.SelectedNodeIds, canvasesTasks);
+        foreach (CanvasNode generator in generators)
+            ValidateSettings(generator.Generator);
+        if (generators.Select(node => node.Generator!.Category).Distinct().Count() != 1)
+            throw Error("mixed-generators", "Select generators of one category for a submission.");
+
+        List<GenerationPlacement.Area> occupied = GenerationPlacement.Occupied(graph, canvasesTasks);
+        var now = _clock.GetUtcNow();
+        string status = inputs.Any(input => input.DependencyTaskId is not null && input.AssetId is null) ? "waiting" : "queued";
+        var tasks = generators.Select((node, order) =>
+            new GenerationTask(Guid.NewGuid(), request.RequestId, project.ProjectId, request.CanvasId, node.Id,
+                node.Generator!, inputs, GenerationPlacement.Reserve(node, node.Generator!.Count, status, occupied),
+                status, 0, now.AddTicks(order), now.AddTicks(order))).ToArray();
+        Register(store.ManifestPath);
+        store.WriteGenerationTasks(tasks);
+        _pending[store.ManifestPath] = all.Count(IsActive) + tasks.Length;
+        return tasks;
+    }
+
+    internal CanvasTaskQueue Cancel(GenerationTaskAction request, Action<string, GenerationTask> notify)
+    {
+        using ProjectStore store = ProjectStore.Open(request.ManifestPath);
+        GenerationTask task = RequireTask(store, request.CanvasId, request.TaskId);
+        if (task.Status == "cancelled") return ReadQueue(store, request.CanvasId);
+        if (!IsActive(task))
+            throw Error("task-not-cancellable", "Only queued, waiting, or running tasks can be cancelled.");
+        if (task.Status == "running" && task.Settings.Scenario == "cancel-failed")
+            throw Error("cancel-rejected", "The simulation declined cancellation. The running task will continue.");
+
+        GenerationTask cancelled = ChangeStatus(task, "cancelled");
+        store.WriteGenerationTasks([cancelled]);
+        _running.Remove(new Job(store.ManifestPath, task.TaskId));
+        RefreshPending(store);
+        notify(store.ManifestPath, cancelled);
+        return ReadQueue(store, request.CanvasId);
+    }
+
+    internal CanvasTaskQueue Retry(GenerationTaskAction request)
+    {
+        if (request.RequestId is not Guid requestId || requestId == Guid.Empty)
+            throw Error("request-id-required", "A retry requires a new stable request ID.");
+        using ProjectStore store = ProjectStore.Open(request.ManifestPath);
+        GenerationTask[] all = store.GetGenerationTasks();
+        GenerationTask? previous = all.FirstOrDefault(task => task.TaskId == request.TaskId && task.CanvasId == request.CanvasId);
+        if (previous is null)
+            throw Error("task-not-found", "The task does not belong to this canvas.");
+        GenerationTask[] used = all.Where(task => task.RequestId == requestId).ToArray();
+        if (used.Length > 0)
+        {
+            if (used.Any(task => task.RetryOf != previous.TaskId))
+                throw Error("request-id-in-use", "This request ID was already used for a different submission.");
+            if (used.Any(IsActive))
+                Register(store.ManifestPath);
+            return ReadQueue(store, request.CanvasId);
+        }
+        if (IsActive(previous))
+            throw Error("task-not-retryable", "Only tasks with a recorded outcome can be rerun.");
+        ValidateSettings(previous.Settings);
+        ProjectSnapshot project = store.GetSnapshot();
+        CanvasGraph graph = RequireCanvas(project, request.CanvasId).Graph
+            ?? throw Error("canvas-not-found", "The canvas does not have saved generator data.");
+        if (!TryResolveInputs(previous, all.ToDictionary(task => task.TaskId), project.Assets, out FrozenInput[] inputs, out string? reason))
+            throw Error("retry-input-unavailable", reason ?? "An upstream output is still pending.");
+
+        GenerationOutput first = previous.Outputs[0];
+        CanvasNode anchor = graph.Nodes.FirstOrDefault(node => node.Id == previous.GeneratorId)
+            ?? new CanvasNode(previous.GeneratorId, "generator", first.X - 224, first.Y, 200, 136);
+        var occupied = GenerationPlacement.Occupied(graph, all.Where(task => task.CanvasId == request.CanvasId));
+        DateTimeOffset now = _clock.GetUtcNow();
+        var retry = previous with
+        {
+            TaskId = Guid.NewGuid(), RequestId = requestId, Inputs = inputs, Status = "queued",
+            Outputs = GenerationPlacement.Reserve(anchor, previous.Settings.Count, "queued", occupied),
+            CreatedAt = now, UpdatedAt = now, RetryOf = previous.TaskId, ErrorCode = null, Error = null
+        };
+        Register(store.ManifestPath);
+        store.WriteGenerationTasks([retry]);
+        _pending[store.ManifestPath] = all.Count(IsActive) + 1;
+        return ReadQueue(store, request.CanvasId);
+    }
+
+    internal CanvasTaskQueue Reorder(GenerationPriorityRequest request, Action<string, GenerationTask> notify)
+    {
+        using ProjectStore store = ProjectStore.Open(request.ManifestPath);
+        GenerationTask task = RequireTask(store, request.CanvasId, request.TaskId);
+        if (task.Status is not ("waiting" or "queued"))
+            throw Error("task-not-reorderable", "Only queued or waiting tasks can be reordered.");
+        Register(store.ManifestPath);
+        if (request.Priority != task.Priority)
+        {
+            var changed = task with { Priority = request.Priority, UpdatedAt = UpdateTime(task) };
+            store.WriteGenerationTasks([changed]);
+            notify(store.ManifestPath, changed);
+        }
+        return ReadQueue(store, request.CanvasId);
+    }
+
+    internal CanvasTaskQueue Pause(CanvasPauseRequest request)
+    {
+        using ProjectStore store = ProjectStore.Open(request.ManifestPath);
+        CanvasTaskQueue queue = ReadQueue(store, request.CanvasId);
+        if (queue.Tasks.Any(IsActive))
+            Register(store.ManifestPath);
+        store.SetCanvasQueuePaused(request.CanvasId, request.Paused);
+        return queue with { Paused = request.Paused };
+    }
+
+    internal void Advance(Action<string, GenerationTask> notify)
+    {
+        var candidates = new List<(string Path, GenerationTask Task)>();
+        var completedProjects = new List<string>();
+        foreach (string path in _projects)
+        {
+            try
+            {
+                using ProjectStore store = ProjectStore.Open(path);
+                var all = store.GetGenerationTasks().ToDictionary(task => task.TaskId);
+                foreach (GenerationTask task in all.Values.Where(task => task.Status == "running").ToArray())
+                {
+                    var job = new Job(path, task.TaskId);
+                    if (_running.TryGetValue(job, out InFlight entry) && _clock.GetElapsedTime(entry.Started) < entry.Delay)
+                        continue;
+                    GenerationTask complete;
+                    if (_running.Remove(job))
+                    {
+                        complete = Complete(store, task);
+                    }
+                    else
+                    {
+                        const string reason = "The service stopped before confirming this task. It was not submitted again.";
+                        complete = ChangeStatus(task, "unknown", "interrupted", reason);
+                        _artifacts.RemoveInterrupted(task);
+                    }
+                    store.WriteGenerationTasks([complete]);
+                    all[task.TaskId] = complete;
+                    notify(path, complete);
+                }
+
+                var paused = new Dictionary<Guid, bool>();
+                foreach (GenerationTask task in all.Values.Where(task => task.Status is "queued" or "waiting").ToArray())
+                {
+                    if (!TryResolveInputs(task, all, null, out _, out string? reason))
+                    {
+                        string status = reason is null ? "waiting" : "blocked";
+                        if (task.Status != status)
+                        {
+                            GenerationTask changed = ChangeStatus(task, status, reason is null ? null : "dependency-unavailable", reason);
+                            store.WriteGenerationTasks([changed]);
+                            all[task.TaskId] = changed;
+                            notify(path, changed);
+                        }
+                        continue;
+                    }
+                    if (!paused.TryGetValue(task.CanvasId, out bool isPaused))
+                        paused.Add(task.CanvasId, isPaused = store.IsCanvasQueuePaused(task.CanvasId));
+                    if (!isPaused) candidates.Add((path, task));
+                }
+                _pending[path] = all.Values.Count(IsActive);
+                if (_pending[path] == 0) completedProjects.Add(path);
+            }
+            catch (Exception error) when (IsProjectFailure(error))
+            {
+                foreach (Job job in _running.Keys.Where(job => PathComparer.Equals(job.Path, path)).ToArray())
+                    _running.Remove(job);
+                Trace.WriteLine($"Simulation queue temporarily unavailable: {error.GetType().Name}");
+            }
+        }
+
+        foreach (var candidate in candidates.OrderByDescending(item => item.Task.Priority).ThenBy(item => item.Task.CreatedAt).ThenBy(item => item.Task.TaskId))
+        {
+            if (_running.Count >= GlobalLimit) break;
+            if (_running.Values.Any(entry => entry.Category == candidate.Task.Settings.Category && entry.Model == candidate.Task.Settings.Model))
+                continue;
+            Start(candidate.Path, candidate.Task, notify);
+        }
+        PruneCompleted(completedProjects);
+    }
+
+    private void Start(string path, GenerationTask candidate, Action<string, GenerationTask> notify)
+    {
+        try
+        {
+            using ProjectStore store = ProjectStore.Open(path);
+            if (store.IsCanvasQueuePaused(candidate.CanvasId)) return;
+            var tasks = store.GetGenerationTasks(candidate.CanvasId).ToDictionary(item => item.TaskId);
+            if (!tasks.TryGetValue(candidate.TaskId, out GenerationTask? task) || task.Status is not ("waiting" or "queued"))
+                return;
+            AssetSnapshot[]? assets = task.Inputs.Any(input => input.AssetId is not null || input.DependencyTaskId is not null)
+                ? store.GetSnapshot().Assets
+                : null;
+            if (!TryResolveInputs(task, tasks, assets, out FrozenInput[] inputs, out string? failure))
+            {
+                if (failure is null) return;
+                GenerationTask blocked = ChangeStatus(task, "blocked", "input-unavailable", failure);
+                store.WriteGenerationTasks([blocked]);
+                RefreshPending(store);
+                notify(path, blocked);
+                return;
+            }
+            GenerationTask active = ChangeStatus(task with { Inputs = inputs }, "running");
+            store.WriteGenerationTasks([active]);
+            TimeSpan duration = TimeSpan.FromMilliseconds(task.Settings.Scenario == "cancel-failed" ? 2200 :
+                task.Settings.Model == "sim-fast" ? 650 : 1250);
+            _running.Add(new Job(path, task.TaskId), new InFlight(task.Settings.Category, task.Settings.Model!, _clock.GetTimestamp(), duration));
+            notify(path, active);
+        }
+        catch (Exception error) when (IsProjectFailure(error))
+        {
+            Trace.WriteLine($"Could not start a queued simulation: {error.GetType().Name}");
+        }
+    }
+
+    private GenerationTask Complete(ProjectStore store, GenerationTask task)
+    {
+        switch (task.Settings.Scenario)
+        {
+            case "offline":
+                return ChangeStatus(task, "failed", "network-offline", "The simulation reported a disconnected network.");
+            case "rate-limit":
+                return ChangeStatus(task, "failed", "rate-limit", "The simulation reported a rate limit.");
+            case "low-balance":
+                return ChangeStatus(task, "failed", "balance-insufficient", "The simulation reported insufficient balance. No fee was incurred.");
+            case "unknown":
+                return ChangeStatus(task, "unknown", "outcome-unknown", "The simulation did not confirm the outcome.");
+        }
+
+        var results = new GenerationOutput[task.Outputs.Length];
+        for (int i = 0; i < results.Length; i++)
+        {
+            GenerationOutput output = task.Outputs[i];
+            if (i >= (results.Length + 1) / 2 && task.Settings.Scenario == "partial")
+            {
+                results[i] = output with { Status = "failed", Error = "The simulation returned no result for this item." };
+                continue;
+            }
+            try
+            {
+                AssetSnapshot asset = _artifacts.Import(store, task.Settings.Category, output.NodeId);
+                results[i] = output with { Status = "succeeded", AssetId = asset.AssetId };
+            }
+            catch (Exception error) when (IsProjectFailure(error) || error is InvalidDataException)
+            {
+                results[i] = output with { Status = "failed", Error = "The simulation result could not be stored." };
+            }
+        }
+        int successes = results.Count(output => output.Status == "succeeded");
+        return task with
+        {
+            Outputs = results, UpdatedAt = UpdateTime(task),
+            Status = successes == results.Length ? "succeeded" : successes == 0 ? "failed" : "partial",
+            ErrorCode = successes == results.Length ? null : "output-incomplete",
+            Error = successes == results.Length ? null : "One or more results are unavailable. Completed results are retained."
+        };
+    }
+
+    private static (CanvasNode[], FrozenInput[]) FreezeSelection(ProjectSnapshot project, CanvasGraph graph, Guid[] selected, GenerationTask[] tasks)
+    {
+        var graphNodes = graph.Nodes.ToDictionary(node => node.Id);
+        var taskOutputs = tasks.SelectMany(task => task.Outputs.Select(output => (task, output))).ToDictionary(entry => entry.output.NodeId);
+        var hidden = graph.HiddenOutputIds.ToHashSet();
+        var assets = project.Assets.ToDictionary(asset => asset.AssetId);
+        var generators = new List<CanvasNode>();
+        var inputs = new List<FrozenInput>();
+        foreach (Guid id in selected)
+        {
+            graphNodes.TryGetValue(id, out CanvasNode? node);
+            if (node?.Kind == "generator")
+            {
+                generators.Add(node);
+                continue;
+            }
+            if (hidden.Contains(id))
+                throw Error("invalid-selection", "One of the selected references is hidden.");
+            if (taskOutputs.TryGetValue(id, out var reservation))
+            {
+                GenerationOutput output = reservation.output;
+                AssetSnapshot? asset = output.AssetId is Guid assetId ? RequireAsset(assets, assetId) : null;
+                inputs.Add(new FrozenInput(id, "task-output", AssetId: asset?.AssetId, AssetHash: asset?.Sha256,
+                    DependencyTaskId: reservation.task.TaskId));
+                continue;
+            }
+            switch (node?.Kind)
+            {
+                case "text" when !string.IsNullOrWhiteSpace(node.Text):
+                    inputs.Add(new FrozenInput(id, "text", node.Text));
+                    break;
+                case "asset" when node.AssetId is Guid assetId:
+                    AssetSnapshot asset = RequireAsset(assets, assetId);
+                    inputs.Add(new FrozenInput(id, "asset", AssetId: assetId, AssetHash: asset.Sha256));
+                    break;
+                case "group":
+                    break;
+                default:
+                    throw Error("invalid-selection", "A selected reference is empty, unavailable, or does not belong to the saved canvas.");
+            }
+        }
+        if (generators.Count == 0 || inputs.Count == 0)
+            throw Error("invalid-selection", "Select a generator and at least one nonempty text or reference node.");
+        return ([.. generators], [.. inputs]);
+    }
+
+    private static AssetSnapshot RequireAsset(Dictionary<Guid, AssetSnapshot> assets, Guid id) =>
+        assets.TryGetValue(id, out AssetSnapshot? asset) && !asset.Missing
+            ? asset : throw Error("input-unavailable", "An input asset is missing.");
+
+    private static bool TryResolveInputs(GenerationTask task, IReadOnlyDictionary<Guid, GenerationTask> tasks,
+        AssetSnapshot[]? assets, out FrozenInput[] inputs, out string? reason)
+    {
+        inputs = [.. task.Inputs];
+        reason = null;
+        var files = assets?.ToDictionary(asset => asset.AssetId);
+        bool pending = false;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            FrozenInput input = inputs[i];
+            Guid? assetId = input.AssetId;
+            if (input.DependencyTaskId is Guid upstream)
+            {
+                GenerationOutput? output = tasks.TryGetValue(upstream, out GenerationTask? source)
+                    ? source.Outputs.FirstOrDefault(item => item.NodeId == input.NodeId) : null;
+                if (output?.Status is "queued" or "waiting" or "running")
+                {
+                    pending = true;
+                    continue;
+                }
+                if (output?.Status != "succeeded" || output.AssetId is not Guid outputAssetId ||
+                    (assetId is Guid frozenId && frozenId != outputAssetId))
+                {
+                    reason = "An upstream result failed, was cancelled, or could not be confirmed.";
+                    return false;
+                }
+                assetId = outputAssetId;
+            }
+            if (files is null || assetId is not Guid id) continue;
+            if (!files.TryGetValue(id, out AssetSnapshot? file) || file.Missing ||
+                (input.AssetHash is string sha && !string.Equals(sha, file.Sha256, StringComparison.OrdinalIgnoreCase)))
+            {
+                reason = "An input file is missing or its contents changed since submission.";
+                return false;
+            }
+            if (input.AssetId is null)
+                inputs[i] = input with { AssetId = id, AssetHash = file.Sha256 };
+        }
+        return !pending;
+    }
+
+    private static void ValidateSettings(GeneratorSettings? settings)
+    {
+        if (settings is null || settings.Category is not ("image" or "model" or "video") ||
+            settings.Channel != "local-simulation" || settings.Count is < 1 or > 8 ||
+            settings.Scenario is not ("success" or "offline" or "rate-limit" or "low-balance" or "partial" or "cancel-failed" or "unknown") ||
+            (settings.Scenario == "partial" && settings.Count == 1))
+            throw Error("invalid-task-settings", "Choose a supported local simulation and output quantity. Partial success requires at least two outputs.");
+        if (settings.Model is not ("sim-standard" or "sim-fast"))
+            throw Error("model-required", "Select a compatible simulation model on each generator.");
+    }
+
+    internal static bool IsActive(GenerationTask task) => task.Status is "waiting" or "queued" or "running";
+
+    private GenerationTask ChangeStatus(GenerationTask task, string status, string? code = null, string? error = null) =>
+        task with
+        {
+            Status = status, UpdatedAt = UpdateTime(task), ErrorCode = code, Error = error,
+            Outputs = task.Outputs.Select(output => output with { Status = status, Error = error }).ToArray()
+        };
+
+    private static CanvasSnapshot RequireCanvas(ProjectSnapshot project, Guid canvasId) =>
+        project.Canvases.FirstOrDefault(canvas => canvas.CanvasId == canvasId)
+            ?? throw Error("canvas-not-found", "The canvas does not belong to this project.");
+
+    private static GenerationTask RequireTask(ProjectStore store, Guid canvasId, Guid id) =>
+        store.GetGenerationTasks(canvasId).FirstOrDefault(task => task.TaskId == id)
+            ?? throw Error("task-not-found", "The task does not belong to this canvas.");
+
+    private static CanvasTaskQueue ReadQueue(ProjectStore store, Guid canvasId) => new(
+        store.GetGenerationTasks(canvasId), store.IsCanvasQueuePaused(canvasId));
+
+    private DateTimeOffset UpdateTime(GenerationTask task)
+    {
+        DateTimeOffset now = _clock.GetUtcNow();
+        return now >= task.UpdatedAt ? now : task.UpdatedAt;
+    }
+
+    private void RefreshPending(ProjectStore store) => _pending[store.ManifestPath] = store.GetGenerationTasks().Count(IsActive);
+
+    private void Register(string path)
+    {
+        if (_catalogError is not null) throw _catalogError;
+        if (_projects.Contains(path)) return;
+        var updated = new HashSet<string>(_projects, PathComparer) { path };
+        WriteCatalog(updated);
+    }
+
+    private void ReadCatalog()
+    {
+        try
+        {
+            using var file = File.OpenRead(_catalogPath);
+            if (file.Length > 4 * 1024 * 1024) throw new InvalidDataException("Task catalog is too large.");
+            string[] entries = JsonSerializer.Deserialize<string[]>(file, PipeProtocol.Json) ?? throw new JsonException();
+            if (entries.Any(path => string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+                !PathComparer.Equals(Path.GetFileName(path), ProjectStore.ManifestFileName)))
+                throw new JsonException();
+            _projects = new HashSet<string>(entries, PathComparer);
+        }
+        catch (FileNotFoundException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            _catalogError = Error("task-catalog-unavailable", "The background service could not read its active project catalog.");
+        }
+    }
+
+    private void WriteCatalog(HashSet<string> updated)
+    {
+        string temporary = _catalogPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(file, updated, PipeProtocol.Json);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, _catalogPath, overwrite: true);
+            _projects = updated;
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private void PruneCompleted(List<string> completed)
+    {
+        if (completed.Count == 0) return;
+        var updated = new HashSet<string>(_projects, PathComparer);
+        updated.ExceptWith(completed);
+        try
+        {
+            WriteCatalog(updated);
+            foreach (string path in completed) _pending.Remove(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Trace.WriteLine("The simulation project catalog could not be pruned.");
+        }
+    }
+
+    private static bool IsProjectFailure(Exception error) => error is ProjectException or IOException or UnauthorizedAccessException or BackendException;
+
+    private static BackendException Error(string code, string detail) => new(code, detail);
+
+    private readonly record struct Job(string Path, Guid TaskId);
+    private readonly record struct InFlight(string Category, string Model, long Started, TimeSpan Delay);
+}

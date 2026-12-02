@@ -36,12 +36,12 @@
 [hidden] { display: none !important; }
 html, body { width: 100%; height: 100%; margin: 0; }
 body { display: flex; flex-direction: column; background: var(--canvas); color: var(--ink); }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-button, input, select { border: 1px solid transparent; border-radius: 6px; }
-input, select { padding: 9px 11px; min-height: 36px; color: var(--ink); background: var(--field); border-color: var(--line); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button, input, select, textarea { border: 1px solid transparent; border-radius: 6px; }
+input, select, textarea { padding: 9px 11px; min-height: 36px; color: var(--ink); background: var(--field); border-color: var(--line); }
 input::placeholder { color: var(--muted); }
 input[type="checkbox"] { min-height: auto; accent-color: var(--accent); }
 h1, h2, p, ul { margin: 0; }
@@ -79,20 +79,44 @@ button { padding: 8px 13px; }
 .recent-item { display: grid; gap: 5px; text-align: left; background: var(--field); border-color: var(--line); min-width: 0; }
 .recent-item:hover { border-color: var(--accent); }
 .recent-item .path { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.canvas-view { min-height: 100%; display: flex; flex-direction: column; }
-.canvas-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 24px; }
-.canvas-field { display: flex; align-items: center; gap: 10px; color: var(--muted); }
-.canvas-field input { width: min(33vw, 280px); }
-.canvas-empty { align-self: center; display: grid; justify-items: center; gap: 14px; margin-top: min(20vh, 155px); color: var(--muted); }
-.empty-mark { width: 54px; height: 45px; border: 1px dashed var(--muted); border-radius: 8px; display: grid; place-items: center; }
-.empty-mark span { width: 17px; height: 14px; background: var(--accent); border-radius: 2px; opacity: .75; }
-.canvas-assets-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 14px; max-width: 1120px; padding: 22px 24px; list-style: none; }
-.canvas-asset { background: var(--surface); padding: 17px; border: 1px solid var(--line); border-radius: 9px; min-width: 0; display: grid; gap: 8px; }
-.canvas-asset strong, .asset-entry strong { overflow-wrap: anywhere; }
+.canvas-view, .canvas-stage { position: absolute; inset: 0; overflow: hidden; }
+.canvas-stage { background: var(--canvas); touch-action: none; outline: none; }
+.canvas-stage:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.canvas-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.canvas-stage[data-mode="pan"], .canvas-stage[data-mode="move"] { cursor: grabbing; }
+.canvas-stage[data-mode="box"] { cursor: crosshair; }
+.canvas-stage[data-mode="resize"] { cursor: nwse-resize; }
+.canvas-tools, .canvas-bottom { position: absolute; z-index: 1; display: flex; align-items: center; gap: 5px; pointer-events: none; }
+.canvas-tools { top: 10px; left: 12px; right: 12px; flex-wrap: wrap; }
+.canvas-bottom { bottom: 11px; left: 12px; right: 12px; }
+.canvas-tools > :not(.tool-divider), .canvas-bottom > :not(.grow) { pointer-events: auto; }
+.canvas-tools > button, .canvas-bottom > button, .canvas-bottom > output { background: var(--surface); border: 1px solid var(--line); }
+.canvas-tools .compact, .canvas-bottom .compact { width: 28px; height: 30px; line-height: 1; font-size: 17px; }
+.canvas-field { display: flex; align-items: center; gap: 7px; padding-left: 7px; color: var(--muted); background: var(--surface); border-radius: 7px; }
+.canvas-field span { font-size: 11px; }
+.canvas-field input { width: clamp(90px, 15vw, 190px); min-height: 30px; padding: 4px 7px; }
+.canvas-bottom select { min-height: 31px; padding: 3px 7px; }
+.canvas-bottom output { padding: 5px 8px; min-width: 49px; text-align: center; border-radius: 5px; color: var(--muted); }
+.canvas-bottom .quiet { padding: 5px 9px; }
+.tool-divider { width: 1px; height: 19px; margin: 0 3px; background: var(--line); }
+.selection-tools { display: flex; align-items: center; padding: 0 3px; gap: 2px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
+.selection-tools button { padding: 4px 7px; white-space: nowrap; }
+.selection-tools span { padding: 0 4px; color: var(--accent); font-size: 11px; }
+.canvas-empty { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: 12px; pointer-events: none; color: var(--muted); }
+.canvas-empty button { pointer-events: auto; }
+.add-node { white-space: nowrap; }
+.add-node > span:first-child { color: var(--accent); }
+.node-choices { display: grid; gap: 6px; }
+.node-choices button { text-align: start; }
+.node-fields { display: grid; gap: 8px; }
+.node-fields label { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.node-fields textarea { resize: vertical; min-height: 100px; }
+.asset-entry strong { overflow-wrap: anywhere; }
 .asset-kind { color: var(--accent); font-size: 11px; }
 .subtle { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .issue { color: var(--danger); font-size: 12px; }
-.asset-panel { z-index: 1; position: absolute; top: 14px; right: 14px; bottom: 14px; width: min(345px, 100% - 28px); padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); overflow: auto; }
+.asset-panel, .task-panel { z-index: 2; position: absolute; top: 14px; right: 14px; bottom: 14px; width: min(355px, 100% - 28px); padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); overflow: auto; }
+.task-panel { width: min(374px, 100% - 28px); }
 .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 11px; }
 .panel-header h2 { margin: 0 0 0 4px; }
 .icon-button { width: 34px; height: 34px; padding: 0; font-size: 21px; }
@@ -102,7 +126,19 @@ button { padding: 8px 13px; }
 .asset-list { list-style: none; padding: 10px 0 0; display: grid; gap: 6px; }
 .asset-entry { display: flex; align-items: start; gap: 10px; background: var(--field); border: 1px solid var(--line); border-radius: 7px; padding: 10px; }
 .asset-entry label { flex: 1; min-width: 0; display: grid; gap: 3px; cursor: pointer; }
-.notice { position: fixed; z-index: 2; left: 24px; bottom: 47px; width: max-content; max-width: min(620px, 100vw - 48px); display: flex; align-items: center; gap: 10px; padding: 7px 9px 7px 13px; border: 1px solid var(--danger); background: var(--surface-raised); border-radius: 8px; box-shadow: var(--shadow); }
+.queue-controls, .queue-tabs, .task-actions, .task-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.queue-controls { justify-content: space-between; margin-bottom: 10px; }
+.queue-tabs button[aria-pressed="true"] { color: var(--accent); border-color: var(--line); background: var(--field); }
+.task-count { margin-left: 5px; color: var(--accent); }
+.task-list { list-style: none; padding: 0; display: grid; gap: 7px; }
+.task-card { display: grid; border: 1px solid var(--line); padding: 11px; gap: 7px; border-radius: 8px; background: var(--field); }
+.task-card p { overflow-wrap: anywhere; }
+.task-title { font-weight: 600; }
+.task-tags { gap: 7px; color: var(--muted); font-size: 11px; }
+.task-state { color: var(--accent); }
+.task-state[data-error="true"] { color: var(--danger); }
+.task-actions button { padding: 4px 7px; }
+.notice { position: fixed; z-index: 3; left: 24px; bottom: 78px; width: max-content; max-width: min(620px, 100vw - 48px); display: flex; align-items: center; gap: 10px; padding: 7px 9px 7px 13px; border: 1px solid var(--danger); background: var(--surface-raised); border-radius: 8px; box-shadow: var(--shadow); }
 .notice span { flex: 1; line-height: 1.45; }
 .statusbar { flex: 0 0 33px; gap: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; white-space: nowrap; }
 .status-dot { flex: 0 0 6px; height: 6px; border-radius: 50%; background: var(--accent); }

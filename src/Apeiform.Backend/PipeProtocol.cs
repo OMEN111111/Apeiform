@@ -9,7 +9,7 @@ namespace Apeiform.Backend;
 
 internal static class PipeProtocol
 {
-    internal const int Version = 1;
+    internal const int Version = 2;
     internal const int MaximumFrameBytes = 16 * 1024 * 1024;
     internal const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
 
@@ -34,7 +34,7 @@ internal static class PipeProtocol
     {
         var path = DataDirectory(dataDirectory);
         if (OperatingSystem.IsWindows()) path = path.ToUpperInvariant();
-        return "apeiform-v1-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)))[..32];
+        return $"apeiform-v{Version}-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)))[..32];
     }
 
     internal static byte[] Encode<T>(T message)

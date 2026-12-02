@@ -11,8 +11,9 @@ namespace Apeiform.Desktop;
 internal sealed partial class MainWindow : Form
 {
     private const int BridgeVersion = 1;
+    private const int MaxBridgeMessageLength = 6_000_000;
     private const string AppOrigin = "https://apeiform.local.invalid";
-    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { AllowDuplicateProperties = false };
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { AllowDuplicateProperties = false, MaxDepth = 32 };
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 21) };
     private readonly NotifyIcon tray = new();
     private readonly LaunchOptions launch;
@@ -44,6 +45,8 @@ internal sealed partial class MainWindow : Form
         tray.Icon = SystemIcons.Application;
         tray.Text = "Apeiform";
         tray.DoubleClick += (_, _) => RestoreWindow();
+        tray.BalloonTipClicked += (_, _) => LocateTaskFromTray();
+        taskObserver.Tick += ObserveTaskEvents;
         UpdateTray();
     }
 
@@ -73,11 +76,7 @@ internal sealed partial class MainWindow : Form
             web.DownloadStarting += (_, args) => { args.Cancel = true; args.Handled = true; };
             web.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
             web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
-            web.WebResourceRequested += (_, args) =>
-            {
-                if (!IsAppOrigin(args.Request.Uri))
-                    args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "");
-            };
+            web.WebResourceRequested += (_, args) => ServeAppResource(environment, args);
             web.WebMessageReceived += ReceiveMessage;
             web.NavigationCompleted += (_, args) => { if (args.IsSuccess) reloading = false; };
             web.ProcessFailed += (_, args) =>
@@ -110,7 +109,7 @@ internal sealed partial class MainWindow : Form
         try
         {
             var message = args.WebMessageAsJson;
-            if (message.Length > 512_000)
+            if (message.Length > MaxBridgeMessageLength)
                 return;
             call = JsonSerializer.Deserialize<BridgeMessage>(message, Json);
         }
@@ -170,7 +169,12 @@ internal sealed partial class MainWindow : Form
         await connectGate.WaitAsync(lifetime.Token);
         try
         {
-            return backend ??= await BackendClient.ConnectAsync(launch.DataDirectory, StartService, lifetime.Token);
+            if (backend is null)
+            {
+                backend = await BackendClient.ConnectAsync(launch.DataDirectory, StartService, lifetime.Token);
+                StartTaskObservation();
+            }
+            return backend;
         }
         finally
         {
@@ -243,6 +247,7 @@ internal sealed partial class MainWindow : Form
         {
             if (exit)
             {
+                StopTaskObservation();
                 if (backend is not null && !await backend.CallAsync<bool>("service.shutdown", token: lifetime.Token))
                     throw new BridgeException("pending_jobs", "Wait for the background work to finish before exiting.");
                 allowClose = true;
@@ -255,6 +260,12 @@ internal sealed partial class MainWindow : Form
             }
             return true;
         }
+        catch
+        {
+            if (exit && backend is not null)
+                StartTaskObservation();
+            throw;
+        }
         finally
         {
             closeRequest = null;
@@ -264,6 +275,8 @@ internal sealed partial class MainWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         lifetime.Cancel();
+        StopTaskObservation();
+        taskObserver.Dispose();
         tray.Visible = false;
         tray.ContextMenuStrip?.Dispose();
         tray.Dispose();

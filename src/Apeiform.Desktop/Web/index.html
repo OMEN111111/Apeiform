@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://media.apeiform.local.invalid; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
   <title>Apeiform</title>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.mjs"></script>
@@ -14,9 +14,12 @@
     <span class="top-divider"></span>
     <button id="project-button" type="button" class="quiet" data-i18n="project"></button>
     <button id="assets-button" type="button" class="quiet" data-i18n="assets" disabled></button>
+    <button id="add-node" type="button" class="secondary add-node" hidden><span aria-hidden="true">+</span> <span data-i18n="addNode"></span></button>
     <div class="grow"></div>
+    <button id="queue-button" type="button" class="quiet" aria-controls="task-panel" aria-expanded="false" hidden><span data-i18n="queue"></span><span id="task-count" class="task-count" hidden></span></button>
     <button id="preferences-button" type="button" class="quiet" data-i18n="preferences"></button>
     <button id="save-button" type="button" class="save-button" data-i18n="save" disabled></button>
+    <button id="generate" type="button" class="primary" data-i18n="generate" hidden></button>
   </header>
   <nav class="tabbar" id="tabs" data-label="canvasTabs" hidden></nav>
 
@@ -38,19 +41,47 @@
     </section>
 
     <section id="canvas-view" class="canvas-view" hidden>
-      <header class="canvas-header">
+      <div id="canvas-stage" class="canvas-stage" tabindex="0" data-label="canvasStage">
+        <canvas id="canvas-lines" aria-hidden="true"></canvas>
+        <canvas id="canvas-gpu" aria-hidden="true"></canvas>
+        <canvas id="canvas-labels" aria-hidden="true"></canvas>
+      </div>
+      <header class="canvas-tools">
         <label class="canvas-field">
           <span data-i18n="canvasName"></span>
           <input id="canvas-name" name="canvasName" maxlength="100" autocomplete="off">
         </label>
-        <button id="refresh-button" type="button" class="quiet" data-i18n="reload"></button>
+        <button id="refresh-button" type="button" class="icon-button compact" data-label="reload" data-title="reload">↻</button>
+        <div class="tool-divider"></div>
+        <button id="undo-canvas" type="button" class="icon-button compact" data-label="undo" data-title="undo">↶</button>
+        <button id="redo-canvas" type="button" class="icon-button compact" data-label="redo" data-title="redo">↷</button>
+        <div id="selection-tools" class="selection-tools" hidden>
+          <span id="selection-count"></span>
+          <button id="edit-node" type="button" class="quiet" data-i18n="editNode"></button>
+          <button id="group-nodes" type="button" class="quiet" data-i18n="groupNodes"></button>
+          <button id="multiview-nodes" type="button" class="quiet" data-i18n="multiView"></button>
+          <button id="collapse-group" type="button" class="quiet" data-i18n="collapseGroup"></button>
+          <button id="delete-nodes" type="button" class="quiet" data-i18n="removeNodes"></button>
+        </div>
       </header>
       <div id="canvas-empty" class="canvas-empty">
-        <span class="empty-mark" aria-hidden="true"><span></span></span>
         <p data-i18n="emptyCanvas"></p>
-        <button id="canvas-assets" type="button" class="secondary" data-i18n="openAssets"></button>
+        <button id="canvas-assets" type="button" class="secondary" data-i18n="addNode"></button>
       </div>
-      <ul id="canvas-assets-grid" class="canvas-assets-grid" hidden></ul>
+      <div class="canvas-bottom">
+        <select id="edge-filter" data-label="connections">
+          <option value="all" data-i18n="linesAll"></option>
+          <option value="none" data-i18n="linesNone"></option>
+          <option value="selected" data-i18n="linesSelected"></option>
+          <option value="text" data-i18n="linesText"></option>
+          <option value="reference" data-i18n="linesReference"></option>
+        </select>
+        <div class="grow"></div>
+        <button id="zoom-out" type="button" class="icon-button compact" data-label="zoomOut" data-title="zoomOut">−</button>
+        <output id="zoom-value">100%</output>
+        <button id="zoom-in" type="button" class="icon-button compact" data-label="zoomIn" data-title="zoomIn">+</button>
+        <button id="fit-canvas" type="button" class="quiet" data-i18n="fitView"></button>
+      </div>
     </section>
 
     <aside id="asset-panel" class="asset-panel" hidden>
@@ -74,11 +105,78 @@
       <p id="asset-empty" class="subtle" data-i18n="noAssets"></p>
     </aside>
 
+    <aside id="task-panel" class="task-panel" hidden>
+      <div class="panel-header">
+        <h2 data-i18n="queue"></h2>
+        <button id="task-panel-close" type="button" class="icon-button" data-label="close">×</button>
+      </div>
+      <div class="queue-controls">
+        <div class="queue-tabs">
+          <button id="queue-active" type="button" class="quiet" aria-pressed="true" data-i18n="queue"></button>
+          <button id="queue-history" type="button" class="quiet" aria-pressed="false" data-i18n="history"></button>
+        </div>
+        <button id="pause-tasks" type="button" class="secondary" data-i18n="pauseQueue"></button>
+      </div>
+      <p id="queue-error" class="issue" role="status" hidden></p>
+      <p id="queue-empty" class="subtle" data-i18n="queueEmpty"></p>
+      <ul id="task-list" class="task-list"></ul>
+    </aside>
+
     <div id="notice" class="notice" role="alert" hidden>
       <span id="notice-message"></span>
       <button id="notice-close" type="button" class="icon-button" data-label="close">×</button>
     </div>
   </main>
+
+  <dialog id="add-node-dialog">
+    <h2 data-i18n="addNode"></h2>
+    <div class="node-choices">
+      <button type="button" class="secondary" data-add-kind="text" data-i18n="node-text"></button>
+      <button type="button" class="secondary" data-add-kind="asset" data-i18n="openAssets"></button>
+      <button type="button" class="secondary" data-add-kind="image" data-i18n="generator-image"></button>
+      <button type="button" class="secondary" data-add-kind="model" data-i18n="generator-model"></button>
+      <button type="button" class="secondary" data-add-kind="video" data-i18n="generator-video"></button>
+    </div>
+    <div class="dialog-actions"><button type="button" class="quiet" data-dismiss="add-node-dialog" data-i18n="cancel"></button></div>
+  </dialog>
+
+  <dialog id="node-dialog">
+    <form id="node-form">
+      <h2 id="node-dialog-title"></h2>
+      <label for="node-title" data-i18n="nodeTitle"></label>
+      <input id="node-title" maxlength="100" autocomplete="off">
+      <div id="text-node-fields" class="node-fields">
+        <label for="node-text" data-i18n="prompt"></label>
+        <textarea id="node-text" rows="6" maxlength="12000"></textarea>
+      </div>
+      <div id="generator-node-fields" class="node-fields" hidden>
+        <label for="node-channel" data-i18n="channel"></label>
+        <select id="node-channel"><option value="local-simulation" data-i18n="simulation"></option></select>
+        <label for="node-model" data-i18n="model"></label>
+        <select id="node-model">
+          <option value="" data-i18n="chooseModel"></option>
+          <option value="sim-standard">Sim Standard</option>
+          <option value="sim-fast">Sim Fast</option>
+        </select>
+        <label for="node-count" data-i18n="count"></label>
+        <input id="node-count" type="number" min="1" max="8" value="1">
+        <label for="node-scenario" data-i18n="scenario"></label>
+        <select id="node-scenario">
+          <option value="success" data-i18n="scenarioSuccess"></option>
+          <option value="offline" data-i18n="scenarioOffline"></option>
+          <option value="rate-limit" data-i18n="scenarioRate"></option>
+          <option value="low-balance" data-i18n="scenarioBalance"></option>
+          <option value="partial" data-i18n="scenarioPartial"></option>
+          <option value="cancel-failed" data-i18n="scenarioCancel"></option>
+          <option value="unknown" data-i18n="scenarioUnknown"></option>
+        </select>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-dismiss="node-dialog" data-i18n="cancel"></button>
+        <button type="submit" class="primary" data-i18n="save"></button>
+      </div>
+    </form>
+  </dialog>
 
   <footer class="statusbar">
     <span class="status-dot" aria-hidden="true"></span><span id="connection-status"></span>

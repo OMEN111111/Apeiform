@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../Apeiform.Contracts/Apeiform.Contracts.csproj" />
     <ProjectReference Include="../Apeiform.Storage/Apeiform.Storage.csproj" />
+    <EmbeddedResource Include="Media/simulation.webm" LogicalName="Apeiform.Simulation.WebM" />
   </ItemGroup>
 </Project>

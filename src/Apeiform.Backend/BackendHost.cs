@@ -7,6 +7,7 @@ public static class BackendHost
 {
     private const int ListenerCount = 4;
     private static readonly TimeSpan FrameTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TaskTick = TimeSpan.FromMilliseconds(200);
 
     public static async Task RunAsync(string dataDirectory, CancellationToken token = default)
     {
@@ -19,7 +20,31 @@ public static class BackendHost
         using var serializer = new SemaphoreSlim(1);
         var state = new ServiceState(fullPath);
         string pipeName = PipeProtocol.PipeName(fullPath);
-        await Task.WhenAll(Enumerable.Range(0, ListenerCount).Select(_ => ListenAsync(pipeName, state, serializer, stop))).ConfigureAwait(false);
+        await Task.WhenAll(Enumerable.Range(0, ListenerCount).Select(_ => ListenAsync(pipeName, state, serializer, stop))
+            .Append(AdvanceTasksAsync(state, serializer, stop))).ConfigureAwait(false);
+    }
+
+    private static async Task AdvanceTasksAsync(ServiceState state, SemaphoreSlim serializer, CancellationTokenSource stop)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TaskTick);
+            do
+            {
+                await serializer.WaitAsync(stop.Token).ConfigureAwait(false);
+                try { state.AdvanceTasks(); }
+                finally { serializer.Release(); }
+            }
+            while (await timer.WaitForNextTickAsync(stop.Token).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private static FileStream? AcquireLease(string directory)

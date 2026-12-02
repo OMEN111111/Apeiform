@@ -1,0 +1,119 @@
+using System.Security.Cryptography;
+using Apeiform.Contracts;
+
+namespace Apeiform.Storage;
+
+public sealed partial class ProjectStore
+{
+    private static CanvasGraph LegacyGraph(Guid canvasId, Guid[] assets) =>
+        new(new CanvasViewport(0, 0, 1), assets.Select((asset, index) => LegacyNode(canvasId, asset, index, 48)).ToArray(), []);
+
+    private static CanvasGraph SyncLegacyAssets(Guid canvasId, CanvasGraph graph, Guid[] previousAssets, Guid[] assets)
+    {
+        if (previousAssets.SequenceEqual(assets))
+            return graph;
+
+        var requested = assets.ToHashSet();
+        var previous = previousAssets.ToHashSet();
+        var nodes = graph.Nodes.Where(node => node.Kind != "asset" || node.AssetId is not Guid assetId ||
+            !previous.Contains(assetId) || requested.Contains(assetId)).ToList();
+        var represented = nodes.Select(node => node.AssetId).ToHashSet();
+        var bottom = nodes.Count == 0 ? 48 : nodes.Max(node => node.Y + node.Height) + 24;
+        nodes.AddRange(assets.Where(assetId => !represented.Contains(assetId))
+            .Select((assetId, index) => LegacyNode(canvasId, assetId, index, bottom)));
+        return graph with { Nodes = nodes.ToArray() };
+    }
+
+    private static CanvasNode LegacyNode(Guid canvasId, Guid assetId, int index, double top)
+    {
+        Span<byte> key = stackalloc byte[32];
+        canvasId.TryWriteBytes(key);
+        assetId.TryWriteBytes(key[16..]);
+        var id = new Guid(SHA256.HashData(key).AsSpan(0, 16));
+        return new CanvasNode(id, "asset", 48 + 216 * (index % 4), top + 160 * (index / 4), 184, 128, AssetId: assetId);
+    }
+
+    private static bool GraphEquals(CanvasGraph current, CanvasGraph next) =>
+        current.Viewport == next.Viewport && current.EdgeFilter == next.EdgeFilter &&
+        current.Nodes.SequenceEqual(next.Nodes) && current.HiddenOutputIds.SequenceEqual(next.HiddenOutputIds);
+
+    private static void ValidateStoredGraph(CanvasGraph graph, Guid[] assets)
+    {
+        try
+        {
+            ValidateGraph(graph);
+            var indexed = assets.ToHashSet();
+            if (indexed.Count != assets.Length || indexed.Contains(Guid.Empty) ||
+                graph.Nodes.Any(node => node.AssetId is Guid id && !indexed.Contains(id)))
+            {
+                throw InvalidGraph("The canvas references an asset outside its index.");
+            }
+        }
+        catch (ProjectException)
+        {
+            throw Corrupt("The stored canvas graph is invalid.");
+        }
+    }
+
+    private static void ValidateGraph(CanvasGraph graph)
+    {
+        if (graph.Viewport is not { } viewport || !BoundedCoordinate(viewport.X) || !BoundedCoordinate(viewport.Y) ||
+            !double.IsFinite(viewport.Zoom) || viewport.Zoom is < 0.0001 or > 1000 ||
+            graph.EdgeFilter is not ("all" or "none" or "selected" or "text" or "reference") ||
+            graph.Nodes is null || graph.HiddenOutputIds is null ||
+            graph.HiddenOutputIds.Distinct().Count() != graph.HiddenOutputIds.Length ||
+            graph.HiddenOutputIds.Contains(Guid.Empty))
+        {
+            throw InvalidGraph("Invalid canvas viewport or source-line settings.");
+        }
+
+        var nodes = new Dictionary<Guid, CanvasNode>();
+        foreach (var node in graph.Nodes)
+        {
+            if (node is null || node.Id == Guid.Empty || !nodes.TryAdd(node.Id, node) ||
+                node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "director" or "task-output") ||
+                !BoundedCoordinate(node.X) || !BoundedCoordinate(node.Y) ||
+                !BoundedCoordinate(node.Width) || node.Width <= 0 || !BoundedCoordinate(node.Height) || node.Height <= 0 ||
+                (node.Kind == "asset" && node.AssetId is null) || node.AssetId == Guid.Empty ||
+                (node.Kind == "task-output" && node.TaskId is null) || node.TaskId == Guid.Empty ||
+                (node.Kind != "generator" && node.Generator is not null) ||
+                (node.Generator is { } generator && (generator.Category is not ("image" or "model" or "video") ||
+                    string.IsNullOrWhiteSpace(generator.Channel) || generator.Count < 1)))
+            {
+                throw InvalidGraph("A canvas node has invalid coordinates, type, or references.");
+            }
+        }
+
+        var checkedGroups = new HashSet<Guid>();
+        foreach (var node in graph.Nodes)
+        {
+            if (node.GroupId is not Guid firstGroup || checkedGroups.Contains(firstGroup))
+                continue;
+            var ancestors = new HashSet<Guid>();
+            for (Guid? id = firstGroup; id is Guid groupId && !checkedGroups.Contains(groupId); id = nodes[groupId].GroupId)
+            {
+                if (!nodes.TryGetValue(groupId, out var parent) || parent.Kind != "group" || !ancestors.Add(groupId))
+                    throw InvalidGraph("A node references a missing group or would create a circular group.");
+            }
+            checkedGroups.UnionWith(ancestors);
+        }
+    }
+
+    private void ValidateTaskGraphReferences(Guid canvasId, CanvasGraph graph)
+    {
+        var linked = graph.Nodes.Where(node => node.TaskId.HasValue).ToArray();
+        if (linked.Length == 0 && graph.HiddenOutputIds.Length == 0)
+            return;
+        var outputs = database.Query("SELECT o.node_id, o.task_id FROM generation_output_node AS o JOIN generation_task AS t ON t.id=o.task_id WHERE t.canvas_id=?",
+            row => (NodeId: ReadId(row.Text(0)), TaskId: ReadId(row.Text(1))), Id(canvasId)).ToDictionary(row => row.NodeId, row => row.TaskId);
+        if (linked.Any(node => !outputs.TryGetValue(node.Id, out var taskId) || taskId != node.TaskId) ||
+            !graph.HiddenOutputIds.All(outputs.ContainsKey))
+        {
+            throw InvalidGraph("A placeholder points to an output outside this canvas.");
+        }
+    }
+
+    private static bool BoundedCoordinate(double value) => double.IsFinite(value) && Math.Abs(value) <= 1_000_000_000;
+
+    private static ProjectException InvalidGraph(string message) => new("invalid_graph", message);
+}

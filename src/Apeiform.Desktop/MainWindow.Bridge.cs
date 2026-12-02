@@ -96,6 +96,17 @@ internal sealed partial class MainWindow
                 RequireAuthorizedPath(import.ManifestPath, activeManifest);
                 RequireAuthorizedPath(import.SourcePath, pickedAsset);
                 return await BackendCall<ProjectSnapshot>(call.Method, import);
+            case "tasks.submit":
+                return await CanvasCommand<SubmitGenerationRequest, GenerationTask[]>(call, request => request.ManifestPath);
+            case "tasks.list":
+                return await CanvasCommand<CanvasTaskRequest, CanvasTaskQueue>(call, request => request.ManifestPath);
+            case "tasks.cancel":
+            case "tasks.retry":
+                return await CanvasCommand<GenerationTaskAction, CanvasTaskQueue>(call, request => request.ManifestPath);
+            case "tasks.priority":
+                return await CanvasCommand<GenerationPriorityRequest, CanvasTaskQueue>(call, request => request.ManifestPath);
+            case "tasks.pause":
+                return await CanvasCommand<CanvasPauseRequest, CanvasTaskQueue>(call, request => request.ManifestPath);
             case "service.status":
                 return await BackendCall<ServiceStatus>(call.Method);
             default:
@@ -105,6 +116,14 @@ internal sealed partial class MainWindow
 
     private async Task<T> BackendCall<T>(string method, object? payload = null) =>
         await (await ConnectAsync()).CallAsync<T>(method, payload, lifetime.Token);
+
+    private Task<TResult> CanvasCommand<TRequest, TResult>(BridgeMessage call, Func<TRequest, string> projectPath)
+        where TRequest : class
+    {
+        var request = Payload<TRequest>(call);
+        RequireAuthorizedPath(projectPath(request), activeManifest);
+        return BackendCall<TResult>(call.Method, request);
+    }
 
     private ProjectSnapshot ActivateProject(ProjectSnapshot project)
     {

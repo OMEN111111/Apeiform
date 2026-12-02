@@ -6,7 +6,9 @@ namespace Apeiform.Storage;
 public sealed partial class ProjectStore : IDisposable
 {
     public const string ManifestFileName = "project.apeiform";
-    private const int SchemaVersion = 1;
+    private const int ManifestSchemaVersion = 1;
+    private const int LegacySchemaVersion = 1;
+    private const int SchemaVersion = 2;
     private const int ApplicationId = 0x41504549;
     private const string SystemDirectoryName = ".apeiform";
     private const string IndexName = "project.sqlite";
@@ -57,7 +59,7 @@ public sealed partial class ProjectStore : IDisposable
                 {
                     throw Conflict("The selected location contains existing Apeiform storage.");
                 }
-                manifest = new Manifest(SchemaVersion, Guid.NewGuid(), projectName);
+                manifest = new Manifest(ManifestSchemaVersion, Guid.NewGuid(), projectName);
                 StoragePaths.WriteDocument(marker, Encode(manifest), () => RequireAbsent(marker), overwrite: false);
             }
             else
@@ -72,6 +74,7 @@ public sealed partial class ProjectStore : IDisposable
                 InitializeDatabase(database, manifest);
             CheckDatabase(database, manifest);
             database.EnableDurableWal();
+            MigrateDatabase(database);
             var store = new ProjectStore(root, manifest, ownership, database);
             StoragePaths.EnsureDirectory(Path.Combine(root, "canvases"));
             StoragePaths.EnsureDirectory(Path.Combine(root, "assets"));
@@ -107,6 +110,7 @@ public sealed partial class ProjectStore : IDisposable
             database = OpenDatabase(system, create: false);
             CheckDatabase(database, manifest);
             database.EnableDurableWal();
+            MigrateDatabase(database);
             var store = new ProjectStore(root, manifest, ownership, database);
             store.Recover();
             store.ClearAbandonedTemps();
@@ -134,7 +138,7 @@ public sealed partial class ProjectStore : IDisposable
         return true;
     });
 
-    public void SaveCanvas(Guid canvasId, long expectedRevision, string name, Guid[] assetIds) => InProject(() =>
+    public void SaveCanvas(Guid canvasId, long expectedRevision, string name, Guid[] assetIds, CanvasGraph? graph = null) => InProject(() =>
     {
         Recover();
         var canvas = database.Query(
@@ -144,18 +148,26 @@ public sealed partial class ProjectStore : IDisposable
         if (canvas.Revision != expectedRevision)
             throw new ProjectException("revision_conflict", "This canvas has a newer revision. Reload the project before saving.", true);
         var current = ReadIndexedCanvas(canvas);
-        var projectName = NormalizeName(name);
+        var canvasName = NormalizeName(name);
         CheckAssetIds(assetIds);
-        if (current.Name == projectName && current.AssetIds.SequenceEqual(assetIds))
+        var currentGraph = current.Graph ?? LegacyGraph(canvasId, current.AssetIds);
+        var nextGraph = graph ?? SyncLegacyAssets(canvasId, currentGraph, current.AssetIds, assetIds);
+        ValidateGraph(nextGraph);
+        var nextAssetIds = assetIds.Concat(nextGraph.Nodes.Where(node => node.AssetId.HasValue)
+            .Select(node => node.AssetId!.Value)).Distinct().ToArray();
+        if (!nextAssetIds.SequenceEqual(assetIds))
+            CheckAssetIds(nextAssetIds);
+        ValidateTaskGraphReferences(canvasId, nextGraph);
+        if (current.Name == canvasName && current.AssetIds.SequenceEqual(nextAssetIds) && GraphEquals(currentGraph, nextGraph))
             return true;
 
-        WriteCanvas(new CanvasDocument(SchemaVersion, canvasId, checked(expectedRevision + 1), projectName, [.. assetIds]), canvas);
+        WriteCanvas(new CanvasDocument(SchemaVersion, canvasId, checked(expectedRevision + 1), canvasName, nextAssetIds, nextGraph), canvas);
         return true;
     });
 
     private void AddCanvas(string name)
     {
-        WriteCanvas(new CanvasDocument(SchemaVersion, Guid.NewGuid(), 0, name, []), previous: null);
+        WriteCanvas(new CanvasDocument(SchemaVersion, Guid.NewGuid(), 0, name, [], new CanvasGraph(new(0, 0, 1), [], [])), previous: null);
     }
 
     private void WriteCanvas(CanvasDocument document, CanvasRow? previous)
@@ -173,10 +185,12 @@ public sealed partial class ProjectStore : IDisposable
         var payload = System.Text.Encoding.UTF8.GetBytes(intent.Document);
         var document = Decode<CanvasDocument>(payload);
         if (intent.NextSha != StoragePaths.Digest(payload) || document.CanvasId != intent.Id ||
-            document.Revision != intent.PreviousRevision + 1 || document.SchemaVersion != SchemaVersion || document.AssetIds is null)
+            document.Revision != intent.PreviousRevision + 1 || !IsCanvasSchemaSupported(document) || document.AssetIds is null)
         {
             throw Corrupt("The canvas journal has an invalid revision or checksum.");
         }
+        if (document.Graph is { } graph)
+            ValidateStoredGraph(graph, document.AssetIds);
 
         var indexed = database.Query("SELECT id, revision, document_sha FROM canvas WHERE id=?", ReadCanvasRow, Id(intent.Id)).SingleOrDefault();
         if ((indexed?.Revision ?? -1) != intent.PreviousRevision || indexed?.Sha != intent.PreviousSha)
@@ -241,11 +255,13 @@ public sealed partial class ProjectStore : IDisposable
         if (bytes is null || StoragePaths.Digest(bytes) != row.Sha)
             throw Conflict("A canvas file is missing or was changed by another program. Its contents were preserved.");
         var document = Decode<CanvasDocument>(bytes);
-        if (document.SchemaVersion != SchemaVersion || document.CanvasId != row.Id || document.Revision != row.Revision ||
+        if (!IsCanvasSchemaSupported(document) || document.CanvasId != row.Id || document.Revision != row.Revision ||
             string.IsNullOrWhiteSpace(document.Name) || document.AssetIds is null)
         {
             throw Corrupt("Canvas metadata does not match the project index.");
         }
+        if (document.Graph is { } graph)
+            ValidateStoredGraph(graph, document.AssetIds);
         return document;
     }
 
@@ -253,9 +269,11 @@ public sealed partial class ProjectStore : IDisposable
     {
         if (assetIds is null || assetIds.Distinct().Count() != assetIds.Length)
             throw new ProjectException("invalid_assets", "Canvas references must contain distinct assets.");
-        foreach (var assetId in assetIds)
-            if (assetId == Guid.Empty || database.Query("SELECT id FROM asset WHERE id=?", row => row.Text(0), Id(assetId)).Count == 0)
-                throw new ProjectException("invalid_assets", "A canvas reference points to an asset outside this project.");
+        if (assetIds.Length == 0)
+            return;
+        var available = database.Query("SELECT id FROM asset", row => ReadId(row.Text(0))).ToHashSet();
+        if (!assetIds.All(available.Contains))
+            throw new ProjectException("invalid_assets", "A canvas reference points to an asset outside this project.");
     }
 
     private void Recover()
@@ -323,6 +341,7 @@ public sealed partial class ProjectStore : IDisposable
                 ) STRICT;
                 """);
             database.Execute("INSERT INTO project(id, name) VALUES(?, ?)", Id(manifest.ProjectId), manifest.Name);
+            CreateTaskTables(database);
         });
     }
 
@@ -331,13 +350,24 @@ public sealed partial class ProjectStore : IDisposable
     private static void CheckDatabase(SqliteDatabase database, Manifest manifest)
     {
         var version = ReadPragma(database, "PRAGMA user_version");
-        if (version != SchemaVersion)
+        if (version is not (LegacySchemaVersion or SchemaVersion))
             throw new ProjectException("unsupported_schema", "This project index version is unsupported. Its files were preserved.");
         if (ReadPragma(database, "PRAGMA application_id") != ApplicationId ||
             database.Query("SELECT name FROM project WHERE id=?", row => row.Text(0), Id(manifest.ProjectId)).SingleOrDefault() != manifest.Name)
         {
             throw Corrupt("The project file does not match its index.");
         }
+    }
+
+    private static void MigrateDatabase(SqliteDatabase database)
+    {
+        if (ReadPragma(database, "PRAGMA user_version") != LegacySchemaVersion)
+            return;
+        database.Transaction(() =>
+        {
+            CreateTaskTables(database);
+            database.Execute($"PRAGMA user_version={SchemaVersion}");
+        });
     }
 
     private static FileStream Acquire(string path, bool create)
@@ -357,7 +387,7 @@ public sealed partial class ProjectStore : IDisposable
     private static Manifest ReadManifest(byte[] bytes)
     {
         var manifest = Decode<Manifest>(bytes);
-        if (manifest.SchemaVersion != SchemaVersion)
+        if (manifest.SchemaVersion != ManifestSchemaVersion)
             throw new ProjectException("unsupported_schema", "This project file version is unsupported. Its files were preserved.");
         if (manifest.ProjectId == Guid.Empty || string.IsNullOrWhiteSpace(manifest.Name))
             throw Corrupt("The project file is missing its identifier or name.");
@@ -443,8 +473,12 @@ public sealed partial class ProjectStore : IDisposable
 
     private sealed record CanvasIntent(Guid Id, long PreviousRevision, string? PreviousSha, string NextSha, string Document);
 
-    private sealed record CanvasDocument(int SchemaVersion, Guid CanvasId, long Revision, string Name, Guid[] AssetIds)
+    private static bool IsCanvasSchemaSupported(CanvasDocument document) =>
+        document.SchemaVersion == LegacySchemaVersion && document.Graph is null ||
+        document.SchemaVersion == SchemaVersion && document.Graph is not null;
+
+    private sealed record CanvasDocument(int SchemaVersion, Guid CanvasId, long Revision, string Name, Guid[] AssetIds, CanvasGraph? Graph = null)
     {
-        internal CanvasSnapshot ToSnapshot() => new(CanvasId, Name, Revision, AssetIds);
+        internal CanvasSnapshot ToSnapshot() => new(CanvasId, Name, Revision, AssetIds, Graph ?? LegacyGraph(CanvasId, AssetIds));
     }
 }

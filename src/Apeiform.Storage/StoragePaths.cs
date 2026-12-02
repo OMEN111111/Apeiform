@@ -1,5 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Apeiform.Contracts;
+using Microsoft.Win32.SafeHandles;
 
 namespace Apeiform.Storage;
 
@@ -66,6 +69,38 @@ internal static class StoragePaths
         if (!FileExists(absolute))
             throw new ProjectException("file_missing", "A file needed for this operation is missing.");
         return new FileStream(absolute, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 128 * 1024, FileOptions.SequentialScan);
+    }
+
+    internal static FileStream OpenVerifiedRead(string absolute)
+    {
+        var stream = OpenRead(absolute);
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                const string extendedPrefix = @"\\?\";
+                var name = new StringBuilder(512);
+                var count = GetFinalPathNameByHandle(stream.SafeFileHandle, name, (uint)name.Capacity, 0);
+                if (count >= name.Capacity)
+                {
+                    name = new StringBuilder(checked((int)count + 1));
+                    count = GetFinalPathNameByHandle(stream.SafeFileHandle, name, (uint)name.Capacity, 0);
+                }
+                if (count == 0 || count >= name.Capacity)
+                    throw new ProjectException("storage_io", "The open asset location could not be verified.", true);
+                var actual = name.ToString();
+                if (actual.StartsWith(extendedPrefix, StringComparison.Ordinal))
+                    actual = actual[extendedPrefix.Length..];
+                if (!string.Equals(actual, absolute, StringComparison.OrdinalIgnoreCase))
+                    throw new ProjectException("unsafe_path", "The open asset is outside its indexed location.");
+            }
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
     }
 
     internal static byte[]? ReadDocument(string absolute)
@@ -161,4 +196,7 @@ internal static class StoragePaths
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint size, uint flags);
 }
