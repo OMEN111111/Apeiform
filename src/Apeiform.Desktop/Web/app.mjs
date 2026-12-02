@@ -17,6 +17,8 @@ const current = () => state.project?.canvases.find(({ canvasId }) => canvasId ==
 const panel = byId('asset-panel');
 const stage = byId('canvas-stage');
 const nodePicker = byId('node-picker');
+const projectMenu = byId('project-menu');
+const workflowList = byId('registered-workflow-list');
 let newNodePosition = null;
 let refreshNodeControls = false;
 let chosenNodes = [], canUndo = false, canRedo = false;
@@ -43,12 +45,12 @@ const editor = createCanvasEditor({
 const tasks = createTasksPane({
   byId, text: t, element, call, run, scope: taskScope, busy: () => state.working,
   onTasks: (next) => { editor.setTasks(next); renderCanvasState(); },
-  onShow: () => { panel.hidden = true; },
+  onShow: () => setAssetsVisible(false),
   onLocate: locateTask, onRestore: restoreTaskInputs, canRun: (task) => providers.canRun(task.provider), openDialog,
 });
 const providers = createProvidersPane({ byId, text: t, call, openDialog, onChange: () => { tasks.render(); refreshNodes(); } });
 const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
-  getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode, openAssets: toggleAssets });
+  getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode });
 
 function refreshNodes() {
   refreshNodeControls = true;
@@ -174,7 +176,7 @@ function renderProject() {
   const projectPath = byId('project-path');
   projectPath.textContent = project ? `${project.name} · ${project.manifestPath}` : '';
   projectPath.title = project?.manifestPath ?? '';
-  if (!project) panel.hidden = true;
+  if (!project) setAssetsVisible(false);
   const tabs = [];
   if (project) {
     for (const canvas of project.canvases) {
@@ -375,8 +377,13 @@ async function home() {
   renderRecents();
 }
 
-function toggleAssets(show = panel.hidden) {
+function setAssetsVisible(show) {
   panel.hidden = !show;
+  byId('assets-button').setAttribute('aria-expanded', String(show));
+}
+
+function toggleAssets(show = panel.hidden) {
+  setAssetsVisible(show);
   if (show) {
     tasks.show(false);
     renderLibrary();
@@ -394,7 +401,24 @@ function chooseNodeType(point = editor.center(), toolbar = false) {
   if (!canEdit()) return;
   if (!nodePicker.hidden && toolbar) { closeNodePicker(); return; }
   newNodePosition = point;
-  const anchor = toolbar ? { x: 14, y: 54 } : editor.screen(point);
+  const button = byId('add-node').getBoundingClientRect();
+  const canvasBounds = stage.getBoundingClientRect();
+  const anchor = toolbar ? { x: button.left - canvasBounds.left, y: button.bottom - canvasBounds.top + 4 } : editor.screen(point);
+  const items = providers.localWorkflows().map(({ profile, model }) => {
+    const generator = element('button', 'quiet workflow-entry');
+    generator.type = 'button';
+    generator.append(element('strong', '', model.name),
+      element('span', 'subtle', `${t(`generator-${profile.category}`)} · ${profile.name}`));
+    generator.addEventListener('click', () => {
+      const data = newCanvasNode(profile.category);
+      const count = Math.min(8, Math.max(1, model.outputs?.length ?? 1));
+      const title = model.name.slice(0, 100).replace(/[\uD800-\uDBFF]$/u, '');
+      insertNode({ ...data, title, generator: { ...data.generator, channel: 'provider', providerId: profile.id, model: model.id, count } });
+    });
+    return generator;
+  });
+  workflowList.replaceChildren(...items);
+  byId('registered-workflows').hidden = !items.length;
   nodePicker.hidden = false;
   byId('add-node').setAttribute('aria-expanded', 'true');
   nodePicker.style.left = `${Math.min(Math.max(10, anchor.x), Math.max(10, stage.clientWidth - nodePicker.offsetWidth - 10))}px`;
@@ -402,11 +426,41 @@ function chooseNodeType(point = editor.center(), toolbar = false) {
   nodePicker.querySelector('button')?.focus({ preventScroll: true });
 }
 
+function insertNode(data) {
+  if (nodePicker.hidden || !canEdit()) return;
+  const point = newNodePosition ?? editor.center();
+  closeNodePicker();
+  const node = editor.addNode(data, point);
+  if (node) {
+    editor.reveal(node, nodeControlZoom);
+    requestAnimationFrame(() => {
+      if (editor.selection()[0] === node.id) nodeEditor.focus(node.id);
+    });
+  }
+}
+
 function closeNodePicker() {
   if (nodePicker.hidden) return;
   nodePicker.hidden = true;
   newNodePosition = null;
   byId('add-node').setAttribute('aria-expanded', 'false');
+}
+
+function setProjectMenu(open, focus = false) {
+  const trigger = byId('project-button');
+  projectMenu.hidden = !open;
+  trigger.setAttribute('aria-expanded', String(open));
+  if (open) projectMenu.querySelector('button').focus({ preventScroll: true });
+  else if (focus) trigger.focus({ preventScroll: true });
+}
+
+function renderWindowState(maximized) {
+  const button = byId('window-maximize');
+  const key = maximized ? 'restoreWindow' : 'maximizeWindow';
+  button.dataset.maximized = String(!!maximized);
+  button.dataset.label = button.dataset.title = key;
+  button.setAttribute('aria-label', t(key));
+  button.title = t(key);
 }
 
 function locateTask(task) {
@@ -456,24 +510,20 @@ async function submitSelection() {
   tasks.show(true);
 }
 
-byId('project-button').addEventListener('click', () => openDialog('project-menu'));
-byId('menu-providers').addEventListener('click', () => {
-  byId('project-menu').close();
-  void providers.open().catch(showError);
-});
-byId('home-button').addEventListener('click', () => run(home));
-byId('welcome-new').addEventListener('click', createProjectDialog);
-byId('welcome-open').addEventListener('click', () => run(chooseProject));
-byId('menu-new').addEventListener('click', () => { byId('project-menu').close(); createProjectDialog(); });
-byId('menu-open').addEventListener('click', () => { byId('project-menu').close(); run(chooseProject); });
-byId('menu-home').addEventListener('click', () => { byId('project-menu').close(); run(home); });
+byId('project-button').addEventListener('click', () => setProjectMenu(projectMenu.hidden));
+byId('menu-new').addEventListener('click', () => { setProjectMenu(false, true); createProjectDialog(); });
+byId('menu-open').addEventListener('click', () => { setProjectMenu(false, true); run(chooseProject); });
+byId('menu-home').addEventListener('click', () => { setProjectMenu(false, true); run(home); });
 byId('menu-exit').addEventListener('click', () => {
-  byId('project-menu').close();
+  setProjectMenu(false, true);
   request('desktop.requestClose', { exit: true }).catch(showError);
 });
-byId('save-button').addEventListener('click', () => run(save));
+byId('save-button').addEventListener('click', () => { setProjectMenu(false, true); run(save); });
+for (const [id, action] of [['minimize', 'minimize'], ['maximize', 'toggleMaximize'], ['close', 'close']]) {
+  byId(`window-${id}`).addEventListener('click', () => request('desktop.windowAction', { action }).catch(showError));
+}
+desktopEvents.addEventListener('windowChanged', ({ detail }) => renderWindowState(detail.maximized));
 byId('assets-button').addEventListener('click', () => toggleAssets());
-byId('canvas-assets').addEventListener('click', () => chooseNodeType());
 byId('add-node').addEventListener('click', () => chooseNodeType(editor.center(), true));
 byId('generate').addEventListener('click', () => run(submitSelection));
 byId('edge-filter').addEventListener('change', (event) => editor.setEdges(event.target.value));
@@ -490,18 +540,7 @@ byId('collapse-group').addEventListener('click', () => {
   if (node) editor.updateNode(node.id, { collapsed: !node.collapsed });
 });
 for (const option of document.querySelectorAll('[data-add-kind]')) {
-  option.addEventListener('click', () => {
-    if (nodePicker.hidden || !canEdit()) return;
-    const point = newNodePosition ?? editor.center();
-    closeNodePicker();
-    const node = editor.addNode(newCanvasNode(option.dataset.addKind), point);
-    if (node) {
-      editor.reveal(node, nodeControlZoom);
-      requestAnimationFrame(() => {
-        if (editor.selection()[0] === node.id) nodeEditor.focus(node.id);
-      });
-    }
-  });
+  option.addEventListener('click', () => insertNode(newCanvasNode(option.dataset.addKind)));
 }
 nodePicker.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
@@ -510,9 +549,19 @@ nodePicker.addEventListener('keydown', (event) => {
   stage.focus({ preventScroll: true });
 });
 document.addEventListener('pointerdown', (event) => {
-  if (event.target instanceof Element && !event.target.closest('#node-picker, #add-node, #canvas-assets')) closeNodePicker();
+  if (!(event.target instanceof Element)) return;
+  if (!event.target.closest('#node-picker, #add-node')) closeNodePicker();
+  if (!event.target.closest('#project-control')) setProjectMenu(false);
 }, true);
-byId('asset-panel-close').addEventListener('click', () => toggleAssets(false));
+document.addEventListener('focusin', (event) => {
+  if (!projectMenu.hidden && !byId('project-control').contains(event.target)) setProjectMenu(false);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (!projectMenu.hidden) setProjectMenu(false, true);
+  else if (!panel.hidden) toggleAssets(false);
+  else if (!byId('task-panel').hidden) { tasks.show(false); byId('queue-button').focus(); }
+});
 byId('notice-close').addEventListener('click', clearError);
 byId('asset-search').addEventListener('input', renderLibrary);
 byId('refresh-button').addEventListener('click', () => isDirty() ? openDialog('reload-dialog') : run(reload));
@@ -566,6 +615,10 @@ byId('preferences-button').addEventListener('click', () => {
   byId('setting-theme').value = state.settings.theme;
   byId('setting-auto-save').value = state.settings.autoSaveSeconds;
   openDialog('settings-dialog');
+});
+byId('settings-providers').addEventListener('click', () => {
+  byId('settings-dialog').close();
+  void providers.open().catch(showError);
 });
 byId('settings-form').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -624,8 +677,9 @@ desktopEvents.addEventListener('locateTask', ({ detail }) => {
 
 setSettings(state.settings);
 run(async () => {
-  const { initialProject, settings } = await request('desktop.ready');
+  const { initialProject, settings, maximized } = await request('desktop.ready');
   setSettings(settings);
+  renderWindowState(maximized);
   state.recents = await call('projects.recent');
   void providers.refresh().catch(showError);
   renderRecents();

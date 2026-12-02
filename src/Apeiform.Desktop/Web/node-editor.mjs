@@ -24,7 +24,7 @@ function setOptions(select, items, value) {
   if (select.value !== value) select.value = value;
 }
 
-export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles, openAssets }) {
+export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
   const marquee = byId('canvas-marquee');
@@ -36,7 +36,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
     const id = initialNode.id;
     const kind = field('kind'), title = field('title'), rank = field('rank');
-    const prompt = field('text'), assetSelect = field('asset'), assetsButton = field('open-assets');
+    const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
     const channel = field('channel'), model = field('model'), count = field('count'), scenario = field('scenario');
     const workflow = field('workflow'), media = field('image'), details = field('detail'), error = field('error');
     const assetNode = initialNode.kind === 'asset';
@@ -108,7 +108,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
       if (assetNode) {
         setOptions(assetSelect, [['', text('chooseProjectAsset')], ...[...assets.values()].map((asset) => [asset.assetId, asset.name])], node.assetId ?? '');
-        assetsButton.hidden = assets.size > 0;
+        assetHint.hidden = assets.size > 0;
       }
       if (generatorNode) syncGenerator(node.generator);
       const problem = info?.missing ? text('missing') : info?.changedOnDisk ? text('changed') : '';
@@ -160,7 +160,6 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       });
     }
     assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
-    assetsButton.addEventListener('click', () => openAssets(true));
     channel.addEventListener('change', () => {
       const simulated = channel.value === 'local-simulation';
       setError();

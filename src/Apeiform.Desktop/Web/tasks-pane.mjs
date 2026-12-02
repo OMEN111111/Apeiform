@@ -206,7 +206,6 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
   }
 
   byId('queue-button').addEventListener('click', () => show(panel.hidden));
-  byId('task-panel-close').addEventListener('click', () => show(false));
   byId('queue-active').addEventListener('click', () => { history = false; render(); });
   byId('queue-history').addEventListener('click', () => { history = true; render(); });
   byId('pause-tasks').addEventListener('click', () => runUpdate('tasks.pause', { paused: !queue.paused }));

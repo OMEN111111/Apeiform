@@ -13,7 +13,25 @@ internal sealed partial class MainWindow
                 frontendReady = true;
                 if (activeManifest is not null)
                     openable.Add(activeManifest);
-                return new { settings = preferences.Value, initialProject = activeManifest ?? launch.ManifestPath };
+                return new { settings = preferences.Value, initialProject = activeManifest ?? launch.ManifestPath, maximized = WindowState == FormWindowState.Maximized };
+            case "desktop.windowAction":
+                switch (Payload<DesktopAction>(call).Action)
+                {
+                    case "minimize": WindowState = FormWindowState.Minimized; break;
+                    case "toggleMaximize": ToggleMaximized(); break;
+                    case "close": RequestClose(exit: false); break;
+                    default: throw new BridgeException("invalid_request", "The window action is not supported.");
+                }
+                return true;
+            case "desktop.openSubscription":
+                var accountPage = Payload<DesktopAction>(call).Action switch
+                {
+                    "chatgpt" => "https://developers.openai.com/api/docs/guides/chatgpt-api-credits",
+                    "antigravity" => "https://antigravity.google/docs/install",
+                    _ => throw new BridgeException("invalid_request", "The provider page is not supported."),
+                };
+                using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(accountPage) { UseShellExecute = true })) { }
+                return true;
             case "desktop.pickFolder":
                 using (var dialog = new FolderBrowserDialog
                 {
@@ -54,6 +72,7 @@ internal sealed partial class MainWindow
                 }
             case "desktop.savePreferences":
                 var settings = preferences.Save(Payload<Settings>(call));
+                UpdateFrameColor();
                 UpdateTray();
                 return settings;
             case "desktop.requestClose":

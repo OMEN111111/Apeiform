@@ -35,6 +35,8 @@ internal sealed partial class MainWindow : Form
         this.launch = launch;
         preferences = new Preferences(launch.DataDirectory);
         AutoScaleMode = AutoScaleMode.Dpi;
+        FormBorderStyle = FormBorderStyle.None;
+        UpdateFrameColor();
         ClientSize = new Size(1280, 820);
         MinimumSize = new Size(720, 540);
         StartPosition = FormStartPosition.CenterScreen;
@@ -69,6 +71,7 @@ internal sealed partial class MainWindow : Form
             web.Settings.IsGeneralAutofillEnabled = false;
             web.Settings.IsPasswordAutosaveEnabled = false;
             web.Settings.IsWebMessageEnabled = true;
+            web.Settings.IsNonClientRegionSupportEnabled = true;
             web.SetVirtualHostNameToFolderMapping(new Uri(AppOrigin).Host, Path.Combine(AppContext.BaseDirectory, "Web"), CoreWebView2HostResourceAccessKind.Deny);
             web.NavigationStarting += (_, args) => args.Cancel = !IsAppPage(args.Uri);
             web.FrameNavigationStarting += (_, args) => args.Cancel = true;

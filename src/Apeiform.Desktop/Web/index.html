@@ -10,16 +10,26 @@
 </head>
 <body>
   <header class="topbar">
-    <button id="home-button" type="button" class="brand" aria-label="Apeiform"><span class="brand-mark" aria-hidden="true"></span><span>Apeiform</span></button>
+    <span class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Apeiform</span></span>
     <span class="top-divider"></span>
-    <button id="project-button" type="button" class="quiet" data-i18n="project"></button>
-    <button id="assets-button" type="button" class="quiet" data-i18n="assets" disabled></button>
-    <button id="add-node" type="button" class="secondary add-node" aria-controls="node-picker" aria-expanded="false" hidden><span aria-hidden="true">+</span> <span data-i18n="addNode"></span></button>
-    <div class="grow"></div>
-    <button id="queue-button" type="button" class="quiet" aria-controls="task-panel" aria-expanded="false" hidden><span data-i18n="queue"></span><span id="task-count" class="task-count" hidden></span></button>
+    <div id="project-control" class="project-control">
+      <button id="project-button" type="button" class="quiet" aria-controls="project-menu" aria-expanded="false" data-i18n="project"></button>
+      <div id="project-menu" class="project-menu" role="group" data-label="project" hidden>
+        <button id="menu-new" class="quiet" type="button" data-i18n="newProject"></button>
+        <button id="menu-open" class="quiet" type="button" data-i18n="openProject"></button>
+        <button id="menu-home" class="quiet" type="button" data-i18n="recent"></button>
+        <button id="save-button" class="quiet" type="button" data-i18n="save" disabled></button>
+        <button id="menu-exit" class="quiet" type="button" data-i18n="exit"></button>
+      </div>
+    </div>
+    <button id="assets-button" type="button" class="quiet" aria-controls="asset-panel" aria-expanded="false" data-i18n="assets" disabled></button>
     <button id="preferences-button" type="button" class="quiet" data-i18n="preferences"></button>
-    <button id="save-button" type="button" class="save-button" data-i18n="save" disabled></button>
-    <button id="generate" type="button" class="primary" data-i18n="generate" hidden></button>
+    <div class="grow"></div>
+    <div class="caption-buttons">
+      <button id="window-minimize" type="button" data-label="minimizeWindow" data-title="minimizeWindow"><span aria-hidden="true"></span></button>
+      <button id="window-maximize" type="button" data-label="maximizeWindow" data-title="maximizeWindow"><span aria-hidden="true"></span></button>
+      <button id="window-close" type="button" data-label="close" data-title="close"><span aria-hidden="true"></span></button>
+    </div>
   </header>
   <nav class="tabbar" id="tabs" data-label="canvasTabs" hidden></nav>
 
@@ -29,10 +39,6 @@
         <span class="welcome-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
         <h1 id="welcome-title" data-i18n="welcomeTitle"></h1>
         <p data-i18n="welcomeHint"></p>
-        <div class="actions">
-          <button id="welcome-new" type="button" class="primary" data-i18n="newProject"></button>
-          <button id="welcome-open" type="button" class="secondary" data-i18n="openProject"></button>
-        </div>
       </div>
       <section class="recent-section" aria-labelledby="recent-title">
         <h2 id="recent-title" data-i18n="recent"></h2>
@@ -58,7 +64,7 @@
               <textarea data-node-control="text" data-label="prompt" data-placeholder="prompt" maxlength="12000"></textarea>
               <div data-node-control="asset-fields" class="node-fields">
                 <select data-node-control="asset" data-label="projectAsset"></select>
-                <button data-node-control="open-assets" type="button" class="quiet" data-i18n="openAssets" hidden></button>
+                <p data-node-control="asset-hint" class="subtle" data-i18n="importThroughAssets" hidden></p>
               </div>
               <div data-node-control="generator-fields" class="node-fields">
                 <div class="node-field-pair">
@@ -84,6 +90,10 @@
           <button type="button" class="quiet" data-add-kind="image" data-i18n="generator-image"></button>
           <button type="button" class="quiet" data-add-kind="model" data-i18n="generator-model"></button>
           <button type="button" class="quiet" data-add-kind="video" data-i18n="generator-video"></button>
+          <section id="registered-workflows" class="registered-workflows" hidden>
+            <h2 data-i18n="registeredWorkflows"></h2>
+            <div id="registered-workflow-list"></div>
+          </section>
         </div>
       </div>
       <header class="canvas-tools">
@@ -95,6 +105,7 @@
         <div class="tool-divider"></div>
         <button id="undo-canvas" type="button" class="icon-button compact" data-label="undo" data-title="undo">↶</button>
         <button id="redo-canvas" type="button" class="icon-button compact" data-label="redo" data-title="redo">↷</button>
+        <button id="add-node" type="button" class="icon-button compact" aria-controls="node-picker" aria-expanded="false" data-label="addNode" data-title="addNode">+</button>
         <div id="selection-tools" class="selection-tools" hidden>
           <span id="selection-count"></span>
           <button id="group-nodes" type="button" class="quiet" data-i18n="groupNodes"></button>
@@ -103,9 +114,12 @@
           <button id="delete-nodes" type="button" class="quiet" data-i18n="removeNodes"></button>
         </div>
       </header>
+      <div class="canvas-actions">
+        <button id="queue-button" type="button" class="floating-action" aria-controls="task-panel" aria-expanded="false" data-label="queue" data-title="queue"><span class="queue-icon" aria-hidden="true"></span><span id="task-count" class="task-count" hidden></span></button>
+        <button id="generate" type="button" class="floating-action primary" data-label="generate" data-title="generate"><span class="generate-icon" aria-hidden="true"></span></button>
+      </div>
       <div id="canvas-empty" class="canvas-empty">
         <p data-i18n="emptyCanvas"></p>
-        <button id="canvas-assets" type="button" class="secondary" data-i18n="addNode"></button>
       </div>
       <div class="canvas-bottom">
         <select id="edge-filter" data-label="connections">
@@ -126,7 +140,6 @@
     <aside id="asset-panel" class="asset-panel" hidden>
       <div class="panel-header">
         <h2 data-i18n="assets"></h2>
-        <button id="asset-panel-close" type="button" class="icon-button" data-label="close">×</button>
       </div>
       <div class="asset-toolbar">
         <input id="asset-search" type="search" data-placeholder="findAsset" autocomplete="off">
@@ -147,7 +160,6 @@
     <aside id="task-panel" class="task-panel" hidden>
       <div class="panel-header">
         <h2 data-i18n="queue"></h2>
-        <button id="task-panel-close" type="button" class="icon-button" data-label="close">×</button>
       </div>
       <div class="queue-controls">
         <div class="queue-tabs">
@@ -174,18 +186,6 @@
     <div class="grow"></div>
     <span id="project-path" class="project-path"></span>
   </footer>
-
-  <dialog id="project-menu" class="project-menu">
-    <h2 data-i18n="project"></h2>
-    <div class="menu-actions">
-      <button id="menu-new" class="quiet" type="button" data-i18n="newProject"></button>
-      <button id="menu-open" class="quiet" type="button" data-i18n="openProject"></button>
-      <button id="menu-providers" class="quiet" type="button" data-i18n="providers"></button>
-      <button id="menu-home" class="quiet" type="button" data-i18n="recent"></button>
-      <button id="menu-exit" class="quiet" type="button" data-i18n="exit"></button>
-    </div>
-    <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>
-  </dialog>
 
   <dialog id="create-dialog">
     <form id="project-create-form">
@@ -226,6 +226,7 @@
       <label data-i18n="autoSave" for="setting-auto-save"></label>
       <input id="setting-auto-save" type="number" min="0" max="3600" step="1" required>
       <p class="subtle" data-i18n="autoSaveHint"></p>
+      <button id="settings-providers" type="button" class="secondary" data-i18n="generationChannels"></button>
       <div class="dialog-actions">
         <button type="button" class="quiet" data-dismiss="settings-dialog" data-i18n="cancel"></button>
         <button type="submit" class="primary" data-i18n="save"></button>
@@ -234,25 +235,61 @@
   </dialog>
 
   <dialog id="providers-dialog" class="provider-dialog">
-    <form id="provider-form">
-      <h2 data-i18n="providers"></h2>
-      <label for="provider-account" data-i18n="account"></label>
-      <div class="folder-field">
-        <select id="provider-account"></select>
-        <button id="provider-openai-preset" type="button" class="secondary" data-i18n="openAiPreset"></button>
+    <header class="channel-header">
+      <h2 data-i18n="generationChannels"></h2>
+      <button type="button" class="icon-button" data-dismiss="providers-dialog" data-label="close" data-title="close">×</button>
+    </header>
+    <nav class="channel-tabs" data-label="providerCategory">
+      <button type="button" data-channel-category="image" aria-pressed="true" data-i18n="kindImage"></button>
+      <button type="button" data-channel-category="model" aria-pressed="false" data-i18n="kindModel"></button>
+      <button type="button" data-channel-category="video" aria-pressed="false" data-i18n="kindVideo"></button>
+    </nav>
+    <section id="provider-overview" class="channel-overview">
+      <h3 data-i18n="savedChannels"></h3>
+      <ul id="provider-list" class="channel-list"></ul>
+      <p id="provider-empty" class="subtle" data-i18n="noChannels"></p>
+      <p id="provider-list-feedback" role="status" hidden></p>
+      <button id="provider-add" type="button" class="primary" data-i18n="addChannel" aria-expanded="false" aria-controls="provider-methods"></button>
+      <div id="provider-methods" class="channel-methods" hidden>
+        <button type="button" class="secondary" data-channel-method="login" data-i18n="subscriptionChannel"></button>
+        <button type="button" class="secondary" data-channel-method="api" data-i18n="apiKeyChannel"></button>
+        <button type="button" class="secondary" data-channel-method="comfy" data-i18n="localWorkflowChannel"></button>
       </div>
+    </section>
+    <section id="provider-subscriptions" class="channel-overview" hidden>
+      <h3 data-i18n="subscriptionChannel"></h3>
+      <article class="subscription-option">
+        <strong>ChatGPT</strong>
+        <p id="provider-chatgpt-hint" class="subtle"></p>
+        <button type="button" class="secondary" data-account-page="chatgpt" data-i18n="openChatgptCredits"></button>
+      </article>
+      <article class="subscription-option">
+        <strong>Antigravity</strong>
+        <p class="subtle" data-i18n="antigravityChannelHint"></p>
+        <button type="button" class="secondary" data-account-page="antigravity" data-i18n="openAntigravityLogin"></button>
+      </article>
+      <p id="provider-login-feedback" class="issue" role="status" hidden></p>
+    </section>
+    <button id="provider-back" type="button" class="quiet channel-back" data-i18n="backToChannels" hidden></button>
+    <form id="provider-form" hidden>
+      <h3 id="provider-editor-title"></h3>
+      <button id="provider-openai-preset" type="button" class="secondary" data-i18n="openAiPreset"></button>
       <div class="provider-grid">
         <label><span data-i18n="providerName"></span><input id="provider-name" maxlength="100" required></label>
-        <label><span data-i18n="kind"></span><select id="provider-kind"><option value="comfyui">ComfyUI</option><option value="comfy-v2" data-i18n="comfyCloudTrial"></option><option value="json-api" data-i18n="customApi"></option></select></label>
-        <label><span data-i18n="providerCategory"></span><select id="provider-category"><option value="image" data-i18n="kindImage"></option><option value="model" data-i18n="kindModel"></option><option value="video" data-i18n="kindVideo"></option></select></label>
+        <label id="provider-api-kind"><span data-i18n="kind"></span><select id="provider-kind"><option value="json-api" data-i18n="customApi"></option><option value="comfy-v2" data-i18n="comfyCloudTrial"></option></select></label>
         <label><span data-i18n="baseUrl"></span><input id="provider-url" type="url" required spellcheck="false" placeholder="http://127.0.0.1:8188/"></label>
-        <label><span data-i18n="authHeader"></span><input id="provider-header" maxlength="64" spellcheck="false" placeholder="Authorization"></label>
-        <label><span data-i18n="credential"></span><input id="provider-credential" type="password" maxlength="4096" autocomplete="off"></label>
       </div>
-      <label id="provider-clear-label" class="check-label"><input id="provider-clear-secret" type="checkbox"><span data-i18n="clearCredential"></span></label>
-      <p class="subtle" data-i18n="credentialHint"></p>
+      <details id="provider-auth" class="provider-settings">
+        <summary data-i18n="channelAuthentication"></summary>
+        <div class="provider-grid">
+          <label><span data-i18n="credential"></span><input id="provider-credential" type="password" maxlength="4096" autocomplete="off"></label>
+          <label><span data-i18n="authHeader"></span><input id="provider-header" maxlength="64" spellcheck="false" placeholder="Authorization"></label>
+        </div>
+        <label id="provider-clear-label" class="check-label"><input id="provider-clear-secret" type="checkbox"><span data-i18n="clearCredential"></span></label>
+      </details>
       <section id="provider-comfy" class="provider-fields">
-        <label for="provider-workflow" data-i18n="workflow"></label>
+        <label for="provider-workflow" data-i18n="registeredWorkflows"></label>
+        <p id="provider-register-hint" class="subtle" data-i18n="registerWorkflowHint"></p>
         <div class="folder-field">
           <select id="provider-workflow"></select>
           <button id="provider-add-flow" type="button" class="secondary" data-i18n="addWorkflow" data-title="importWorkflow"></button>
@@ -288,7 +325,8 @@
           </div>
         </details>
       </section>
-      <section id="provider-custom" class="provider-fields" hidden>
+      <details id="provider-custom" class="provider-fields provider-settings" hidden>
+        <summary data-i18n="configureApiRequest"></summary>
         <label for="provider-models" data-i18n="modelsPerLine"></label>
         <textarea id="provider-models" rows="3" spellcheck="false"></textarea>
         <div class="provider-grid">
@@ -320,13 +358,12 @@
           <label for="provider-prices" data-i18n="pricesHint"></label>
           <textarea id="provider-prices" rows="3" spellcheck="false"></textarea>
         </details>
-      </section>
+      </details>
       <p id="provider-feedback" role="status" aria-live="polite" hidden></p>
       <div class="dialog-actions provider-actions">
         <button id="provider-remove" type="button" class="quiet" data-i18n="removeProvider"></button>
         <button id="provider-check" type="button" class="secondary" data-i18n="checkProvider"></button>
         <button id="provider-use-models" type="button" class="secondary" data-i18n="useDiscovered" hidden></button>
-        <button type="button" class="quiet" data-dismiss="providers-dialog" data-i18n="close"></button>
         <button type="submit" class="primary" data-i18n="save"></button>
       </div>
     </form>

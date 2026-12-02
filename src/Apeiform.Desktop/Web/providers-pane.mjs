@@ -13,18 +13,24 @@ const option = (value, label) => new Option(label, value);
 export function createProvidersPane({ byId, text, call, openDialog, onChange }) {
   let profiles = [], editing, pending = false, discovered = [], confirmingDelete = false;
   let workflows = [], workflowId = null;
+  let category = 'image', method = null;
   const get = (id) => byId(`provider-${id}`);
   const val = (id) => get(id).value;
+  const categories = [...document.querySelectorAll('[data-channel-category]')];
+  const methodLabel = { login: 'subscriptionChannel', api: 'apiKeyChannel', comfy: 'localWorkflowChannel' };
+  const adapter = () => method === 'comfy' ? 'comfyui' : val('kind');
   const io = async (operation) => {
     if (pending) return;
     pending = true;
-    get('account').disabled = true;
+    for (const tab of categories) tab.disabled = true;
+    get('back').disabled = true;
     get('form').setAttribute('aria-busy', 'true');
     try { await operation(); }
     catch (error) { feedback(error.message || text('genericError'), true); }
     finally {
       pending = false;
-      get('account').disabled = false;
+      for (const tab of categories) tab.disabled = false;
+      get('back').disabled = false;
       get('form').removeAttribute('aria-busy');
     }
   };
@@ -35,27 +41,84 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     status.classList.toggle('issue', error);
   }
 
-  function renderProfiles(id = '') {
-    get('account').replaceChildren(option('', text('newProvider')),
-      ...profiles.map((profile) => option(profile.id, `${profile.name} · ${text(`generator-${profile.category}`)}`)));
-    get('account').value = id;
+  function renderProfiles() {
+    const rows = profiles.filter((profile) => profile.category === category).map((profile) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      const title = document.createElement('strong');
+      const description = document.createElement('span');
+      button.type = 'button';
+      button.className = 'channel-entry secondary';
+      button.dataset.profileId = profile.id;
+      title.textContent = profile.name;
+      description.textContent = text(profile.kind === 'comfyui' ? 'localWorkflowChannel' :
+        profile.kind === 'comfy-v2' ? 'comfyCloudTrial' : 'apiKeyChannel');
+      button.append(title, description);
+      button.addEventListener('click', () => showEditor(profile.kind === 'comfyui' ? 'comfy' : 'api', profile.id));
+      item.append(button);
+      return item;
+    });
+    get('list').replaceChildren(...rows);
+    get('empty').hidden = !!rows.length;
+  }
+
+  function showMethods(visible) {
+    get('methods').hidden = !visible;
+    get('add').setAttribute('aria-expanded', String(visible));
+  }
+
+  function showOverview(message = '') {
+    method = null;
+    editing = null;
+    get('credential').value = '';
+    get('form').hidden = true;
+    get('subscriptions').hidden = true;
+    get('back').hidden = true;
+    get('overview').hidden = false;
+    showMethods(false);
+    for (const tab of categories) tab.setAttribute('aria-pressed', String(tab.dataset.channelCategory === category));
+    get('list-feedback').textContent = message;
+    get('list-feedback').hidden = !message;
+    renderProfiles();
+  }
+
+  function showEditor(mode, id) {
+    if (pending) return;
+    method = mode;
+    get('overview').hidden = true;
+    get('back').hidden = false;
+    get('form').hidden = mode === 'login';
+    get('subscriptions').hidden = mode !== 'login';
+    if (mode === 'login') {
+      get('chatgpt-hint').textContent = text(category === 'image' ? 'chatgptImageChannelHint' : 'chatgptOtherChannelHint');
+      get('login-feedback').hidden = true;
+      get('back').focus();
+      return;
+    }
+    load(id);
+    get('name').focus();
   }
 
   function load(id) {
-    editing = profiles.find((profile) => profile.id === id);
+    editing = profiles.find((profile) => profile.id === id && profile.category === category);
     confirmingDelete = false;
     get('remove').textContent = text('removeProvider');
     get('remove').hidden = !editing;
-    get('openai-preset').hidden = !!editing;
+    get('editor-title').textContent = text(methodLabel[method]);
+    get('openai-preset').hidden = !!editing || method !== 'api' || category !== 'image';
     get('check').disabled = !editing;
     get('clear-label').hidden = !editing?.hasCredential;
     get('clear-secret').checked = false;
     get('credential').value = '';
     get('credential').placeholder = editing?.hasCredential ? text('credentialStored') : '';
     get('name').value = editing?.name ?? '';
-    get('kind').value = editing?.kind ?? 'comfyui';
-    get('category').value = editing?.category ?? 'image';
-    get('url').value = editing?.endpoint ?? '';
+    get('kind').value = editing?.kind === 'comfy-v2' ? 'comfy-v2' : 'json-api';
+    get('kind').disabled = !!editing;
+    get('api-kind').hidden = method !== 'api';
+    get('url').value = editing?.endpoint ?? (method === 'comfy' ? 'http://127.0.0.1:8188/' : '');
+    get('url').placeholder = method === 'comfy' ? 'http://127.0.0.1:8188/' : 'https://';
+    get('auth').open = method === 'api';
+    get('custom').open = false;
     get('header').value = editing?.header ?? '';
     get('managed').checked = !!editing?.managed;
     get('python').value = editing?.managed?.pythonPath ?? '';
@@ -83,10 +146,12 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
   }
 
   function renderMode() {
-    get('comfy').hidden = val('kind') === 'json-api';
-    get('custom').hidden = val('kind') !== 'json-api';
-    get('managed-section').hidden = val('kind') !== 'comfyui';
-    get('browse-flows').hidden = editing?.kind !== 'comfyui' || val('kind') !== 'comfyui';
+    const kind = adapter();
+    get('comfy').hidden = kind === 'json-api';
+    get('custom').hidden = kind !== 'json-api';
+    get('managed-section').hidden = kind !== 'comfyui';
+    get('register-hint').hidden = kind !== 'comfyui';
+    get('browse-flows').hidden = editing?.kind !== 'comfyui';
     get('select-flows').hidden = true;
   }
 
@@ -156,12 +221,26 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
 
   async function refresh() { profiles = await call('providers.list'); onChange?.(); }
 
-  get('account').addEventListener('change', () => load(val('account')));
+  for (const tab of categories) tab.addEventListener('click', () => {
+    if (pending || category === tab.dataset.channelCategory) return;
+    category = tab.dataset.channelCategory;
+    showOverview();
+  });
+  get('add').addEventListener('click', () => showMethods(get('methods').hidden));
+  get('back').addEventListener('click', () => { showOverview(); get('add').focus(); });
+  for (const button of get('methods').querySelectorAll('[data-channel-method]')) {
+    button.addEventListener('click', () => showEditor(button.dataset.channelMethod));
+  }
+  for (const button of get('subscriptions').querySelectorAll('[data-account-page]')) {
+    button.addEventListener('click', () => void call('desktop.openSubscription', { action: button.dataset.accountPage }).catch((error) => {
+      get('login-feedback').textContent = error.message || text('genericError');
+      get('login-feedback').hidden = false;
+    }));
+  }
   get('openai-preset').addEventListener('click', () => {
-    if (editing || pending) return;
+    if (editing || pending || category !== 'image' || method !== 'api') return;
     get('name').value = 'OpenAI Images';
     get('kind').value = 'json-api';
-    get('category').value = 'image';
     get('url').value = 'https://api.openai.com/';
     get('header').value = 'Authorization';
     get('submit-path').value = 'v1/images/generations';
@@ -175,9 +254,12 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
   });
   get('kind').addEventListener('change', () => {
     renderMode();
-    if (val('kind') === 'comfy-v2') {
+    if (adapter() === 'comfy-v2') {
       if (!val('url')) get('url').value = 'https://cloud.comfy.org/';
       get('header').value = 'Authorization';
+    } else if (val('url') === 'https://cloud.comfy.org/') {
+      get('url').value = '';
+      get('header').value = '';
     }
   });
   get('managed').addEventListener('change', () => { get('managed-fields').hidden = !get('managed').checked; });
@@ -236,7 +318,8 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     event.preventDefault();
     void io(async () => {
       captureWorkflow();
-      const apiMode = val('kind') === 'json-api';
+      const kind = adapter();
+      const apiMode = kind === 'json-api';
       const models = apiMode ? val('models').split('\n').map((line) => line.trim()).filter(Boolean).map((entry) => {
         const [id, name] = entry.split('|', 2).map((part) => part.trim());
         return { id, name: name || id };
@@ -244,6 +327,10 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
       const api = apiMode ? Object.fromEntries(Object.entries(mappingFields).map(([property, id]) =>
         [property, ['submitPath', 'requestTemplate', 'resultPath', 'resultExtension'].includes(property) ? val(id).trim() : val(id).trim() || null])) : null;
       if (apiMode) {
+        if (!api.submitPath || !api.requestTemplate || !api.resultExtension) {
+          get('custom').open = true;
+          throw new Error(text('apiRequestRequired'));
+        }
         api.lowBalanceThreshold = val('balance-low') === '' ? null : Number(val('balance-low'));
         const prices = new Map();
         for (const line of val('prices').split('\n').map((line) => line.trim()).filter(Boolean)) {
@@ -254,21 +341,21 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
         }
         for (const model of models) if (prices.has(model.id)) model.price = prices.get(model.id);
       }
-      const managed = val('kind') === 'comfyui' && get('managed').checked ? {
+      const managed = kind === 'comfyui' && get('managed').checked ? {
         pythonPath: val('python').trim(), entryPoint: val('main').trim(), packagesDirectory: val('packages').trim() || null,
         modelsConfig: val('models-config').trim() || null, idleSeconds: Number(val('idle')),
         startOnDemand: get('autostart').checked, cpu: get('cpu').checked, offline: get('offline').checked,
       } : null;
       const profile = { id: editing?.id ?? empty, revision: editing?.revision ?? empty,
-        name: val('name').trim(), kind: val('kind'), category: val('category'), endpoint: val('url').trim(),
+        name: val('name').trim(), kind, category, endpoint: val('url').trim(),
         header: val('header').trim() || null, hasCredential: editing?.hasCredential ?? false, models, api, managed };
       const entered = val('credential');
-      const bearer = val('kind') === 'comfy-v2' || (/^https:\/\/api\.openai\.com\/?$/i.test(profile.endpoint) && profile.header === 'Authorization');
+      const bearer = kind === 'comfy-v2' || (/^https:\/\/api\.openai\.com\/?$/i.test(profile.endpoint) && profile.header === 'Authorization');
       const credential = entered && bearer && !entered.startsWith('Bearer ') ? `Bearer ${entered}` : entered || null;
       get('credential').value = '';
       const saved = await call('providers.save', { profile, credential, clearCredential: get('clear-secret').checked });
       await refresh();
-      renderProfiles(saved.id);
+      renderProfiles();
       load(saved.id);
       feedback(text('providerSaved'));
     });
@@ -311,9 +398,8 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     }
     await call('providers.delete', { id: editing.id });
     await refresh();
-    renderProfiles();
-    load('');
-    feedback(text('providerDeleted'));
+    showOverview(text('providerDeleted'));
+    get('add').focus();
   }));
   byId('providers-dialog').addEventListener('close', () => { get('credential').value = ''; });
 
@@ -321,7 +407,14 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     refresh,
     canRun: (binding) => !binding || profiles.some((profile) => profile.id === binding.id && profile.revision === binding.revision),
     available: (category) => profiles.filter((profile) => profile.category === category),
-    open: async () => { await refresh(); renderProfiles(); load(''); openDialog('providers-dialog'); },
+    localWorkflows: () => profiles.filter((profile) => profile.kind === 'comfyui')
+      .flatMap((profile) => profile.models.map((model) => ({ profile, model }))),
+    open: async () => {
+      await refresh();
+      category = 'image';
+      showOverview();
+      openDialog('providers-dialog');
+    },
   };
 }
 
