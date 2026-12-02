@@ -1,0 +1,280 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using Apeiform.Backend;
+using Apeiform.Contracts;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace Apeiform.Desktop;
+
+internal sealed partial class MainWindow : Form
+{
+    private const int BridgeVersion = 1;
+    private const string AppOrigin = "https://apeiform.local.invalid";
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { AllowDuplicateProperties = false };
+    private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 21) };
+    private readonly NotifyIcon tray = new();
+    private readonly LaunchOptions launch;
+    private readonly Preferences preferences;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly SemaphoreSlim connectGate = new(1);
+    private readonly HashSet<string> openable = new(StringComparer.OrdinalIgnoreCase);
+    private BackendClient? backend;
+    private string? pickedDirectory;
+    private string? pickedAsset;
+    private string? activeManifest;
+    private bool frontendReady;
+    private bool? closeRequest;
+    private bool allowClose;
+    private bool reloading;
+
+    public MainWindow(LaunchOptions launch)
+    {
+        this.launch = launch;
+        preferences = new Preferences(launch.DataDirectory);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(1280, 820);
+        MinimumSize = new Size(720, 540);
+        StartPosition = FormStartPosition.CenterScreen;
+        Text = "Apeiform";
+        if (launch.ManifestPath is not null)
+            openable.Add(launch.ManifestPath);
+        Controls.Add(view);
+        tray.Icon = SystemIcons.Application;
+        tray.Text = "Apeiform";
+        tray.DoubleClick += (_, _) => RestoreWindow();
+        UpdateTray();
+    }
+
+    protected override async void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        try
+        {
+            var profile = Path.Combine(launch.DataDirectory, "WebView2");
+            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: profile);
+            await view.EnsureCoreWebView2Async(environment);
+            var web = view.CoreWebView2;
+            web.Settings.AreDevToolsEnabled = false;
+            web.Settings.AreHostObjectsAllowed = false;
+            web.Settings.AreDefaultContextMenusEnabled = false;
+            web.Settings.AreDefaultScriptDialogsEnabled = false;
+            web.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            web.Settings.IsStatusBarEnabled = false;
+            web.Settings.IsZoomControlEnabled = false;
+            web.Settings.IsGeneralAutofillEnabled = false;
+            web.Settings.IsPasswordAutosaveEnabled = false;
+            web.Settings.IsWebMessageEnabled = true;
+            web.SetVirtualHostNameToFolderMapping(new Uri(AppOrigin).Host, Path.Combine(AppContext.BaseDirectory, "Web"), CoreWebView2HostResourceAccessKind.Deny);
+            web.NavigationStarting += (_, args) => args.Cancel = !IsAppPage(args.Uri);
+            web.FrameNavigationStarting += (_, args) => args.Cancel = true;
+            web.NewWindowRequested += (_, args) => args.Handled = true;
+            web.DownloadStarting += (_, args) => { args.Cancel = true; args.Handled = true; };
+            web.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
+            web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            web.WebResourceRequested += (_, args) =>
+            {
+                if (!IsAppOrigin(args.Request.Uri))
+                    args.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Forbidden", "");
+            };
+            web.WebMessageReceived += ReceiveMessage;
+            web.NavigationCompleted += (_, args) => { if (args.IsSuccess) reloading = false; };
+            web.ProcessFailed += (_, args) =>
+            {
+                if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited && !reloading)
+                {
+                    frontendReady = false;
+                    closeRequest = null;
+                    reloading = true;
+                    web.Reload();
+                }
+            };
+            web.Navigate($"{AppOrigin}/index.html");
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(this, $"WebView2 could not start (0x{error.HResult:X8}).\nInstall the Microsoft Edge WebView2 Runtime, then reopen Apeiform.",
+                "Apeiform", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            allowClose = true;
+            Close();
+        }
+    }
+
+    private async void ReceiveMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
+    {
+        if (!IsAppPage(args.Source))
+            return;
+
+        BridgeMessage? call;
+        try
+        {
+            var message = args.WebMessageAsJson;
+            if (message.Length > 512_000)
+                return;
+            call = JsonSerializer.Deserialize<BridgeMessage>(message, Json);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+
+        if (call is null || !Guid.TryParse(call.Id, out _))
+            return;
+        try
+        {
+            if (call.Version != BridgeVersion)
+                throw new BridgeException("protocol_version", "Unsupported desktop bridge version.");
+            var result = await DispatchAsync(call);
+            Post(new { version = BridgeVersion, call.Id, ok = true, result });
+        }
+        catch (BridgeException error)
+        {
+            PostError(call.Id, error.Code, error.Message, false);
+        }
+        catch (BackendException error)
+        {
+            PostError(call.Id, error.Code, error.Message, error.Retryable);
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException)
+        {
+            PostError(call.Id, "invalid_request", "The desktop request is invalid.", false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
+        {
+            PostError(call.Id, "local_io", "The local file or background service could not be reached. Check access and try again.", true);
+        }
+        catch (Exception)
+        {
+            PostError(call.Id, "desktop_error", "Apeiform could not complete this action.", false);
+        }
+    }
+
+    private static bool IsAppOrigin(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Scheme == "https" && uri.Host == "apeiform.local.invalid" && uri.IsDefaultPort && uri.UserInfo.Length == 0;
+
+    private static bool IsAppPage(string url) => IsAppOrigin(url) && new Uri(url).AbsolutePath == "/index.html";
+
+    private void Post(object message)
+    {
+        if (IsDisposed || view.CoreWebView2 is null)
+            return;
+        view.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message, Json));
+    }
+
+    private void PostError(string id, string code, string message, bool retryable) =>
+        Post(new { version = BridgeVersion, id, ok = false, error = new { code, message, retryable } });
+
+    private async Task<BackendClient> ConnectAsync()
+    {
+        await connectGate.WaitAsync(lifetime.Token);
+        try
+        {
+            return backend ??= await BackendClient.ConnectAsync(launch.DataDirectory, StartService, lifetime.Token);
+        }
+        finally
+        {
+            connectGate.Release();
+        }
+    }
+
+    private void StartService()
+    {
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Unknown executable path.");
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+        if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        start.ArgumentList.Add("--service");
+        start.ArgumentList.Add("--data-dir");
+        start.ArgumentList.Add(launch.DataDirectory);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Apeiform service.");
+    }
+
+    private void UpdateTray()
+    {
+        var previous = tray.ContextMenuStrip;
+        var menu = new ContextMenuStrip();
+        menu.Items.Add(NativeText("打开 Apeiform", "Open Apeiform"), null, (_, _) => RestoreWindow());
+        menu.Items.Add(NativeText("退出 Apeiform", "Exit Apeiform"), null, (_, _) => RequestClose(exit: true));
+        tray.ContextMenuStrip = menu;
+        previous?.Dispose();
+    }
+
+    private string NativeText(string chinese, string english) => preferences.Value.Language == "zh-CN" ? chinese : english;
+
+    private void RestoreWindow()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        tray.Visible = false;
+        Activate();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (allowClose || e.CloseReason == CloseReason.WindowsShutDown)
+            return;
+        e.Cancel = true;
+        RequestClose(exit: false);
+    }
+
+    private async void RequestClose(bool exit)
+    {
+        if (!frontendReady)
+        {
+            try { await CompleteCloseAsync(exit); }
+            catch (Exception)
+            {
+                MessageBox.Show(this, NativeText("无法关闭后台服务，请再次尝试。", "Could not close the background service. Try again."),
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return;
+        }
+        if (closeRequest is not null)
+            return;
+        closeRequest = exit;
+        Post(new { version = BridgeVersion, @event = "prepareClose", exit });
+    }
+
+    private async Task<bool> CompleteCloseAsync(bool exit)
+    {
+        try
+        {
+            if (exit)
+            {
+                if (backend is not null && !await backend.CallAsync<bool>("service.shutdown", token: lifetime.Token))
+                    throw new BridgeException("pending_jobs", "Wait for the background work to finish before exiting.");
+                allowClose = true;
+                BeginInvoke(Close);
+            }
+            else
+            {
+                tray.Visible = true;
+                Hide();
+            }
+            return true;
+        }
+        finally
+        {
+            closeRequest = null;
+        }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        lifetime.Cancel();
+        tray.Visible = false;
+        tray.ContextMenuStrip?.Dispose();
+        tray.Dispose();
+        if (backend is not null)
+            _ = backend.DisposeAsync();
+        base.OnFormClosed(e);
+    }
+
+    private sealed record BridgeMessage(int Version, string Id, string Method, JsonElement? Payload);
+    private sealed class BridgeException(string code, string message) : Exception(message)
+    {
+        public string Code { get; } = code;
+    }
+}

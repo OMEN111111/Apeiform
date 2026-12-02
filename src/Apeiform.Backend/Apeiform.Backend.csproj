@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Apeiform.Contracts/Apeiform.Contracts.csproj" />
+    <ProjectReference Include="../Apeiform.Storage/Apeiform.Storage.csproj" />
+  </ItemGroup>
+</Project>

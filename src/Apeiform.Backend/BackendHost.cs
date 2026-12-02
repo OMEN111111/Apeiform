@@ -1,0 +1,117 @@
+using System.IO.Pipes;
+using System.Text.Json;
+
+namespace Apeiform.Backend;
+
+public static class BackendHost
+{
+    private const int ListenerCount = 4;
+    private static readonly TimeSpan FrameTimeout = TimeSpan.FromSeconds(10);
+
+    public static async Task RunAsync(string dataDirectory, CancellationToken token = default)
+    {
+        string fullPath = PipeProtocol.DataDirectory(dataDirectory);
+        Directory.CreateDirectory(fullPath);
+        using FileStream? lease = AcquireLease(fullPath);
+        if (lease is null) return;
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var serializer = new SemaphoreSlim(1);
+        var state = new ServiceState(fullPath);
+        string pipeName = PipeProtocol.PipeName(fullPath);
+        await Task.WhenAll(Enumerable.Range(0, ListenerCount).Select(_ => ListenAsync(pipeName, state, serializer, stop))).ConfigureAwait(false);
+    }
+
+    private static FileStream? AcquireLease(string directory)
+    {
+        try
+        {
+            return new FileStream(Path.Combine(directory, "service.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
+        {
+            // A second launcher can race the first before its pipe is available. The existing host owns the data directory.
+            return null;
+        }
+    }
+
+    private static async Task ListenAsync(string pipeName, ServiceState state, SemaphoreSlim serializer, CancellationTokenSource stop)
+    {
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, ListenerCount, PipeTransmissionMode.Byte, PipeProtocol.Options);
+                await pipe.WaitForConnectionAsync(stop.Token).ConfigureAwait(false);
+                try
+                {
+                    await ServeAsync(pipe, state, serializer, stop).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is IOException or OperationCanceledException)
+                {
+                    // This client disconnected or missed its frame deadline. Keep serving other connections.
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task ServeAsync(Stream pipe, ServiceState state, SemaphoreSlim serializer, CancellationTokenSource stop)
+    {
+        WireRequest request;
+        using var inputDeadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        inputDeadline.CancelAfter(FrameTimeout);
+        try
+        {
+            request = await PipeProtocol.ReadAsync<WireRequest>(pipe, inputDeadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException)
+        {
+            await ReplyAsync(pipe, WireResponse.Failure(Guid.Empty, "invalid-request", "Invalid IPC request envelope."), stop.Token).ConfigureAwait(false);
+            return;
+        }
+
+        await serializer.WaitAsync(stop.Token).ConfigureAwait(false);
+        try
+        {
+            WireResponse response = state.Dispatch(request);
+            try
+            {
+                await ReplyAsync(pipe, response, stop.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (request.Method == "service.shutdown" && response.Error is null)
+                    await stop.CancelAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            serializer.Release();
+        }
+    }
+
+    private static async Task ReplyAsync(Stream pipe, WireResponse response, CancellationToken token)
+    {
+        byte[] bytes;
+        try
+        {
+            bytes = PipeProtocol.Encode(response);
+        }
+        catch (InvalidDataException)
+        {
+            bytes = PipeProtocol.Encode(WireResponse.Failure(response.RequestId, "response-too-large",
+                "The result exceeds the IPC size limit. The operation may have completed."));
+        }
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(FrameTimeout);
+        await PipeProtocol.WriteAsync(pipe, bytes, deadline.Token).ConfigureAwait(false);
+    }
+}

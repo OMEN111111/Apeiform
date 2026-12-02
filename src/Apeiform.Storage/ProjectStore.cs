@@ -1,0 +1,450 @@
+using System.Text.Json;
+using Apeiform.Contracts;
+
+namespace Apeiform.Storage;
+
+public sealed partial class ProjectStore : IDisposable
+{
+    public const string ManifestFileName = "project.apeiform";
+    private const int SchemaVersion = 1;
+    private const int ApplicationId = 0x41504549;
+    private const string SystemDirectoryName = ".apeiform";
+    private const string IndexName = "project.sqlite";
+    private const string LockName = "project.lock";
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private readonly object gate = new();
+    private readonly FileStream ownership;
+    private readonly SqliteDatabase database;
+    private readonly Manifest manifest;
+    private readonly string root;
+    private bool disposed;
+
+    private ProjectStore(string root, Manifest manifest, FileStream ownership, SqliteDatabase database)
+    {
+        this.root = root;
+        this.manifest = manifest;
+        this.ownership = ownership;
+        this.database = database;
+    }
+
+    public string ManifestPath => Path.Combine(root, ManifestFileName);
+
+    public static ProjectStore Create(string directory, string name) => WithFileErrors(() =>
+    {
+        var root = StoragePaths.AbsoluteProjectPath(directory);
+        var projectName = NormalizeName(name);
+        var manifestPath = Path.Combine(root, ManifestFileName);
+        if (StoragePaths.FileExists(manifestPath))
+            throw new ProjectException("project_exists", "This location already has an Apeiform project.");
+        StoragePaths.EnsureDirectory(root);
+        var system = Path.Combine(root, SystemDirectoryName);
+        StoragePaths.EnsureDirectory(system);
+        var ownership = Acquire(Path.Combine(system, LockName), create: true);
+        SqliteDatabase? database = null;
+        try
+        {
+            if (StoragePaths.FileExists(manifestPath))
+                throw new ProjectException("project_exists", "This location already has an Apeiform project.");
+            StoragePaths.ClearOwnedTemps(system, StoragePaths.DocumentTempPrefix);
+            var marker = Path.Combine(system, "initializing.json");
+            var markerBytes = StoragePaths.ReadDocument(marker);
+            Manifest manifest;
+            if (markerBytes is null)
+            {
+                if (StoragePaths.Check(Path.Combine(root, "assets")) is not null ||
+                    StoragePaths.Check(Path.Combine(root, "canvases")) is not null ||
+                    Directory.EnumerateFileSystemEntries(system).Any(entry => !Path.GetFileName(entry).Equals(LockName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw Conflict("The selected location contains existing Apeiform storage.");
+                }
+                manifest = new Manifest(SchemaVersion, Guid.NewGuid(), projectName);
+                StoragePaths.WriteDocument(marker, Encode(manifest), () => RequireAbsent(marker), overwrite: false);
+            }
+            else
+            {
+                manifest = ReadManifest(markerBytes);
+                if (manifest.Name != projectName)
+                    throw Conflict("An earlier creation is incomplete. Reuse the original project name to finish it.");
+            }
+
+            database = OpenDatabase(system, create: true);
+            if (ReadPragma(database, "PRAGMA user_version") == 0 && ReadPragma(database, "PRAGMA application_id") == 0)
+                InitializeDatabase(database, manifest);
+            CheckDatabase(database, manifest);
+            database.EnableDurableWal();
+            var store = new ProjectStore(root, manifest, ownership, database);
+            StoragePaths.EnsureDirectory(Path.Combine(root, "canvases"));
+            StoragePaths.EnsureDirectory(Path.Combine(root, "assets"));
+            store.Recover();
+            store.ClearAbandonedTemps();
+            if (store.CanvasRows().Count == 0)
+                store.AddCanvas("Canvas 1");
+            StoragePaths.WriteDocument(manifestPath, Encode(manifest), () => RequireAbsent(manifestPath), overwrite: false);
+            StoragePaths.TryDelete(marker);
+            return store;
+        }
+        catch
+        {
+            database?.Dispose();
+            ownership.Dispose();
+            throw;
+        }
+    });
+
+    public static ProjectStore Open(string manifestPath) => WithFileErrors(() =>
+    {
+        var path = StoragePaths.AbsoluteProjectPath(manifestPath);
+        if (!Path.GetFileName(path).Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase))
+            throw new ProjectException("invalid_path", $"Select the {ManifestFileName} file inside a project.");
+        var manifest = ReadManifest(StoragePaths.ReadDocument(path)
+            ?? throw new ProjectException("file_missing", "The selected project file is missing."));
+        var root = Path.GetDirectoryName(path)!;
+        var system = Path.Combine(root, SystemDirectoryName);
+        var ownership = Acquire(Path.Combine(system, LockName), create: false);
+        SqliteDatabase? database = null;
+        try
+        {
+            database = OpenDatabase(system, create: false);
+            CheckDatabase(database, manifest);
+            database.EnableDurableWal();
+            var store = new ProjectStore(root, manifest, ownership, database);
+            store.Recover();
+            store.ClearAbandonedTemps();
+            return store;
+        }
+        catch
+        {
+            database?.Dispose();
+            ownership.Dispose();
+            throw;
+        }
+    });
+
+    public ProjectSnapshot GetSnapshot() => InProject(() =>
+    {
+        Recover();
+        var canvases = CanvasRows().Select(row => ReadIndexedCanvas(row).ToSnapshot()).ToArray();
+        return new ProjectSnapshot(manifest.ProjectId, manifest.Name, ManifestPath, canvases, AssetSnapshots());
+    });
+
+    public void CreateCanvas(string name) => InProject(() =>
+    {
+        Recover();
+        AddCanvas(NormalizeName(name));
+        return true;
+    });
+
+    public void SaveCanvas(Guid canvasId, long expectedRevision, string name, Guid[] assetIds) => InProject(() =>
+    {
+        Recover();
+        var canvas = database.Query(
+            "SELECT id, revision, document_sha FROM canvas WHERE id=?",
+            ReadCanvasRow, Id(canvasId)).SingleOrDefault()
+            ?? throw new ProjectException("canvas_missing", "The selected canvas no longer exists.");
+        if (canvas.Revision != expectedRevision)
+            throw new ProjectException("revision_conflict", "This canvas has a newer revision. Reload the project before saving.", true);
+        var current = ReadIndexedCanvas(canvas);
+        var projectName = NormalizeName(name);
+        CheckAssetIds(assetIds);
+        if (current.Name == projectName && current.AssetIds.SequenceEqual(assetIds))
+            return true;
+
+        WriteCanvas(new CanvasDocument(SchemaVersion, canvasId, checked(expectedRevision + 1), projectName, [.. assetIds]), canvas);
+        return true;
+    });
+
+    private void AddCanvas(string name)
+    {
+        WriteCanvas(new CanvasDocument(SchemaVersion, Guid.NewGuid(), 0, name, []), previous: null);
+    }
+
+    private void WriteCanvas(CanvasDocument document, CanvasRow? previous)
+    {
+        var payload = System.Text.Encoding.UTF8.GetString(Encode(document));
+        var intent = new CanvasIntent(document.CanvasId, previous?.Revision ?? -1, previous?.Sha, StoragePaths.Digest(System.Text.Encoding.UTF8.GetBytes(payload)), payload);
+        database.Transaction(() => database.Execute(
+            "INSERT INTO canvas_intent(id, previous_revision, previous_sha, next_sha, document) VALUES(?, ?, ?, ?, ?)",
+            Id(intent.Id), intent.PreviousRevision, intent.PreviousSha, intent.NextSha, intent.Document));
+        ApplyCanvasIntent(intent, retryableSave: true);
+    }
+
+    private void ApplyCanvasIntent(CanvasIntent intent, bool retryableSave)
+    {
+        var payload = System.Text.Encoding.UTF8.GetBytes(intent.Document);
+        var document = Decode<CanvasDocument>(payload);
+        if (intent.NextSha != StoragePaths.Digest(payload) || document.CanvasId != intent.Id ||
+            document.Revision != intent.PreviousRevision + 1 || document.SchemaVersion != SchemaVersion || document.AssetIds is null)
+        {
+            throw Corrupt("The canvas journal has an invalid revision or checksum.");
+        }
+
+        var indexed = database.Query("SELECT id, revision, document_sha FROM canvas WHERE id=?", ReadCanvasRow, Id(intent.Id)).SingleOrDefault();
+        if ((indexed?.Revision ?? -1) != intent.PreviousRevision || indexed?.Sha != intent.PreviousSha)
+            throw Corrupt("The canvas journal and database revision do not agree.");
+        var location = CanvasPath(intent.Id);
+        try
+        {
+            var onDisk = DocumentHash(location);
+            if (onDisk != intent.NextSha)
+            {
+                StoragePaths.WriteDocument(location, payload, () =>
+                {
+                    if (DocumentHash(location) != intent.PreviousSha)
+                        throw Conflict("A canvas was changed by another program. Its contents were preserved.");
+                }, overwrite: intent.PreviousSha is not null);
+            }
+        }
+        catch (Exception ex) when (retryableSave &&
+            (ex is ProjectException projectError && projectError.Code is "save_locked" or "project_conflict" ||
+             ex is IOException or UnauthorizedAccessException))
+        {
+            // Replacement never completed. An unsuccessful interactive save must not apply later.
+            try
+            {
+                database.Execute("DELETE FROM canvas_intent WHERE id=?", Id(intent.Id));
+            }
+            catch (ProjectException)
+            {
+                throw new ProjectException("save_in_doubt", "The save was interrupted. Reload the project to check the recovered revision.", true);
+            }
+            throw;
+        }
+
+        database.Transaction(() =>
+        {
+            if (intent.PreviousRevision == -1)
+                database.Execute("INSERT INTO canvas(id, position, revision, document_sha) VALUES(?, (SELECT COALESCE(MAX(position), -1) + 1 FROM canvas), ?, ?)",
+                    Id(intent.Id), document.Revision, intent.NextSha);
+            else
+                database.Execute("UPDATE canvas SET revision=?, document_sha=? WHERE id=?", document.Revision, intent.NextSha, Id(intent.Id));
+            database.Execute("DELETE FROM canvas_ref WHERE canvas_id=?", Id(intent.Id));
+            for (var index = 0; index < document.AssetIds.Length; index++)
+                database.Execute("INSERT INTO canvas_ref(canvas_id, position, asset_id) VALUES(?, ?, ?)", Id(intent.Id), index, Id(document.AssetIds[index]));
+            database.Execute("DELETE FROM canvas_intent WHERE id=?", Id(intent.Id));
+        });
+    }
+
+    private static string? DocumentHash(string path)
+    {
+        var bytes = StoragePaths.ReadDocument(path);
+        return bytes is null ? null : StoragePaths.Digest(bytes);
+    }
+
+    private List<CanvasRow> CanvasRows() =>
+        database.Query("SELECT id, revision, document_sha FROM canvas ORDER BY position", ReadCanvasRow);
+
+    private static CanvasRow ReadCanvasRow(SqliteDatabase.Statement row) => new(ReadId(row.Text(0)), row.Integer(1), row.Text(2));
+
+    private CanvasDocument ReadIndexedCanvas(CanvasRow row)
+    {
+        var bytes = StoragePaths.ReadDocument(CanvasPath(row.Id));
+        if (bytes is null || StoragePaths.Digest(bytes) != row.Sha)
+            throw Conflict("A canvas file is missing or was changed by another program. Its contents were preserved.");
+        var document = Decode<CanvasDocument>(bytes);
+        if (document.SchemaVersion != SchemaVersion || document.CanvasId != row.Id || document.Revision != row.Revision ||
+            string.IsNullOrWhiteSpace(document.Name) || document.AssetIds is null)
+        {
+            throw Corrupt("Canvas metadata does not match the project index.");
+        }
+        return document;
+    }
+
+    private void CheckAssetIds(Guid[] assetIds)
+    {
+        if (assetIds is null || assetIds.Distinct().Count() != assetIds.Length)
+            throw new ProjectException("invalid_assets", "Canvas references must contain distinct assets.");
+        foreach (var assetId in assetIds)
+            if (assetId == Guid.Empty || database.Query("SELECT id FROM asset WHERE id=?", row => row.Text(0), Id(assetId)).Count == 0)
+                throw new ProjectException("invalid_assets", "A canvas reference points to an asset outside this project.");
+    }
+
+    private void Recover()
+    {
+        foreach (var intent in database.Query("SELECT id, previous_revision, previous_sha, next_sha, document FROM canvas_intent ORDER BY rowid",
+            row => new CanvasIntent(ReadId(row.Text(0)), row.Integer(1), row.TextOrNull(2), row.Text(3), row.Text(4))))
+        {
+            ApplyCanvasIntent(intent, retryableSave: false);
+        }
+        RecoverAssets();
+    }
+
+    private void ClearAbandonedTemps()
+    {
+        StoragePaths.ClearOwnedTemps(root, StoragePaths.DocumentTempPrefix);
+        StoragePaths.ClearOwnedTemps(Path.Combine(root, "canvases"), StoragePaths.DocumentTempPrefix);
+        StoragePaths.ClearOwnedTemps(Path.Combine(root, SystemDirectoryName, "incoming"), "");
+    }
+
+    private static SqliteDatabase OpenDatabase(string system, bool create)
+    {
+        var index = Path.Combine(system, IndexName);
+        if (!StoragePaths.FileExists(index) && !create)
+            throw Corrupt("The project index is missing.");
+        foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+            StoragePaths.FileExists(index + suffix);
+        return new SqliteDatabase(index, create);
+    }
+
+    private static void InitializeDatabase(SqliteDatabase database, Manifest manifest)
+    {
+        if (database.Query("SELECT name FROM sqlite_schema WHERE type='table'", row => row.Text(0)).Count != 0)
+            throw new ProjectException("unsupported_schema", "The existing project index has an unsupported version.");
+        database.EnableDurableWal();
+        database.Transaction(() =>
+        {
+            database.Execute($"PRAGMA application_id={ApplicationId}; PRAGMA user_version={SchemaVersion}");
+            database.Execute("""
+                CREATE TABLE project(id TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
+                CREATE TABLE canvas(
+                    id TEXT PRIMARY KEY, position INTEGER NOT NULL UNIQUE, revision INTEGER NOT NULL CHECK(revision>=0),
+                    document_sha TEXT NOT NULL
+                ) STRICT;
+                CREATE TABLE asset(
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, relative_path TEXT NOT NULL UNIQUE,
+                    imported_sha TEXT NOT NULL, imported_size INTEGER NOT NULL CHECK(imported_size>0)
+                ) STRICT;
+                CREATE TABLE canvas_ref(
+                    canvas_id TEXT NOT NULL REFERENCES canvas(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL, asset_id TEXT NOT NULL REFERENCES asset(id) ON DELETE RESTRICT,
+                    PRIMARY KEY(canvas_id, position), UNIQUE(canvas_id, asset_id)
+                ) STRICT;
+                CREATE TABLE history_asset_ref(
+                    task_id TEXT NOT NULL, position INTEGER NOT NULL,
+                    asset_id TEXT NOT NULL REFERENCES asset(id) ON DELETE RESTRICT,
+                    execution_sha TEXT NOT NULL, PRIMARY KEY(task_id, position)
+                ) STRICT;
+                CREATE TABLE canvas_intent(
+                    id TEXT PRIMARY KEY, previous_revision INTEGER NOT NULL, previous_sha TEXT,
+                    next_sha TEXT NOT NULL, document TEXT NOT NULL
+                ) STRICT;
+                CREATE TABLE asset_intent(
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, relative_path TEXT NOT NULL UNIQUE,
+                    imported_sha TEXT NOT NULL, imported_size INTEGER NOT NULL CHECK(imported_size>0)
+                ) STRICT;
+                """);
+            database.Execute("INSERT INTO project(id, name) VALUES(?, ?)", Id(manifest.ProjectId), manifest.Name);
+        });
+    }
+
+    private static long ReadPragma(SqliteDatabase database, string pragma) => database.Query(pragma, row => row.Integer(0)).Single();
+
+    private static void CheckDatabase(SqliteDatabase database, Manifest manifest)
+    {
+        var version = ReadPragma(database, "PRAGMA user_version");
+        if (version != SchemaVersion)
+            throw new ProjectException("unsupported_schema", "This project index version is unsupported. Its files were preserved.");
+        if (ReadPragma(database, "PRAGMA application_id") != ApplicationId ||
+            database.Query("SELECT name FROM project WHERE id=?", row => row.Text(0), Id(manifest.ProjectId)).SingleOrDefault() != manifest.Name)
+        {
+            throw Corrupt("The project file does not match its index.");
+        }
+    }
+
+    private static FileStream Acquire(string path, bool create)
+    {
+        if (!StoragePaths.FileExists(path) && !create)
+            throw Corrupt("The project lock metadata is missing.");
+        try
+        {
+            return new FileStream(path, create ? FileMode.OpenOrCreate : FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException ex) when (StoragePaths.IsSharingViolation(ex))
+        {
+            throw new ProjectException("project_busy", "Another process has this project open. Try again shortly.", true);
+        }
+    }
+
+    private static Manifest ReadManifest(byte[] bytes)
+    {
+        var manifest = Decode<Manifest>(bytes);
+        if (manifest.SchemaVersion != SchemaVersion)
+            throw new ProjectException("unsupported_schema", "This project file version is unsupported. Its files were preserved.");
+        if (manifest.ProjectId == Guid.Empty || string.IsNullOrWhiteSpace(manifest.Name))
+            throw Corrupt("The project file is missing its identifier or name.");
+        return manifest;
+    }
+
+    private static byte[] Encode<T>(T document) => JsonSerializer.SerializeToUtf8Bytes(document, Json);
+
+    private static T Decode<T>(byte[] bytes) where T : class
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(bytes, Json) ?? throw Corrupt("The project document is empty.");
+        }
+        catch (JsonException)
+        {
+            throw Corrupt("A project document contains invalid JSON.");
+        }
+    }
+
+    private static Guid ReadId(string value) => Guid.TryParseExact(value, "N", out var result) && result != Guid.Empty
+        ? result : throw Corrupt("A project identifier is invalid.");
+
+    private static string Id(Guid value) => value.ToString("N");
+
+    private static void RequireAbsent(string path)
+    {
+        if (StoragePaths.Check(path) is not null)
+            throw Conflict("An existing file occupies a project path.");
+    }
+
+    private static ProjectException Corrupt(string detail) => new("project_corrupt", detail);
+
+    private static ProjectException Conflict(string detail) => new("project_conflict", detail, true);
+
+    private static string NormalizeName(string name)
+    {
+        var clean = name?.Trim();
+        if (string.IsNullOrEmpty(clean) || clean.Length > 160 || clean.Any(char.IsControl))
+            throw new ProjectException("invalid_name", "Enter a name between 1 and 160 characters, without control characters.");
+        return clean;
+    }
+
+    private string CanvasPath(Guid id) => Path.Combine(root, "canvases", Id(id) + ".json");
+
+    private T InProject<T>(Func<T> action)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return WithFileErrors(action);
+        }
+    }
+
+    private static T WithFileErrors<T>(Func<T> action)
+    {
+        try { return action(); }
+        catch (IOException ex) when (StoragePaths.IsSharingViolation(ex))
+        {
+            throw new ProjectException("project_busy", "A project file is in use. Try again shortly.", true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ProjectException("storage_io", "A file could not be read or written. Check location, space and access.", true);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            database.Dispose();
+            ownership.Dispose();
+        }
+    }
+
+    private sealed record Manifest(int SchemaVersion, Guid ProjectId, string Name);
+
+    private sealed record CanvasRow(Guid Id, long Revision, string Sha);
+
+    private sealed record CanvasIntent(Guid Id, long PreviousRevision, string? PreviousSha, string NextSha, string Document);
+
+    private sealed record CanvasDocument(int SchemaVersion, Guid CanvasId, long Revision, string Name, Guid[] AssetIds)
+    {
+        internal CanvasSnapshot ToSnapshot() => new(CanvasId, Name, Revision, AssetIds);
+    }
+}

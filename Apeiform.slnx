@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/Apeiform.Backend/Apeiform.Backend.csproj" />
+  <Project Path="src/Apeiform.Contracts/Apeiform.Contracts.csproj" />
+  <Project Path="src/Apeiform.Desktop/Apeiform.Desktop.csproj" />
+  <Project Path="src/Apeiform.Storage/Apeiform.Storage.csproj" />
+</Solution>

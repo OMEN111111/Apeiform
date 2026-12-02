@@ -1,0 +1,5 @@
+/Design_Docs/
+/.agent/
+/artifacts/
+**/bin/
+**/obj/

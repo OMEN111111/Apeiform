@@ -1,0 +1,189 @@
+using System.Buffers;
+using System.Security.Cryptography;
+using Apeiform.Contracts;
+
+namespace Apeiform.Storage;
+
+public sealed partial class ProjectStore
+{
+    private readonly Dictionary<Guid, Fingerprint> fingerprints = new();
+
+    public void ImportAsset(string sourcePath, string kind) => InProject(() =>
+    {
+        Recover();
+        var source = StoragePaths.AbsoluteProjectPath(sourcePath);
+        var extension = Path.GetExtension(source).ToLowerInvariant();
+        if (!AssetFormats.Supports(kind, extension))
+            throw new ProjectException("invalid_asset", "This file extension does not match the selected asset category.");
+
+        var assetId = Guid.NewGuid();
+        var staging = StagedAssetPath(assetId);
+        StoragePaths.EnsureDirectory(Path.GetDirectoryName(staging)!);
+        var journaled = false;
+        try
+        {
+            var imported = CopyAndDigest(source, staging, extension);
+            foreach (var asset in AssetRows())
+            {
+                if (ObserveAsset(asset, force: false)?.Sha == imported.Sha &&
+                    ObserveAsset(asset, force: true) is { } current &&
+                    current.Sha == imported.Sha && current.Size == imported.Size)
+                {
+                    return true;
+                }
+            }
+
+            var relative = AssetRelativePath(assetId, kind, extension);
+            var pending = new AssetRow(assetId, kind, Path.GetFileName(source), relative, imported.Sha, imported.Size);
+            database.Transaction(() => WriteAssetRow("asset_intent", pending));
+            journaled = true;
+            ApplyAssetIntent(pending, validateStage: false);
+            return true;
+        }
+        finally
+        {
+            if (!journaled)
+                StoragePaths.TryDelete(staging);
+        }
+    });
+
+    private static Fingerprint CopyAndDigest(string source, string staging, string extension)
+    {
+        using var from = StoragePaths.OpenRead(source);
+        StoragePaths.Check(staging);
+        using var to = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, FileOptions.SequentialScan);
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var head = new byte[4096];
+        var headerLength = from.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        AssetFormats.CheckHeader(extension, head.AsSpan(0, headerLength), from.Length);
+        to.Write(head.AsSpan(0, headerLength));
+        digest.AppendData(head.AsSpan(0, headerLength));
+        long size = headerLength;
+        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
+            int count;
+            while ((count = from.Read(buffer.AsSpan())) > 0)
+            {
+                to.Write(buffer.AsSpan(0, count));
+                digest.AppendData(buffer.AsSpan(0, count));
+                size = checked(size + count);
+            }
+            to.Flush(flushToDisk: true);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+        if (size != from.Length)
+            throw new ProjectException("invalid_asset", "The source file changed during import. Try again.", true);
+        return new Fingerprint(Convert.ToHexStringLower(digest.GetHashAndReset()), size, DateTime.MinValue);
+    }
+
+    private void RecoverAssets()
+    {
+        foreach (var pending in database.Query(
+            "SELECT id, kind, name, relative_path, imported_sha, imported_size FROM asset_intent ORDER BY rowid", ReadAssetRow))
+        {
+            ApplyAssetIntent(pending, validateStage: true);
+        }
+    }
+
+    private void ApplyAssetIntent(AssetRow asset, bool validateStage)
+    {
+        var resolved = ResolveAsset(asset);
+        var temporary = StagedAssetPath(asset.Id);
+        if (StoragePaths.FileExists(resolved))
+        {
+            var existing = DigestFile(resolved);
+            if (existing.Sha != asset.ImportedSha || existing.Size != asset.ImportedSize)
+                throw Conflict("The imported asset destination already exists with different contents.");
+        }
+        else
+        {
+            if (!StoragePaths.FileExists(temporary))
+                throw Corrupt("The pending import is missing its staged asset.");
+            if (validateStage)
+            {
+                var staged = DigestFile(temporary);
+                if (staged.Sha != asset.ImportedSha || staged.Size != asset.ImportedSize)
+                    throw Conflict("A staged asset was modified while the project was closed.");
+            }
+            StoragePaths.EnsureDirectory(Path.GetDirectoryName(resolved)!);
+            StoragePaths.MoveIntoPlace(temporary, resolved, () => RequireAbsent(resolved), overwrite: false);
+        }
+
+        database.Transaction(() =>
+        {
+            WriteAssetRow("asset", asset);
+            database.Execute("DELETE FROM asset_intent WHERE id=?", Id(asset.Id));
+        });
+        StoragePaths.TryDelete(temporary);
+    }
+
+    private AssetSnapshot[] AssetSnapshots() => AssetRows().Select(asset =>
+    {
+        var fingerprint = ObserveAsset(asset, force: false);
+        return new AssetSnapshot(asset.Id, asset.Kind, asset.Name, asset.RelativePath,
+            fingerprint?.Sha ?? asset.ImportedSha, fingerprint?.Size ?? asset.ImportedSize,
+            ChangedOnDisk: fingerprint is not null && fingerprint.Sha != asset.ImportedSha, Missing: fingerprint is null);
+    }).ToArray();
+
+    private Fingerprint? ObserveAsset(AssetRow asset, bool force)
+    {
+        var path = ResolveAsset(asset);
+        if (!StoragePaths.FileExists(path))
+        {
+            fingerprints.Remove(asset.Id);
+            return null;
+        }
+        using var file = StoragePaths.OpenRead(path);
+        var modified = File.GetLastWriteTimeUtc(file.SafeFileHandle);
+        if (!force && fingerprints.TryGetValue(asset.Id, out var cached) && cached.Size == file.Length && cached.ModifiedUtc == modified)
+            return cached;
+        var current = DigestFile(file, modified);
+        fingerprints[asset.Id] = current;
+        return current;
+    }
+
+    private static Fingerprint DigestFile(string path)
+    {
+        using var file = StoragePaths.OpenRead(path);
+        return DigestFile(file, File.GetLastWriteTimeUtc(file.SafeFileHandle));
+    }
+
+    private static Fingerprint DigestFile(FileStream file, DateTime modified) =>
+        new(Convert.ToHexStringLower(SHA256.HashData(file)), file.Length, modified);
+
+    private List<AssetRow> AssetRows() => database.Query(
+        "SELECT id, kind, name, relative_path, imported_sha, imported_size FROM asset ORDER BY rowid", ReadAssetRow);
+
+    private static AssetRow ReadAssetRow(SqliteDatabase.Statement row) =>
+        new(ReadId(row.Text(0)), row.Text(1), row.Text(2), row.Text(3), row.Text(4), row.Integer(5));
+
+    private void WriteAssetRow(string table, AssetRow asset)
+    {
+        database.Execute($"INSERT INTO {table}(id, kind, name, relative_path, imported_sha, imported_size) VALUES(?, ?, ?, ?, ?, ?)",
+            Id(asset.Id), asset.Kind, asset.Name, asset.RelativePath, asset.ImportedSha, asset.ImportedSize);
+    }
+
+    private string ResolveAsset(AssetRow asset)
+    {
+        var extension = Path.GetExtension(asset.RelativePath);
+        if (!AssetFormats.Supports(asset.Kind, extension) || asset.RelativePath != AssetRelativePath(asset.Id, asset.Kind, extension))
+            throw new ProjectException("unsafe_path", "An indexed asset path is invalid or leaves the project.");
+        return Path.Combine(root, asset.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+    }
+
+    private static string AssetRelativePath(Guid id, string kind, string extension)
+    {
+        var name = Id(id) + extension;
+        return kind == "model" ? $"assets/model/{Id(id)}/original/{name}" : $"assets/{kind}/{name}";
+    }
+
+    private string StagedAssetPath(Guid id) => Path.Combine(root, SystemDirectoryName, "incoming", Id(id) + ".tmp");
+
+    private sealed record AssetRow(Guid Id, string Kind, string Name, string RelativePath, string ImportedSha, long ImportedSize);
+
+    private sealed record Fingerprint(string Sha, long Size, DateTime ModifiedUtc);
+}

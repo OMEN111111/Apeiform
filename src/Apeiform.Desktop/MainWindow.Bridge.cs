@@ -1,0 +1,142 @@
+using System.Text.Json;
+using Apeiform.Contracts;
+
+namespace Apeiform.Desktop;
+
+internal sealed partial class MainWindow
+{
+    private async Task<object?> DispatchAsync(BridgeMessage call)
+    {
+        switch (call.Method)
+        {
+            case "desktop.ready":
+                frontendReady = true;
+                if (activeManifest is not null)
+                    openable.Add(activeManifest);
+                return new { settings = preferences.Value, initialProject = activeManifest ?? launch.ManifestPath };
+            case "desktop.pickFolder":
+                using (var dialog = new FolderBrowserDialog
+                {
+                    Description = NativeText("选择项目文件夹", "Choose a project folder"),
+                    UseDescriptionForTitle = true,
+                    ShowNewFolderButton = true,
+                })
+                {
+                    pickedDirectory = dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.SelectedPath) : null;
+                    return pickedDirectory;
+                }
+            case "desktop.pickProject":
+                using (var dialog = new OpenFileDialog
+                {
+                    Title = NativeText("打开 Apeiform 项目", "Open an Apeiform project"),
+                    Filter = "Apeiform (*.apeiform)|*.apeiform",
+                    CheckFileExists = true,
+                    RestoreDirectory = true,
+                })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK)
+                        return null;
+                    var path = Path.GetFullPath(dialog.FileName);
+                    openable.Add(path);
+                    return path;
+                }
+            case "desktop.pickAsset":
+                using (var dialog = new OpenFileDialog
+                {
+                    Title = NativeText("导入项目资产", "Import a project asset"),
+                    Filter = FilterFor(Payload<AssetKind>(call).Kind),
+                    CheckFileExists = true,
+                    RestoreDirectory = true,
+                })
+                {
+                    pickedAsset = dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.FileName) : null;
+                    return pickedAsset;
+                }
+            case "desktop.savePreferences":
+                var settings = preferences.Save(Payload<Settings>(call));
+                UpdateTray();
+                return settings;
+            case "desktop.requestClose":
+                RequestClose(Payload<CloseRequest>(call).Exit);
+                return true;
+            case "desktop.finishClose":
+                if (closeRequest is not bool requestedExit)
+                    throw new BridgeException("invalid_request", "No pending window close.");
+                var choice = Payload<CloseRequest>(call);
+                if (!choice.Approved)
+                {
+                    closeRequest = null;
+                    return false;
+                }
+                return await CompleteCloseAsync(requestedExit);
+            case "projects.recent":
+                var recents = await BackendCall<RecentProject[]>(call.Method);
+                foreach (var recent in recents)
+                    openable.Add(recent.ManifestPath);
+                return recents;
+            case "projects.create":
+                var create = Payload<CreateProjectRequest>(call);
+                RequireAuthorizedPath(create.Directory, pickedDirectory);
+                return ActivateProject(await BackendCall<ProjectSnapshot>(call.Method, create));
+            case "projects.open":
+                var open = Payload<OpenProjectRequest>(call);
+                if (!openable.Contains(Path.GetFullPath(open.ManifestPath)))
+                    throw new BridgeException("access_denied", "Choose an Apeiform project through the desktop dialog.");
+                return ActivateProject(await BackendCall<ProjectSnapshot>(call.Method, open));
+            case "canvases.create":
+                var add = Payload<CreateCanvasRequest>(call);
+                RequireAuthorizedPath(add.ManifestPath, activeManifest);
+                return await BackendCall<ProjectSnapshot>(call.Method, add);
+            case "canvases.save":
+                var save = Payload<SaveCanvasRequest>(call);
+                RequireAuthorizedPath(save.ManifestPath, activeManifest);
+                return await BackendCall<ProjectSnapshot>(call.Method, save);
+            case "assets.import":
+                var import = Payload<ImportAssetRequest>(call);
+                RequireAuthorizedPath(import.ManifestPath, activeManifest);
+                RequireAuthorizedPath(import.SourcePath, pickedAsset);
+                return await BackendCall<ProjectSnapshot>(call.Method, import);
+            case "service.status":
+                return await BackendCall<ServiceStatus>(call.Method);
+            default:
+                throw new BridgeException("unknown_method", "The desktop bridge does not provide this action.");
+        }
+    }
+
+    private async Task<T> BackendCall<T>(string method, object? payload = null) =>
+        await (await ConnectAsync()).CallAsync<T>(method, payload, lifetime.Token);
+
+    private ProjectSnapshot ActivateProject(ProjectSnapshot project)
+    {
+        activeManifest = project.ManifestPath;
+        openable.Add(activeManifest);
+        Text = $"{project.Name} — Apeiform";
+        return project;
+    }
+
+    private static T Payload<T>(BridgeMessage call) where T : class =>
+        call.Payload?.Deserialize<T>(Json) ?? throw new BridgeException("invalid_request", "The action needs valid input.");
+
+    private static void RequireAuthorizedPath(string proposed, string? authorized)
+    {
+        if (authorized is null || !Path.GetFullPath(proposed).Equals(authorized, StringComparison.OrdinalIgnoreCase))
+            throw new BridgeException("access_denied", "Use the project or file selected in Apeiform.");
+    }
+
+    private string FilterFor(string kind)
+    {
+        var (chinese, english, files) = kind switch
+        {
+            "image" => ("图片", "Images", "*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.exr;*.gif;*.bmp"),
+            "mask" => ("遮罩", "Masks", "*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.exr;*.gif;*.bmp"),
+            "model" => ("模型", "Models", "*.obj;*.glb;*.gltf;*.fbx;*.usd;*.usda;*.usdc;*.usdz;*.stl;*.3mf"),
+            "video" => ("视频", "Video", "*.mp4;*.mov;*.mkv;*.webm;*.avi;*.mpeg;*.mpg"),
+            "audio" => ("音频", "Audio", "*.wav;*.mp3;*.flac;*.ogg;*.opus;*.m4a;*.aac"),
+            _ => throw new BridgeException("invalid_request", "Choose a supported asset kind."),
+        };
+        return $"{NativeText(chinese, english)}|{files}";
+    }
+
+    private sealed record CloseRequest(bool Exit, bool Approved);
+    private sealed record AssetKind(string Kind);
+}
