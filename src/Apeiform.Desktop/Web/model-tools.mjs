@@ -87,6 +87,25 @@ export function createModelTools({
     const infoList = byId('mi-info-list');
     const capsGrid = byId('mi-caps-grid');
     const matsList = byId('mi-materials-list');
+    const animEmpty = byId('mi-anim-empty');
+    const animControls = byId('mi-anim-controls');
+    const animClipSel = byId('mi-anim-clip');
+    const animPlayBtn = byId('mi-anim-play');
+    const animResetBtn = byId('mi-anim-reset');
+    const animSpeedSel = byId('mi-anim-speed');
+    const animLoopChk = byId('mi-anim-loop');
+    const skelShowChk = byId('mi-skel-show');
+    const animTimeSlider = byId('mi-anim-time');
+    const animTimeLabel = byId('mi-anim-time-label');
+    const rigPanel = byId('mi-rig-test-panel');
+    const jointSel = byId('mi-joint-select');
+    const jointRx = byId('mi-joint-rx');
+    const jointRy = byId('mi-joint-ry');
+    const jointRz = byId('mi-joint-rz');
+    const jointRxVal = byId('mi-joint-rx-val');
+    const jointRyVal = byId('mi-joint-ry-val');
+    const jointRzVal = byId('mi-joint-rz-val');
+    const jointResetBtn = byId('mi-joint-reset');
 
     const viewState = { ...defaultModelViewState(), ...(initialViewState || {}) };
     shadingSel.value = viewState.shading;
@@ -106,6 +125,95 @@ export function createModelTools({
 
     const ctrl = modelViewport.mountDialogViewport(canvas, asset, viewState);
     activeInspector = ctrl;
+
+    const syncTimelineUi = (time = 0, duration = 0, playing = false) => {
+      const dur = Math.max(0, Number(duration) || 0);
+      const t = Math.max(0, Math.min(dur || 1, Number(time) || 0));
+      animTimeSlider.max = String(dur > 0 ? dur : 1);
+      animTimeSlider.disabled = dur <= 0;
+      animTimeSlider.value = String(dur > 0 ? t : 0);
+      animTimeLabel.textContent = `${t.toFixed(2)} / ${dur.toFixed(2)}s`;
+      animPlayBtn.disabled = dur <= 0;
+      animPlayBtn.textContent = playing ? text('modelAnimPause') : text('modelAnimPlay');
+    };
+
+    const syncJointSliders = () => {
+      const st = ctrl.getRigInfo().state;
+      const nodeIdx = jointSel.value !== '' ? Number(jointSel.value) : null;
+      const ov = (nodeIdx !== null && st.boneOverrides?.[String(nodeIdx)]) || { rx: 0, ry: 0, rz: 0 };
+      jointRx.value = String(ov.rx || 0);
+      jointRy.value = String(ov.ry || 0);
+      jointRz.value = String(ov.rz || 0);
+      jointRxVal.textContent = `${ov.rx || 0}°`;
+      jointRyVal.textContent = `${ov.ry || 0}°`;
+      jointRzVal.textContent = `${ov.rz || 0}°`;
+    };
+
+    animEmpty.hidden = false;
+    animControls.hidden = true;
+    rigPanel.hidden = true;
+    skelShowChk.checked = false;
+    skelShowChk.disabled = true;
+    animClipSel.replaceChildren();
+    jointSel.replaceChildren();
+    animSpeedSel.value = '1';
+    animLoopChk.checked = true;
+    syncTimelineUi(0, 0, false);
+
+    ctrl.onTimeUpdate(syncTimelineUi);
+
+    animClipSel.onchange = () => {
+      const sel = animClipSel.value;
+      const autoPlay = sel !== 'none';
+      ctrl.setAnimationState({ clipSelection: sel, playing: autoPlay });
+      const info = ctrl.getRigInfo();
+      syncTimelineUi(info.state.time, info.state.duration, info.state.playing);
+    };
+    animPlayBtn.onclick = () => {
+      const st = ctrl.getRigInfo().state;
+      ctrl.setAnimationState({ playing: !st.playing });
+      const next = ctrl.getRigInfo().state;
+      syncTimelineUi(next.time, next.duration, next.playing);
+    };
+    animResetBtn.onclick = () => {
+      ctrl.setAnimationState({ time: 0, playing: false });
+      const next = ctrl.getRigInfo().state;
+      syncTimelineUi(next.time, next.duration, next.playing);
+    };
+    animSpeedSel.onchange = () => ctrl.setAnimationState({ speed: Number(animSpeedSel.value) || 1 });
+    animLoopChk.onchange = () => ctrl.setAnimationState({ loop: animLoopChk.checked });
+    skelShowChk.onchange = () => ctrl.setAnimationState({ showSkeleton: skelShowChk.checked });
+    animTimeSlider.oninput = () => {
+      ctrl.setAnimationState({ time: Number(animTimeSlider.value) || 0, playing: false });
+      const next = ctrl.getRigInfo().state;
+      syncTimelineUi(next.time, next.duration, next.playing);
+    };
+    jointSel.onchange = () => {
+      const nodeIdx = jointSel.value !== '' ? Number(jointSel.value) : null;
+      ctrl.setAnimationState({ selectedJointNode: nodeIdx });
+      syncJointSliders();
+    };
+    const onJointAxisInput = () => {
+      const nodeIdx = jointSel.value !== '' ? Number(jointSel.value) : null;
+      if (nodeIdx === null) return;
+      const rx = Number(jointRx.value) || 0;
+      const ry = Number(jointRy.value) || 0;
+      const rz = Number(jointRz.value) || 0;
+      jointRxVal.textContent = `${rx}°`;
+      jointRyVal.textContent = `${ry}°`;
+      jointRzVal.textContent = `${rz}°`;
+      ctrl.setBoneOverride(nodeIdx, rx, ry, rz);
+    };
+    jointRx.oninput = onJointAxisInput;
+    jointRy.oninput = onJointAxisInput;
+    jointRz.oninput = onJointAxisInput;
+    jointResetBtn.onclick = () => {
+      ctrl.resetPose();
+      animClipSel.value = ctrl.getRigInfo().state.clipSelection || 'none';
+      syncJointSliders();
+      const next = ctrl.getRigInfo().state;
+      syncTimelineUi(next.time, next.duration, next.playing);
+    };
 
     const refresh = () => {
       channelWrap.hidden = shadingSel.value !== 'channel';
@@ -142,6 +250,38 @@ export function createModelTools({
       if (activeInspector !== ctrl) return;
       const ins = entry.inspect ?? (entry.inspect = await call('models.inspect', { manifestPath: activeManifest(), assetId: asset.assetId }));
       if (activeInspector !== ctrl) return;
+
+      const rig = ctrl.getRigInfo();
+      const poseLabelMap = {
+        __rig_test_wave__: text('modelRigPoseWave'),
+        __rig_test_walk__: text('modelRigPoseWalk'),
+        __rig_test_twist__: text('modelRigPoseTwist'),
+      };
+      if (rig.hasSkeleton || rig.hasAnimations) {
+        animEmpty.hidden = true;
+        animControls.hidden = false;
+        animClipSel.replaceChildren(new Option(text('modelAnimRestPose'), 'none'));
+        for (const anim of rig.animations) {
+          animClipSel.append(new Option(`${anim.name} (${anim.duration.toFixed(2)}s)`, `clip:${anim.index}`));
+        }
+        if (rig.hasSkeleton) {
+          for (const pose of rig.builtInPoses) {
+            animClipSel.append(new Option(poseLabelMap[pose.id] || pose.id, `rig:${pose.id}`));
+          }
+          skelShowChk.disabled = false;
+          skelShowChk.checked = rig.hasSkeleton && !rig.hasAnimations;
+          if (skelShowChk.checked) ctrl.setAnimationState({ showSkeleton: true });
+          rigPanel.hidden = false;
+          jointSel.replaceChildren(
+            ...rig.joints.map((j) => new Option(`${'· '.repeat(Math.min(6, j.depth))}${j.name}`, String(j.nodeIdx))),
+          );
+          if (rig.state.selectedJointNode !== null) jointSel.value = String(rig.state.selectedJointNode);
+          syncJointSliders();
+        }
+        animClipSel.value = rig.state.clipSelection || 'none';
+        syncTimelineUi(rig.state.time, rig.state.duration, rig.state.playing);
+      }
+
       const bMin = ins.boundsMin.map((n) => n.toFixed(3)).join(', ');
       const bMax = ins.boundsMax.map((n) => n.toFixed(3)).join(', ');
       const infoRows = [

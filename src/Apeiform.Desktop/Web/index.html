@@ -78,6 +78,35 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
               </button>
             </div>
+            <div class="node-model-toolbar" data-node-control="model-toolbar" role="toolbar" data-label="modelTools" hidden>
+              <button type="button" class="quiet" data-model-tool="model-inspect" data-label="modelInspector" data-title="modelInspector">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 20 6.5v11L12 22l-8-4.5v-11Z"/><polyline points="12 22 12 12 20 6.5"/><line x1="12" y1="12" x2="4" y2="6.5"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-convert" data-label="modelConvert" data-title="modelConvert">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-texture" data-label="modelOp_texture" data-title="modelOp_texture">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2a10 10 0 0 0-10 10c0 5.5 4.5 10 10 10 1.4 0 2.5-1.1 2.5-2.5 0-.6-.2-1.2-.6-1.6-.4-.4-.6-1-.6-1.6 0-1.4 1.1-2.5 2.5-2.5H18a4 4 0 0 0 4-4c0-4.4-4.5-7.8-10-7.8Z"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-highpoly" data-label="modelOp_highpoly" data-title="modelOp_highpoly">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 3 18 3 22 9 12 21 2 9"/><line x1="2" y1="9" x2="22" y2="9"/><polyline points="6 3 12 9 18 3"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-retopo" data-label="modelOp_retopo" data-title="modelOp_retopo">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-rig" data-label="modelOp_rig" data-title="modelOp_rig">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2.2"/><path d="M12 7.5v6"/><path d="M7 10h10"/><path d="M12 13.5 8 20"/><path d="M12 13.5 16 20"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-animate" data-label="modelOp_animate" data-title="modelOp_animate">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-segment" data-label="modelOp_segment" data-title="modelOp_segment">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><path d="M13 17h8M17 13v8"/></svg>
+              </button>
+              <button type="button" class="quiet" data-model-tool="model-smart-uv" data-label="modelOp_smart_uv" data-title="modelOp_smart_uv">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V3h4M17 3h4v4M3 17v4h4M17 21h4v-4"/><rect x="7" y="7" width="10" height="10" rx="1"/><line x1="12" y1="7" x2="12" y2="17"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+              </button>
+            </div>
             <button class="node-history-fab" type="button" data-node-control="history-btn" data-label="nodeHistoryTitle" data-title="nodeHistoryTitle" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
             </button>
@@ -212,6 +241,8 @@
                   <label class="check-label" data-node-control="model-uv-bake-wrap" hidden><input data-node-control="model-uv-bake" type="checkbox" checked><span data-i18n="modelBakeUv"></span></label>
                   <label class="check-label" data-node-control="model-part-staged-wrap" hidden><input data-node-control="model-part-staged" type="checkbox"><span data-i18n="modelStagedGen"></span></label>
                   <label class="check-label" data-node-control="model-part-post-wrap" hidden><input data-node-control="model-part-post" type="checkbox" checked><span data-i18n="modelPartPostProcess"></span></label>
+                  <label data-node-control="model-segment-granularity-wrap" hidden><span data-i18n="modelSegmentGranularity"></span><select data-node-control="model-segment-granularity"></select></label>
+                  <label class="check-label" data-node-control="model-split-connectivity-wrap" hidden><input data-node-control="model-split-connectivity" type="checkbox" checked><span data-i18n="modelSplitConnectivity"></span></label>
                   <span data-node-control="model-cost-hint" class="subtle"></span>
                 </div>
                 <div data-node-control="workflow" class="node-fields" hidden></div>
@@ -250,16 +281,6 @@
           <button type="button" class="quiet" role="menuitem" data-node-action="reveal-file" data-i18n="revealInExplorer" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="select-related" data-i18n="selectRelatedNodes" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="select-tree" data-i18n="selectNodeTree" hidden></button>
-          <div class="image-menu-divider" data-model-menu-divider hidden></div>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-inspect" data-i18n="modelInspector" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-convert" data-i18n="modelConvert" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-texture" data-i18n="modelOp_texture" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-highpoly" data-i18n="modelOp_highpoly" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-retopo" data-i18n="modelOp_retopo" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-rig" data-i18n="modelOp_rig" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-animate" data-i18n="modelOp_animate" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-segment" data-i18n="modelOp_segment" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="model-smart-uv" data-i18n="modelOp_smart_uv" hidden></button>
           <div class="image-menu-divider"></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="delete" data-i18n="removeNodes"></button>
         </div>
@@ -315,8 +336,9 @@
       </div>
       <div class="asset-toolbar">
         <input id="asset-search" type="search" data-placeholder="findAsset" autocomplete="off">
-        <label for="asset-kind" class="field-caption" data-i18n="assetType"></label>
+        <label for="asset-kind" class="field-caption" data-i18n="assetDisplayType"></label>
         <select id="asset-kind">
+          <option value="all" data-i18n="assetKindAll" selected></option>
           <option value="image" data-i18n="kindImage"></option>
           <option value="model" data-i18n="kindModel"></option>
           <option value="video" data-i18n="kindVideo"></option>
@@ -886,6 +908,43 @@
         <dl id="mi-info-list" class="asset-tooltip-meta"></dl>
         <div id="mi-caps-grid" class="model-caps-grid"></div>
         <div id="mi-materials-list" class="model-materials-list"></div>
+        <section id="mi-anim-section" class="mi-anim-section">
+          <div class="mi-anim-header">
+            <strong data-i18n="modelAnimTitle"></strong>
+            <label class="checkbox-field"><input id="mi-skel-show" type="checkbox"><span data-i18n="modelSkelShow"></span></label>
+          </div>
+          <div id="mi-anim-empty" class="subtle" data-i18n="modelAnimEmpty"></div>
+          <div id="mi-anim-controls" hidden>
+            <div class="mi-anim-row">
+              <label class="mi-anim-clip-label"><span data-i18n="modelAnimClip"></span><select id="mi-anim-clip"></select></label>
+              <button id="mi-anim-play" type="button" class="secondary"></button>
+              <button id="mi-anim-reset" type="button" class="quiet" data-i18n="modelAnimReset"></button>
+              <label><span data-i18n="modelAnimSpeed"></span><select id="mi-anim-speed">
+                <option value="0.25">0.25x</option>
+                <option value="0.5">0.5x</option>
+                <option value="1" selected>1x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2x</option>
+              </select></label>
+              <label class="checkbox-field"><input id="mi-anim-loop" type="checkbox" checked><span data-i18n="modelAnimLoop"></span></label>
+            </div>
+            <div class="mi-anim-timeline">
+              <input id="mi-anim-time" type="range" min="0" max="1" step="0.01" value="0">
+              <span id="mi-anim-time-label" class="subtle">0.00 / 0.00s</span>
+            </div>
+          </div>
+          <div id="mi-rig-test-panel" class="mi-rig-panel" hidden>
+            <div class="mi-anim-row">
+              <label class="mi-anim-clip-label"><span data-i18n="modelRigJoint"></span><select id="mi-joint-select"></select></label>
+              <button id="mi-joint-reset" type="button" class="quiet" data-i18n="modelRigReset"></button>
+            </div>
+            <div class="mi-rig-axes">
+              <label><span>X</span><input id="mi-joint-rx" type="range" min="-90" max="90" step="1" value="0"><span id="mi-joint-rx-val" class="subtle">0°</span></label>
+              <label><span>Y</span><input id="mi-joint-ry" type="range" min="-90" max="90" step="1" value="0"><span id="mi-joint-ry-val" class="subtle">0°</span></label>
+              <label><span>Z</span><input id="mi-joint-rz" type="range" min="-90" max="90" step="1" value="0"><span id="mi-joint-rz-val" class="subtle">0°</span></label>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
     <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>

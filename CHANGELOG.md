@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.5.8
+
+- 新增 **3D 检视与属性：骨骼动画播放与绑骨测试**（[model-viewport.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-viewport.mjs)、[model-tools.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-tools.mjs)）：
+  - 支持解析 glTF 2.0 `skins`、`animations`（`STEP` / `LINEAR` / `CUBICSPLINE`）与 `JOINTS_0`/`WEIGHTS_0`，实现 WebGL2 GPU 蒙皮渲染与透视骨骼线框叠加（`显示骨骼`）。
+  - 内置动作片段选择、播放/暂停、进度条拖动、倍速与循环开关；针对已绑骨资产提供内置测试姿态（挥手、行走、脊柱扭转）及单关节 X/Y/Z（`-90°..+90°`）实时旋转测试与一键重置姿态。
+- 新增 **弹窗窗口可拖动与自由缩放**（[dialog-window.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/dialog-window.mjs)、[style.css](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/style.css)）：
+  - 「查看大图」、「3D 检视与属性」及所有工作弹窗支持按住标题栏自由拖拽位置（双击标题栏复位），拖拽右下角手柄自由调整窗口大小，画布与 3D 视口随窗口尺寸自适应重绘。
+- 优化 **三维生成器组件拆分参数与模型工具栏交互**：
+  - 在 `组件拆分`（`segment`）任务下新增 **拆分粒度**（`simple` / `balanced` / `detailed`）与 **按连通分量拆分网格**（`splitByConnectivity`）参数面板并同步映射至 Tripo3D（`segmentation_granularity`、`split_by_connectivity`）及自定义 JSON 模板占位符（`{{segmentGranularity}}`、`{{splitByConnectivity}}`）。
+  - 将模型节点的 9 项快捷操作（3D 检视与属性、格式转换、纹理、高模细分、重拓扑、骨骼绑定、动画生成、组件拆分、智能 UV）移至单选模型节点正上方的浮动图标工具栏，彻底精简右键菜单。
+  - 修复右键 **「选中相关节点」** 与 **「选中树」** 遗漏被右键节点本身的问题，选中结果现包含目标节点自身。
+- 优化 **资产浏览器筛选与自动识别导入**：
+  - 移除「导入文件」对「导入类型」的绑定限制，选择文件默认支持全部受支持的媒体格式并在本地自动推断资产类型（图片/模型/视频/音频）；原类型下拉菜单调整为 **「显示类型」** 筛选器（默认为 **「全部」**，切换后按所选类型过滤列表）。
+
 ## v0.5.7
 
 - 优化 **任务与历史菜单分离及实时进度/预计耗时**：

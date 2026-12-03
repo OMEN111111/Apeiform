@@ -74,6 +74,8 @@ const CAPABILITY_TABLE = {
     animations: ANIMATIONS,
     uvBake: true,
     partOptions: false,
+    segmentOptions: true,
+    segmentGranularities: ['simple', 'balanced', 'detailed'],
   },
   tripo_v25: {
     tasks: ALL_MODEL_TASKS,
@@ -86,6 +88,8 @@ const CAPABILITY_TABLE = {
     animations: ANIMATIONS,
     uvBake: true,
     partOptions: false,
+    segmentOptions: true,
+    segmentGranularities: ['simple', 'balanced', 'detailed'],
   },
   tripo_v20: {
     tasks: ALL_MODEL_TASKS.filter((t) => t !== 'segment' && t !== 'smart_uv'),
@@ -98,6 +102,8 @@ const CAPABILITY_TABLE = {
     animations: ANIMATIONS,
     uvBake: false,
     partOptions: false,
+    segmentOptions: false,
+    segmentGranularities: [],
   },
   tripo_turbo: {
     tasks: ['text_to_model', 'image_to_model', 'texture', 'convert'],
@@ -110,6 +116,8 @@ const CAPABILITY_TABLE = {
     animations: [],
     uvBake: false,
     partOptions: false,
+    segmentOptions: false,
+    segmentGranularities: [],
   },
   tencent_hy_pro: {
     tasks: ['text_to_model', 'image_to_model', 'texture', 'retopo', 'segment', 'smart_uv'],
@@ -122,6 +130,8 @@ const CAPABILITY_TABLE = {
     animations: [],
     uvBake: false,
     partOptions: true,
+    segmentOptions: false,
+    segmentGranularities: [],
   },
   tencent_hy_rapid: {
     tasks: ['text_to_model', 'image_to_model'],
@@ -134,6 +144,8 @@ const CAPABILITY_TABLE = {
     animations: [],
     uvBake: false,
     partOptions: false,
+    segmentOptions: false,
+    segmentGranularities: [],
   },
   meshy: {
     tasks: ['text_to_model', 'image_to_model', 'texture', 'retopo', 'rig', 'animate'],
@@ -146,6 +158,8 @@ const CAPABILITY_TABLE = {
     animations: MESHY_ANIMATIONS,
     uvBake: false,
     partOptions: false,
+    segmentOptions: false,
+    segmentGranularities: [],
   },
   generic: {
     tasks: ALL_MODEL_TASKS,
@@ -158,6 +172,8 @@ const CAPABILITY_TABLE = {
     animations: ANIMATIONS,
     uvBake: true,
     partOptions: false,
+    segmentOptions: true,
+    segmentGranularities: ['simple', 'balanced', 'detailed'],
   },
 };
 
@@ -192,6 +208,8 @@ export function getVisibleModelFields(caps, taskType, textureEnabled = true) {
     bakeUv: false,
     stagedGeneration: false,
     postProcess: false,
+    segmentGranularity: false,
+    splitByConnectivity: false,
   };
 
   switch (uiTask) {
@@ -245,6 +263,8 @@ export function getVisibleModelFields(caps, taskType, textureEnabled = true) {
     case 'segment':
       return {
         ...base,
+        segmentGranularity: !!caps?.segmentOptions,
+        splitByConnectivity: !!caps?.segmentOptions,
         stagedGeneration: !!caps?.partOptions,
         postProcess: !!caps?.partOptions,
       };

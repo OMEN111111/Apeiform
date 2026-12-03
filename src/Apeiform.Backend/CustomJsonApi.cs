@@ -442,13 +442,14 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
     private sealed record ModelTaskOptions(
         string? TargetFormat, string? Topology, long? FaceLimit, bool TextureEnabled,
         int? TextureSize, bool HdTexture, string? RigType, string? RigSpec, string? Animation,
-        bool BakeUv, bool StagedGeneration, bool PostProcess);
+        bool BakeUv, bool StagedGeneration, bool PostProcess,
+        string? SegmentGranularity, bool SplitByConnectivity);
 
     private static ModelTaskOptions ReadModelOptions(string? parametersText)
     {
         var p = ParseParameters(parametersText);
         if (p is null)
-            return new(null, null, null, true, null, false, null, null, null, true, false, true);
+            return new(null, null, null, true, null, false, null, null, null, true, false, true, null, true);
         int? texSize = p["textureSize"] is JsonValue tsNum && tsNum.TryGetValue<long>(out long tsLong) && tsLong > 0 && tsLong <= int.MaxValue
             ? (int)tsLong
             : int.TryParse(ProviderHttp.String(p["textureSize"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out int tsParsed) && tsParsed > 0
@@ -459,6 +460,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         bool bake = !(p["bakeUv"] is JsonValue bVal && bVal.TryGetValue<bool>(out bool bBool) && !bBool);
         bool staged = p["stagedGeneration"] is JsonValue sgVal && sgVal.TryGetValue<bool>(out bool sgBool) && sgBool;
         bool post = !(p["postProcess"] is JsonValue ppVal && ppVal.TryGetValue<bool>(out bool ppBool) && !ppBool);
+        bool splitConn = !(p["splitByConnectivity"] is JsonValue scVal && scVal.TryGetValue<bool>(out bool scBool) && !scBool);
         long? faceLimit = p["faceLimit"] is JsonValue flVal && flVal.TryGetValue<long>(out long fl) && fl > 0 ? fl : null;
         return new(
             ProviderHttp.String(p["targetFormat"])?.Trim(),
@@ -472,7 +474,9 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             ProviderHttp.String(p["animation"])?.Trim(),
             bake,
             staged,
-            post);
+            post,
+            ProviderHttp.String(p["segmentGranularity"])?.Trim(),
+            splitConn);
     }
 
     internal async Task<JsonObject> PrepareAsync(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token)
@@ -681,6 +685,9 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 postReq["type"] = "mesh_segmentation";
                 await AttachModelSourceAsync(postReq).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(task.Settings.Model)) postReq["model_version"] = task.Settings.Model;
+                if (!string.IsNullOrWhiteSpace(opts.SegmentGranularity))
+                    postReq["segmentation_granularity"] = opts.SegmentGranularity;
+                postReq["split_by_connectivity"] = opts.SplitByConnectivity;
                 return postReq;
             }
             case "smart_uv":
@@ -1028,6 +1035,10 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 values["{{stagedGeneration}}"] = JsonValue.Create(stagedGen);
             if (parameters["postProcess"] is JsonValue postVal && postVal.TryGetValue<bool>(out bool postProc))
                 values["{{postProcess}}"] = JsonValue.Create(postProc);
+            if (ProviderHttp.String(parameters["segmentGranularity"]) is { Length: > 0 } segGran)
+                values["{{segmentGranularity}}"] = JsonValue.Create(segGran.Trim());
+            if (parameters["splitByConnectivity"] is JsonValue splitVal && splitVal.TryGetValue<bool>(out bool splitConn))
+                values["{{splitByConnectivity}}"] = JsonValue.Create(splitConn);
         }
 
         var template = ParseTemplate(mapping.RequestTemplate);
@@ -1102,7 +1113,8 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark" or "negativePrompt" or
                 "taskType" or "texture" or "topology" or "faceLimit" or "targetFormat" or
-                "textureSize" or "hdTexture" or "rigType" or "rigSpec" or "animation" or "bakeUv" or "stagedGeneration" or "postProcess")
+                "textureSize" or "hdTexture" or "rigType" or "rigSpec" or "animation" or "bakeUv" or "stagedGeneration" or "postProcess" or
+                "segmentGranularity" or "splitByConnectivity")
             {
                 if (defaultText is not null)
                 {
@@ -1193,6 +1205,8 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             ("{{bakeUv}}", "bake"),
             ("{{stagedGeneration}}", "staged_generation"),
             ("{{postProcess}}", "post_process"),
+            ("{{segmentGranularity}}", "segmentation_granularity"),
+            ("{{splitByConnectivity}}", "split_by_connectivity"),
         ];
         foreach (var (placeholder, field) in overrides)
         {

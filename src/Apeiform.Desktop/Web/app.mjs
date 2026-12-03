@@ -13,6 +13,7 @@ import { createImageTools } from './image-tools.mjs';
 import { createModelViewportEngine } from './model-viewport.mjs';
 import { createModelTools } from './model-tools.mjs';
 import { resolveWorkflowSlots } from './workflow-utils.mjs';
+import { initDialogWindows, prepareDialogWindow } from './dialog-window.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
@@ -94,6 +95,7 @@ const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: p
   getSelection: () => chosenNodes, getAssets: () => state.assetsById,
   getTasks: () => tasks.tasks(), modelViewport, onOpenNodeHistory: openNodeHistory,
   onImageTool: handleImageToolAction,
+  onModelTool: handleModelToolAction,
   onAssignMultiViewSlot: assignMultiViewSlot,
   onDropFileToMultiViewSlot: (mvNodeId, viewKey, files) => {
     if (!canEdit()) return;
@@ -110,6 +112,19 @@ function handleImageToolAction(action, node) {
   else if (action === 'img-outpaint') { if (canEdit()) imageTools.openOutpaint(node); }
   else if (action === 'img-bgremove') { if (canEdit()) imageTools.openBgRemove(node); }
   else if (action === 'img-convert') { if (canEdit()) imageTools.openConvert(node); }
+}
+
+function handleModelToolAction(action, node) {
+  if (!node) return;
+  if (action === 'model-inspect') modelTools.openInspector(node);
+  else if (action === 'model-convert') { if (canEdit()) modelTools.openConvert(node); }
+  else if (action === 'model-texture') { if (canEdit()) modelTools.createModelOperationNode(node, 'texture'); }
+  else if (action === 'model-highpoly') { if (canEdit()) modelTools.createModelOperationNode(node, 'highpoly'); }
+  else if (action === 'model-retopo') { if (canEdit()) modelTools.createModelOperationNode(node, 'retopo'); }
+  else if (action === 'model-rig') { if (canEdit()) modelTools.createModelOperationNode(node, 'rig'); }
+  else if (action === 'model-animate') { if (canEdit()) modelTools.createModelOperationNode(node, 'animate'); }
+  else if (action === 'model-segment') { if (canEdit()) modelTools.createModelOperationNode(node, 'segment'); }
+  else if (action === 'model-smart-uv') { if (canEdit()) modelTools.createModelOperationNode(node, 'smart_uv'); }
 }
 
 function mergeImportedProject(project) {
@@ -461,7 +476,9 @@ function renderSelection() {
 function renderLibrary() {
   hideAssetTooltip();
   const search = byId('asset-search').value.trim().toLocaleLowerCase(state.settings.language);
-  const assets = (state.project?.assets ?? []).filter(({ name, relativePath, externalPath }) =>
+  const kindFilter = byId('asset-kind').value || 'all';
+  const assets = (state.project?.assets ?? []).filter(({ kind, name, relativePath, externalPath }) =>
+    (kindFilter === 'all' || kind === kindFilter) &&
     `${name} ${externalPath ?? ''} ${relativePath}`.toLocaleLowerCase(state.settings.language).includes(search));
   const entries = assets.map((asset) => {
     const entry = element('li', 'asset-entry');
@@ -609,6 +626,7 @@ function draftChanged() {
 function openDialog(id) {
   clearError();
   const dialog = byId(id);
+  prepareDialogWindow(dialog);
   if (!dialog.open) dialog.showModal();
 }
 
@@ -787,10 +805,6 @@ function openNodeContextMenu(node, point, world = null) {
   const treeBtn = contextMenu.querySelector('[data-node-action="select-tree"]');
   treeBtn.hidden = !hasNode;
   treeBtn.disabled = directUpstream.length === 0;
-  const isModel = hasNode && modelTools.isModelNode(node);
-  for (const el of contextMenu.querySelectorAll('[data-model-menu-divider], [data-node-action^="model-"]')) {
-    el.hidden = !isModel;
-  }
   contextMenu.hidden = false;
   contextMenu.style.left = `${Math.min(Math.max(8, point.x), Math.max(8, stage.clientWidth - contextMenu.offsetWidth - 8))}px`;
   contextMenu.style.top = `${Math.min(Math.max(8, point.y), Math.max(8, stage.clientHeight - contextMenu.offsetHeight - 8))}px`;
@@ -1305,6 +1319,11 @@ function openNodeHistory(node, task, asset) {
         addRow(paramDl, t('modelStagedGen'), t(v ? 'paramOn' : 'paramOff'));
       } else if (k === 'postProcess' && typeof v === 'boolean') {
         addRow(paramDl, t('modelPartPostProcess'), t(v ? 'paramOn' : 'paramOff'));
+      } else if (k === 'segmentGranularity' && typeof v === 'string') {
+        const sk = `seg_${v}`;
+        addRow(paramDl, t('modelSegmentGranularity'), t(sk) !== sk ? t(sk) : v);
+      } else if (k === 'splitByConnectivity' && typeof v === 'boolean') {
+        addRow(paramDl, t('modelSplitConnectivity'), t(v ? 'paramOn' : 'paramOff'));
       } else {
         addRow(paramDl, k, typeof v === 'object' ? JSON.stringify(v) : String(v));
       }
@@ -1551,28 +1570,10 @@ contextMenu.addEventListener('click', (event) => {
     }
   } else if (action === 'select-related') {
     const ids = collectUpstreamNodeIds(sceneFrom(state.draft.graph, tasks.tasks()), tasks.tasks(), targetId, { recursive: false });
-    if (ids.length) editor.choose(ids);
+    editor.choose([...new Set([targetId, ...ids])]);
   } else if (action === 'select-tree') {
     const ids = collectUpstreamNodeIds(sceneFrom(state.draft.graph, tasks.tasks()), tasks.tasks(), targetId, { recursive: true });
-    if (ids.length) editor.choose(ids);
-  } else if (action === 'model-inspect') {
-    modelTools.openInspector(node);
-  } else if (action === 'model-convert') {
-    modelTools.openConvert(node);
-  } else if (action === 'model-texture') {
-    modelTools.createModelOperationNode(node, 'texture');
-  } else if (action === 'model-highpoly') {
-    modelTools.createModelOperationNode(node, 'highpoly');
-  } else if (action === 'model-retopo') {
-    modelTools.createModelOperationNode(node, 'retopo');
-  } else if (action === 'model-rig') {
-    modelTools.createModelOperationNode(node, 'rig');
-  } else if (action === 'model-animate') {
-    modelTools.createModelOperationNode(node, 'animate');
-  } else if (action === 'model-segment') {
-    modelTools.createModelOperationNode(node, 'segment');
-  } else if (action === 'model-smart-uv') {
-    modelTools.createModelOperationNode(node, 'smart_uv');
+    editor.choose([...new Set([targetId, ...ids])]);
   }
 });
 panel.addEventListener('scroll', hideAssetTooltip);
@@ -1588,6 +1589,7 @@ document.addEventListener('keydown', (event) => {
 });
 byId('notice-close').addEventListener('click', clearError);
 byId('asset-search').addEventListener('input', renderLibrary);
+byId('asset-kind').addEventListener('change', renderLibrary);
 byId('refresh-button').addEventListener('click', () => isDirty() ? openDialog('reload-dialog') : run(reload));
 byId('reload-dialog').addEventListener('close', (event) => {
   if (event.currentTarget.returnValue === 'reload') run(reload);
@@ -1627,8 +1629,10 @@ byId('canvas-create-form').addEventListener('submit', (event) => {
   });
 });
 byId('asset-import').addEventListener('click', () => run(async () => {
-  const kind = byId('asset-kind').value;
-  const sourcePath = await request('desktop.pickAsset', { kind });
+  const picked = await request('desktop.pickAsset', { kind: 'all' });
+  if (!picked) return;
+  const sourcePath = typeof picked === 'string' ? picked : picked.path;
+  const kind = (typeof picked === 'object' && picked?.kind) ? picked.kind : 'image';
   if (!sourcePath) return;
   await save();
   const project = await call('assets.import', { manifestPath: state.project.manifestPath, sourcePath, kind });
@@ -1703,6 +1707,7 @@ desktopEvents.addEventListener('locateTask', ({ detail }) => {
   });
 });
 
+initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized } = await request('desktop.ready');

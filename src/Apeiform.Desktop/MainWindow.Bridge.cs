@@ -61,16 +61,27 @@ internal sealed partial class MainWindow
                     return path;
                 }
             case "desktop.pickAsset":
+                var requestedKind = Payload<AssetKind>(call).Kind;
+                bool autoDetect = string.IsNullOrWhiteSpace(requestedKind) || string.Equals(requestedKind, "all", StringComparison.OrdinalIgnoreCase);
                 using (var dialog = new OpenFileDialog
                 {
                     Title = NativeText("导入项目资产", "Import a project asset"),
-                    Filter = FilterFor(Payload<AssetKind>(call).Kind),
+                    Filter = FilterFor(autoDetect ? "all" : requestedKind!),
                     CheckFileExists = true,
                     RestoreDirectory = true,
                 })
                 {
-                    pickedAsset = dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.FileName) : null;
-                    return pickedAsset;
+                    if (dialog.ShowDialog(this) != DialogResult.OK)
+                    {
+                        pickedAsset = null;
+                        return null;
+                    }
+                    pickedAsset = Path.GetFullPath(dialog.FileName);
+                    if (!autoDetect)
+                        return pickedAsset;
+                    var inferred = AssetFormats.InferKind(Path.GetExtension(pickedAsset))
+                        ?? throw new BridgeException("unsupported_format", "The selected file format is not supported.");
+                    return new PickedAssetResult(pickedAsset, inferred);
                 }
             case "desktop.resolveDroppedFiles":
                 return ResolveDroppedFiles(additionalObjects);
@@ -264,6 +275,19 @@ internal sealed partial class MainWindow
 
     private string FilterFor(string kind)
     {
+        if (string.Equals(kind, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            const string imgExts = "*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.exr;*.gif;*.bmp";
+            const string mdlExts = "*.obj;*.glb;*.gltf;*.fbx;*.usd;*.usda;*.usdc;*.usdz;*.stl;*.3mf";
+            const string vidExts = "*.mp4;*.mov;*.mkv;*.webm;*.avi;*.mpeg;*.mpg";
+            const string audExts = "*.wav;*.mp3;*.flac;*.ogg;*.opus;*.m4a;*.aac";
+            return string.Join('|',
+                NativeText("所有支持的资产", "All supported assets"), $"{imgExts};{mdlExts};{vidExts};{audExts}",
+                NativeText("图片", "Images"), imgExts,
+                NativeText("模型", "Models"), mdlExts,
+                NativeText("视频", "Video"), vidExts,
+                NativeText("音频", "Audio"), audExts);
+        }
         var (chinese, english, files) = kind switch
         {
             "image" => ("图片", "Images", "*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.exr;*.gif;*.bmp"),
@@ -277,6 +301,7 @@ internal sealed partial class MainWindow
     }
 
     private sealed record CloseRequest(bool Exit, bool Approved);
-    private sealed record AssetKind(string Kind);
+    private sealed record AssetKind(string? Kind = null);
+    private sealed record PickedAssetResult(string Path, string Kind);
     private sealed record RevealAssetRequest(string ManifestPath, Guid AssetId);
 }

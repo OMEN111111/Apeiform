@@ -86,20 +86,69 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aUv;
 layout(location = 3) in vec3 aColor;
+layout(location = 4) in vec4 aJoints;
+layout(location = 5) in vec4 aWeights;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
 uniform mat3 uNormalMat;
+uniform int uSkinned;
+uniform sampler2D uJointTex;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUv;
 out vec3 vColor;
+
+mat4 loadJointMat(int j) {
+  return mat4(
+    texelFetch(uJointTex, ivec2(0, j), 0),
+    texelFetch(uJointTex, ivec2(1, j), 0),
+    texelFetch(uJointTex, ivec2(2, j), 0),
+    texelFetch(uJointTex, ivec2(3, j), 0)
+  );
+}
+
 void main() {
-  vec4 wp = uModel * vec4(aPos, 1.0);
+  vec4 localPos = vec4(aPos, 1.0);
+  vec3 localNrm = aNormal;
+  if (uSkinned == 1) {
+    float wSum = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+    if (wSum > 1e-5) {
+      mat4 skinMat =
+        loadJointMat(int(aJoints.x + 0.5)) * aWeights.x +
+        loadJointMat(int(aJoints.y + 0.5)) * aWeights.y +
+        loadJointMat(int(aJoints.z + 0.5)) * aWeights.z +
+        loadJointMat(int(aJoints.w + 0.5)) * aWeights.w;
+      localPos = skinMat * localPos;
+      localNrm = mat3(skinMat) * localNrm;
+    }
+  }
+  vec4 wp = uModel * localPos;
   vWorldPos = wp.xyz;
-  vNormal = normalize(uNormalMat * aNormal);
+  vNormal = normalize(uNormalMat * localNrm);
   vUv = aUv;
   vColor = aColor;
   gl_Position = uViewProj * wp;
+}`;
+
+const SKEL_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aColor;
+uniform mat4 uViewProj;
+uniform float uPointSize;
+out vec3 vColor;
+void main() {
+  vColor = aColor;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+  gl_PointSize = uPointSize;
+}`;
+
+const SKEL_FRAG = `#version 300 es
+precision highp float;
+in vec3 vColor;
+out vec4 outColor;
+void main() {
+  outColor = vec4(vColor, 0.96);
 }`;
 
 const MESH_FRAG = `#version 300 es
@@ -343,11 +392,96 @@ function mat4Invert(m) {
   return inv;
 }
 
-function nodeTransform(node) {
-  if (Array.isArray(node.matrix) && node.matrix.length === 16) return new Float32Array(node.matrix);
-  const [tx, ty, tz] = node.translation ?? [0, 0, 0];
-  const [qx, qy, qz, qw] = node.rotation ?? [0, 0, 0, 1];
-  const [sx, sy, sz] = node.scale ?? [1, 1, 1];
+export const BUILT_IN_RIG_POSES = [
+  { id: '__rig_test_wave__', duration: 2.4 },
+  { id: '__rig_test_walk__', duration: 2.0 },
+  { id: '__rig_test_twist__', duration: 2.8 },
+];
+
+export function eulerDegToQuat(rxDeg = 0, ryDeg = 0, rzDeg = 0) {
+  const half = Math.PI / 360;
+  const x = rxDeg * half, y = ryDeg * half, z = rzDeg * half;
+  const cx = Math.cos(x), sx = Math.sin(x);
+  const cy = Math.cos(y), sy = Math.sin(y);
+  const cz = Math.cos(z), sz = Math.sin(z);
+  return [
+    sx * cy * cz + cx * sy * sz,
+    cx * sy * cz - sx * cy * sz,
+    cx * cy * sz + sx * sy * cz,
+    cx * cy * cz - sx * sy * sz,
+  ];
+}
+
+function quatMultiply(a, b) {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3];
+  const bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+
+function quatNormalize(q) {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+
+function quatSlerp(a, b, t) {
+  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let dot = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+  if (dot < 0) { dot = -dot; bx = -bx; by = -by; bz = -bz; bw = -bw; }
+  if (dot > 0.9995) {
+    return quatNormalize([
+      a[0] + (bx - a[0]) * t,
+      a[1] + (by - a[1]) * t,
+      a[2] + (bz - a[2]) * t,
+      a[3] + (bw - a[3]) * t,
+    ]);
+  }
+  const theta0 = Math.acos(Math.min(1, Math.max(-1, dot)));
+  const sin0 = Math.sin(theta0);
+  const w0 = Math.sin((1 - t) * theta0) / sin0;
+  const w1 = Math.sin(t * theta0) / sin0;
+  return [a[0] * w0 + bx * w1, a[1] * w0 + by * w1, a[2] * w0 + bz * w1, a[3] * w0 + bw * w1];
+}
+
+function decomposeMat4(m) {
+  const t = [m[12], m[13], m[14]];
+  let sx = Math.hypot(m[0], m[1], m[2]) || 1;
+  let sy = Math.hypot(m[4], m[5], m[6]) || 1;
+  let sz = Math.hypot(m[8], m[9], m[10]) || 1;
+  const det =
+    m[0] * (m[5] * m[10] - m[6] * m[9]) -
+    m[4] * (m[1] * m[10] - m[2] * m[9]) +
+    m[8] * (m[1] * m[6] - m[2] * m[5]);
+  if (det < 0) sx = -sx;
+  const m00 = m[0] / sx, m01 = m[4] / sy, m02 = m[8] / sz;
+  const m10 = m[1] / sx, m11 = m[5] / sy, m12 = m[9] / sz;
+  const m20 = m[2] / sx, m21 = m[6] / sy, m22 = m[10] / sz;
+  const trace = m00 + m11 + m22;
+  let r;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1.0) * 2;
+    r = [(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25 * s];
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1.0 + m00 - m11 - m22) * 2;
+    r = [0.25 * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s];
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1.0 + m11 - m00 - m22) * 2;
+    r = [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s];
+  } else {
+    const s = Math.sqrt(1.0 + m22 - m00 - m11) * 2;
+    r = [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s];
+  }
+  return { t, r: quatNormalize(r), s: [sx, sy, sz] };
+}
+
+function trsToMat4(t, r, s) {
+  const [tx, ty, tz] = t;
+  const [qx, qy, qz, qw] = r;
+  const [sx, sy, sz] = s;
   const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
   const xx = qx * x2, xy = qx * y2, xz = qx * z2;
   const yy = qy * y2, yz = qy * z2, zz = qz * z2;
@@ -360,7 +494,12 @@ function nodeTransform(node) {
   ]);
 }
 
-function parseGlbBuffer(buffer) {
+function nodeTransform(node) {
+  if (Array.isArray(node.matrix) && node.matrix.length === 16) return new Float32Array(node.matrix);
+  return trsToMat4(node.translation ?? [0, 0, 0], node.rotation ?? [0, 0, 0, 1], node.scale ?? [1, 1, 1]);
+}
+
+export function parseGlbBuffer(buffer) {
   const view = new DataView(buffer);
   if (view.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) throw new Error('Invalid GLB header');
   let offset = 12, jsonBytes = null, binBytes = new Uint8Array(0);
@@ -376,15 +515,20 @@ function parseGlbBuffer(buffer) {
   const views = doc.bufferViews ?? [];
   const accessors = doc.accessors ?? [];
 
-  const readAttr = (accIdx, comps) => {
+  const accComponents = (acc) => (
+    acc.type === 'MAT4' ? 16 : acc.type === 'VEC4' ? 4 : acc.type === 'VEC3' ? 3 : acc.type === 'VEC2' ? 2 : 1
+  );
+
+  const readAttr = (accIdx, compsOverride = null, forceUnnormalized = false) => {
     const acc = accessors[accIdx];
     if (!acc) return null;
+    const comps = compsOverride ?? accComponents(acc);
     const count = acc.count ?? 0;
     const bv = views[acc.bufferView];
     if (!bv) return new Float32Array(count * comps);
     const compType = acc.componentType ?? 5126;
     const compBytes = compType === 5126 ? 4 : (compType === 5123 || compType === 5122) ? 2 : 1;
-    const norm = !!acc.normalized;
+    const norm = !forceUnnormalized && !!acc.normalized;
     const stride = bv.byteStride ?? compBytes * comps;
     const start = binBytes.byteOffset + (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
     if (compType === 5126 && stride === comps * 4) {
@@ -480,24 +624,111 @@ function parseGlbBuffer(buffer) {
     texturesRaw.push({ bytes, mime: img.mimeType || 'image/png' });
   });
 
+  const nodes = (doc.nodes ?? []).map((n, idx) => {
+    const rest = Array.isArray(n.matrix) && n.matrix.length === 16
+      ? decomposeMat4(n.matrix)
+      : {
+          t: [...(n.translation ?? [0, 0, 0])],
+          r: quatNormalize(n.rotation ?? [0, 0, 0, 1]),
+          s: [...(n.scale ?? [1, 1, 1])],
+        };
+    return {
+      index: idx,
+      name: n.name || `Node_${idx}`,
+      children: [...(n.children ?? [])],
+      parentIndex: -1,
+      mesh: n.mesh ?? null,
+      skin: n.skin ?? null,
+      rest,
+    };
+  });
+  for (const n of nodes) {
+    for (const c of n.children) {
+      if (nodes[c] && nodes[c].parentIndex < 0) nodes[c].parentIndex = n.index;
+    }
+  }
+
+  const skins = (doc.skins ?? []).map((sk, idx) => {
+    const joints = [...(sk.joints ?? [])];
+    let ibm = null;
+    if (sk.inverseBindMatrices !== undefined) {
+      ibm = readAttr(sk.inverseBindMatrices, 16);
+    }
+    if (!ibm || ibm.length < joints.length * 16) {
+      ibm = new Float32Array(joints.length * 16);
+      for (let j = 0; j < joints.length; j++) ibm.set(mat4Identity(), j * 16);
+    }
+    return {
+      index: idx,
+      name: sk.name || `Skin_${idx}`,
+      skeleton: sk.skeleton ?? null,
+      joints,
+      inverseBindMatrices: ibm,
+    };
+  });
+
+  const animations = (doc.animations ?? []).map((anim, animIdx) => {
+    const samplers = (anim.samplers ?? []).map((sp) => {
+      const input = readAttr(sp.input, 1) || new Float32Array(0);
+      const output = readAttr(sp.output, null) || new Float32Array(0);
+      return {
+        input,
+        output,
+        interpolation: sp.interpolation || 'LINEAR',
+      };
+    });
+    const channels = (anim.channels ?? [])
+      .filter((ch) => ch.target?.node !== undefined && ch.target?.path && samplers[ch.sampler])
+      .map((ch) => ({
+        sampler: ch.sampler,
+        targetNode: ch.target.node,
+        path: ch.target.path,
+      }));
+    let duration = 0;
+    for (const sp of samplers) {
+      if (sp.input.length > 0) duration = Math.max(duration, sp.input[sp.input.length - 1]);
+    }
+    return {
+      index: animIdx,
+      name: anim.name || `Clip_${animIdx + 1}`,
+      duration,
+      samplers,
+      channels,
+    };
+  });
+
+  const rootScene = doc.scenes?.[doc.scene ?? 0];
+  const rootNodes = rootScene?.nodes?.length
+    ? [...rootScene.nodes]
+    : nodes.filter((n) => n.parentIndex < 0).map((n) => n.index);
+
   const instances = [];
+  const nodeOrder = [];
+  const visitedNodes = new Set();
   const visit = (nodeIdx, parentMat) => {
+    if (visitedNodes.has(nodeIdx)) return;
     const node = doc.nodes?.[nodeIdx];
-    if (!node) return;
+    const parsedNode = nodes[nodeIdx];
+    if (!node || !parsedNode) return;
+    visitedNodes.add(nodeIdx);
+    nodeOrder.push(nodeIdx);
     const world = mat4Multiply(parentMat, nodeTransform(node));
-    if (node.mesh !== undefined) instances.push({ meshIdx: node.mesh, world });
+    if (node.mesh !== undefined) instances.push({ meshIdx: node.mesh, nodeIdx, skinIdx: node.skin ?? null, world });
     for (const c of node.children ?? []) visit(c, world);
   };
-  const rootScene = doc.scenes?.[doc.scene ?? 0];
-  if (rootScene?.nodes?.length) {
-    for (const r of rootScene.nodes) visit(r, mat4Identity());
-  } else {
-    (doc.meshes ?? []).forEach((_, idx) => instances.push({ meshIdx: idx, world: mat4Identity() }));
+  if (rootNodes.length) {
+    for (const r of rootNodes) visit(r, mat4Identity());
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    if (!visitedNodes.has(i)) visit(i, mat4Identity());
+  }
+  if (!instances.length) {
+    (doc.meshes ?? []).forEach((_, idx) => instances.push({ meshIdx: idx, nodeIdx: -1, skinIdx: null, world: mat4Identity() }));
   }
 
   const primitives = [];
   let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const { meshIdx, world } of instances) {
+  for (const { meshIdx, nodeIdx, skinIdx, world } of instances) {
     const mesh = doc.meshes?.[meshIdx];
     if (!mesh) continue;
     for (const prim of mesh.primitives ?? []) {
@@ -537,6 +768,31 @@ function parseGlbBuffer(buffer) {
       } else {
         cols = new Float32Array(vCount * 3).fill(1);
       }
+
+      const resolvedSkinIdx = skinIdx !== null ? skinIdx : (skins.length === 1 ? 0 : null);
+      const hasSkin = resolvedSkinIdx !== null && prim.attributes.JOINTS_0 !== undefined && prim.attributes.WEIGHTS_0 !== undefined && !!skins[resolvedSkinIdx]?.joints?.length;
+      let jointsAttr = null;
+      let weightsAttr = null;
+      if (hasSkin) {
+        jointsAttr = readAttr(prim.attributes.JOINTS_0, 4, true);
+        weightsAttr = readAttr(prim.attributes.WEIGHTS_0, 4);
+        for (let i = 0; i < vCount; i++) {
+          const base = i * 4;
+          const sum = weightsAttr[base] + weightsAttr[base + 1] + weightsAttr[base + 2] + weightsAttr[base + 3];
+          if (sum > 1e-6) {
+            weightsAttr[base] /= sum;
+            weightsAttr[base + 1] /= sum;
+            weightsAttr[base + 2] /= sum;
+            weightsAttr[base + 3] /= sum;
+          } else {
+            weightsAttr[base] = 1;
+            weightsAttr[base + 1] = 0;
+            weightsAttr[base + 2] = 0;
+            weightsAttr[base + 3] = 0;
+          }
+        }
+      }
+
       for (let i = 0; i < vCount; i++) {
         const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
         const wx = world[0] * x + world[4] * y + world[8] * z + world[12];
@@ -546,12 +802,230 @@ function parseGlbBuffer(buffer) {
         if (wx > maxX) maxX = wx; if (wy > maxY) maxY = wy; if (wz > maxZ) maxZ = wz;
       }
       const mat = materials[prim.material ?? 0] ?? materials[0];
-      primitives.push({ pos, nrm, uvs, cols, indices, hasUv, hasVertexColor, world, mat });
+      primitives.push({
+        pos, nrm, uvs, cols, indices,
+        hasUv, hasVertexColor, hasSkin,
+        joints: jointsAttr, weights: weightsAttr,
+        nodeIdx, skinIdx: hasSkin ? resolvedSkinIdx : null,
+        world, mat,
+      });
     }
   }
   const center = Number.isFinite(minX) ? [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2] : [0, 0, 0];
   const radius = Number.isFinite(minX) ? Math.max(0.25, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5) : 1;
-  return { primitives, texturesRaw, center, radius };
+
+  // Build deduplicated bone list across skins in hierarchical order
+  const boneMap = new Map();
+  const jointNodeSet = new Set();
+  for (const sk of skins) {
+    for (const jNodeIdx of sk.joints) jointNodeSet.add(jNodeIdx);
+  }
+  const calcDepth = (nodeIdx) => {
+    let d = 0, cur = nodes[nodeIdx]?.parentIndex ?? -1, guard = 0;
+    while (cur >= 0 && jointNodeSet.has(cur) && guard++ < 64) { d++; cur = nodes[cur]?.parentIndex ?? -1; }
+    return d;
+  };
+  for (const sk of skins) {
+    for (let j = 0; j < sk.joints.length; j++) {
+      const nodeIdx = sk.joints[j];
+      if (!boneMap.has(nodeIdx) && nodes[nodeIdx]) {
+        const p = nodes[nodeIdx].parentIndex;
+        boneMap.set(nodeIdx, {
+          nodeIdx,
+          name: nodes[nodeIdx].name,
+          parentNodeIdx: jointNodeSet.has(p) ? p : -1,
+          depth: calcDepth(nodeIdx),
+        });
+      }
+    }
+  }
+  const bones = [...boneMap.values()];
+
+  return { primitives, texturesRaw, center, radius, nodes, rootNodes, nodeOrder, skins, bones, animations };
+}
+
+function sampleSampler(sampler, time, comps) {
+  const times = sampler.input;
+  const values = sampler.output;
+  const n = times.length;
+  if (!n || !values.length) return null;
+  const stride = sampler.interpolation === 'CUBICSPLINE' ? comps * 3 : comps;
+  const readSlice = (idx, offset = 0) => {
+    const start = idx * stride + offset;
+    const out = new Array(comps);
+    for (let c = 0; c < comps; c++) out[c] = values[start + c] ?? 0;
+    return out;
+  };
+  if (n === 1 || time <= times[0]) {
+    const v = readSlice(0, sampler.interpolation === 'CUBICSPLINE' ? comps : 0);
+    return comps === 4 ? quatNormalize(v) : v;
+  }
+  if (time >= times[n - 1]) {
+    const v = readSlice(n - 1, sampler.interpolation === 'CUBICSPLINE' ? comps : 0);
+    return comps === 4 ? quatNormalize(v) : v;
+  }
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid] <= time) lo = mid; else hi = mid;
+  }
+  const t0 = times[lo], t1 = times[hi];
+  const dt = t1 - t0;
+  const u = dt > 1e-6 ? (time - t0) / dt : 0;
+
+  if (sampler.interpolation === 'STEP') {
+    const v = readSlice(lo, 0);
+    return comps === 4 ? quatNormalize(v) : v;
+  }
+  if (sampler.interpolation === 'CUBICSPLINE') {
+    const v0 = readSlice(lo, comps);
+    const b0 = readSlice(lo, comps * 2);
+    const a1 = readSlice(hi, 0);
+    const v1 = readSlice(hi, comps);
+    const u2 = u * u, u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    const out = new Array(comps);
+    for (let c = 0; c < comps; c++) {
+      out[c] = h00 * v0[c] + h10 * dt * b0[c] + h01 * v1[c] + h11 * dt * a1[c];
+    }
+    return comps === 4 ? quatNormalize(out) : out;
+  }
+  const v0 = readSlice(lo, 0);
+  const v1 = readSlice(hi, 0);
+  if (comps === 4) return quatSlerp(v0, v1, u);
+  const out = new Array(comps);
+  for (let c = 0; c < comps; c++) out[c] = v0[c] + (v1[c] - v0[c]) * u;
+  return out;
+}
+
+function applyBuiltInRigTestPose(parsed, trs, rigPoseId, time) {
+  const bones = parsed.bones || [];
+  if (!bones.length) return;
+  const poseMeta = BUILT_IN_RIG_POSES.find((p) => p.id === rigPoseId) ?? BUILT_IN_RIG_POSES[0];
+  const phase = ((time || 0) / poseMeta.duration) * Math.PI * 2;
+  const s1 = Math.sin(phase);
+  const c1 = Math.cos(phase);
+  let matchedAny = false;
+
+  const rotateBone = (nodeIdx, rx, ry, rz) => {
+    const cur = trs[nodeIdx];
+    if (!cur) return;
+    cur.r = quatNormalize(quatMultiply(cur.r, eulerDegToQuat(rx, ry, rz)));
+    matchedAny = true;
+  };
+
+  for (const b of bones) {
+    const nm = b.name.toLowerCase();
+    if (rigPoseId === '__rig_test_wave__') {
+      if (/(right|r_).*?(upperarm|shoulder|arm)/.test(nm) || /(upperarm|shoulder).*?(right|_r\b)/.test(nm)) rotateBone(b.nodeIdx, 0, 0, -55 + s1 * 18);
+      else if (/(right|r_).*?(forearm|elbow|hand)/.test(nm) || /(forearm|hand).*?(right|_r\b)/.test(nm)) rotateBone(b.nodeIdx, 0, 0, -25 + c1 * 28);
+      else if (/(head|neck)/.test(nm)) rotateBone(b.nodeIdx, s1 * 6, c1 * 8, 0);
+      else if (/(spine|chest)/.test(nm)) rotateBone(b.nodeIdx, 0, 0, s1 * 4);
+    } else if (rigPoseId === '__rig_test_walk__') {
+      if (/(left|l_).*?(thigh|upperleg|upleg|hip)/.test(nm)) rotateBone(b.nodeIdx, s1 * 26, 0, 0);
+      else if (/(right|r_).*?(thigh|upperleg|upleg|hip)/.test(nm)) rotateBone(b.nodeIdx, -s1 * 26, 0, 0);
+      else if (/(left|l_).*?(shin|calf|lowerleg|knee)/.test(nm)) rotateBone(b.nodeIdx, Math.max(0, -c1) * 32, 0, 0);
+      else if (/(right|r_).*?(shin|calf|lowerleg|knee)/.test(nm)) rotateBone(b.nodeIdx, Math.max(0, c1) * 32, 0, 0);
+      else if (/(left|l_).*?(upperarm|arm)/.test(nm)) rotateBone(b.nodeIdx, -s1 * 22, 0, 0);
+      else if (/(right|r_).*?(upperarm|arm)/.test(nm)) rotateBone(b.nodeIdx, s1 * 22, 0, 0);
+      else if (/(spine|chest|torso)/.test(nm)) rotateBone(b.nodeIdx, 3, s1 * 6, 0);
+    } else if (rigPoseId === '__rig_test_twist__') {
+      if (/(spine|chest|torso|waist)/.test(nm)) rotateBone(b.nodeIdx, 0, s1 * 16, 0);
+      else if (/(neck|head)/.test(nm)) rotateBone(b.nodeIdx, c1 * 10, s1 * 18, 0);
+      else if (/(upperarm|shoulder|arm)/.test(nm)) rotateBone(b.nodeIdx, s1 * 14, 0, c1 * 10);
+    }
+  }
+
+  // Fallback for generic/unnamed bones so every rigged asset demonstrates deformation
+  if (!matchedAny) {
+    const activeBones = bones.filter((b) => b.depth > 0).slice(0, 6);
+    const list = activeBones.length ? activeBones : bones.slice(0, 4);
+    list.forEach((b, i) => {
+      const wave = Math.sin(phase + i * 0.7);
+      if (rigPoseId === '__rig_test_walk__') rotateBone(b.nodeIdx, wave * 22 * (i % 2 === 0 ? 1 : -1), 0, 0);
+      else if (rigPoseId === '__rig_test_twist__') rotateBone(b.nodeIdx, 0, wave * 20, 0);
+      else rotateBone(b.nodeIdx, 0, 0, wave * 22);
+    });
+  }
+}
+
+export function evaluateScenePose(parsed, options = {}) {
+  const nodes = parsed.nodes || [];
+  const trs = nodes.map((n) => ({
+    t: [...n.rest.t],
+    r: [...n.rest.r],
+    s: [...n.rest.s],
+  }));
+
+  const clipIndex = options.clipIndex ?? -1;
+  const clipName = options.clipName ?? null;
+  const time = Number(options.time ?? 0);
+
+  if (clipIndex >= 0 && parsed.animations?.[clipIndex]) {
+    const clip = parsed.animations[clipIndex];
+    const t = clip.duration > 0 ? Math.max(0, Math.min(clip.duration, time)) : 0;
+    for (const ch of clip.channels) {
+      const target = trs[ch.targetNode];
+      const sp = clip.samplers[ch.sampler];
+      if (!target || !sp) continue;
+      if (ch.path === 'rotation') {
+        const val = sampleSampler(sp, t, 4);
+        if (val) target.r = val;
+      } else if (ch.path === 'translation') {
+        const val = sampleSampler(sp, t, 3);
+        if (val) target.t = val;
+      } else if (ch.path === 'scale') {
+        const val = sampleSampler(sp, t, 3);
+        if (val) target.s = val;
+      }
+    }
+  } else if (typeof clipName === 'string' && clipName.startsWith('__rig_test_')) {
+    applyBuiltInRigTestPose(parsed, trs, clipName, time);
+  }
+
+  const overrides = options.boneOverrides;
+  if (overrides) {
+    const entries = overrides instanceof Map ? overrides.entries() : Object.entries(overrides);
+    for (const [key, rot] of entries) {
+      const idx = Number(key);
+      if (!Number.isFinite(idx) || !trs[idx] || !rot) continue;
+      const rx = Number(rot.rx || 0), ry = Number(rot.ry || 0), rz = Number(rot.rz || 0);
+      if (rx || ry || rz) {
+        trs[idx].r = quatNormalize(quatMultiply(trs[idx].r, eulerDegToQuat(rx, ry, rz)));
+      }
+    }
+  }
+
+  const worldMatrices = new Array(nodes.length);
+  const order = parsed.nodeOrder?.length ? parsed.nodeOrder : nodes.map((_, i) => i);
+  for (const idx of order) {
+    const local = trsToMat4(trs[idx].t, trs[idx].r, trs[idx].s);
+    const parentIdx = nodes[idx].parentIndex;
+    worldMatrices[idx] = parentIdx >= 0 && worldMatrices[parentIdx]
+      ? mat4Multiply(worldMatrices[parentIdx], local)
+      : local;
+  }
+
+  const getSkinMatrices = (skinIdx, meshNodeIdx) => {
+    const sk = parsed.skins?.[skinIdx];
+    if (!sk || !sk.joints.length) return null;
+    const invMesh = meshNodeIdx >= 0 && worldMatrices[meshNodeIdx]
+      ? mat4Invert(worldMatrices[meshNodeIdx])
+      : mat4Identity();
+    const out = new Float32Array(sk.joints.length * 16);
+    for (let j = 0; j < sk.joints.length; j++) {
+      const jWorld = worldMatrices[sk.joints[j]] || mat4Identity();
+      const ibm = sk.inverseBindMatrices.subarray(j * 16, j * 16 + 16);
+      const jm = mat4Multiply(invMesh, mat4Multiply(jWorld, ibm));
+      out.set(jm, j * 16);
+    }
+    return out;
+  };
+
+  return { trs, worldMatrices, getSkinMatrices };
 }
 
 function compileProgram(gl, vsSrc, fsSrc) {
@@ -600,17 +1074,21 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
   let thumbQueue = Promise.resolve();
   let programs = null;
   let gridVao = null;
+  let defaultJointTex = null;
+  let skelBuffers = null;
 
   if (gl) {
     try {
       const skyProg = compileProgram(gl, SKY_VERT, SKY_FRAG);
       const gridProg = compileProgram(gl, GRID_VERT, GRID_FRAG);
       const meshProg = compileProgram(gl, MESH_VERT, MESH_FRAG);
+      const skelProg = compileProgram(gl, SKEL_VERT, SKEL_FRAG);
       programs = {
         sky: skyProg,
         skyVao: gl.createVertexArray(),
         grid: gridProg,
         mesh: meshProg,
+        skel: skelProg,
         locSkyInvVp: gl.getUniformLocation(skyProg, 'uInvViewProj'),
         locSkyBg: gl.getUniformLocation(skyProg, 'uBgMode'),
         locSkyPreset: gl.getUniformLocation(skyProg, 'uHdriPreset'),
@@ -621,6 +1099,8 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         locVp: gl.getUniformLocation(meshProg, 'uViewProj'),
         locModel: gl.getUniformLocation(meshProg, 'uModel'),
         locNormal: gl.getUniformLocation(meshProg, 'uNormalMat'),
+        locSkinned: gl.getUniformLocation(meshProg, 'uSkinned'),
+        locJointTex: gl.getUniformLocation(meshProg, 'uJointTex'),
         locCam: gl.getUniformLocation(meshProg, 'uCamPos'),
         locMode: gl.getUniformLocation(meshProg, 'uMode'),
         locChannel: gl.getUniformLocation(meshProg, 'uChannel'),
@@ -646,7 +1126,30 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         locPreset: gl.getUniformLocation(meshProg, 'uHdriPreset'),
         locRot: gl.getUniformLocation(meshProg, 'uHdriRot'),
         locBright: gl.getUniformLocation(meshProg, 'uHdriBright'),
+        locSkelVp: gl.getUniformLocation(skelProg, 'uViewProj'),
+        locSkelPointSize: gl.getUniformLocation(skelProg, 'uPointSize'),
       };
+      defaultJointTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, defaultJointTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, 1, 0, gl.RGBA, gl.FLOAT, mat4Identity());
+
+      const skelVao = gl.createVertexArray();
+      const skelPosBuf = gl.createBuffer();
+      const skelColBuf = gl.createBuffer();
+      gl.bindVertexArray(skelVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, skelPosBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, skelColBuf);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+      gl.bindVertexArray(null);
+      skelBuffers = { vao: skelVao, posBuf: skelPosBuf, colBuf: skelColBuf };
+
       gridVao = gl.createVertexArray();
       gl.bindVertexArray(gridVao);
       const gb = gl.createBuffer();
@@ -738,6 +1241,8 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         const bufNrm = makeBuf(1, p.nrm, 3);
         const bufUv = makeBuf(2, p.uvs, 2);
         const bufCol = makeBuf(3, p.cols, 3);
+        const bufJoints = p.hasSkin ? makeBuf(4, p.joints, 4) : null;
+        const bufWeights = p.hasSkin ? makeBuf(5, p.weights, 4) : null;
 
         const ibo = gl.createBuffer();
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
@@ -748,9 +1253,11 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         const nMat = new Float32Array([w[0], w[1], w[2], w[4], w[5], w[6], w[8], w[9], w[10]]);
         const pickTex = (idx) => (idx !== null && idx !== undefined ? gpuTextures[idx] ?? null : null);
         return {
-          vao, wireVao: null, bufPos, bufNrm, bufUv, bufCol,
+          vao, wireVao: null, bufPos, bufNrm, bufUv, bufCol, bufJoints, bufWeights,
           rawIndices: p.indices, count: p.indices.length, wireCount: 0,
-          hasUv: p.hasUv, hasVertexColor: p.hasVertexColor, world: p.world, normalMat: nMat,
+          hasUv: p.hasUv, hasVertexColor: p.hasVertexColor, hasSkin: p.hasSkin,
+          nodeIdx: p.nodeIdx, skinIdx: p.skinIdx,
+          world: p.world, normalMat: nMat,
           mat: p.mat,
           tex: pickTex(p.mat.imageIndex),
           ormTex: pickTex(p.mat.ormImageIndex),
@@ -759,7 +1266,16 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
           emissiveTex: pickTex(p.mat.emissiveImageIndex),
         };
       });
-      return { inspect, gpu: { center: parsed.center, radius: parsed.radius, prims: gpuPrims } };
+      let jointTex = null;
+      if (parsed.skins.length > 0) {
+        jointTex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, jointTex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      return { inspect, gpu: { center: parsed.center, radius: parsed.radius, prims: gpuPrims, parsed, jointTex } };
     })();
     cache.set(key, pending);
     try { return await pending; } catch (err) { cache.delete(key); throw err; }
@@ -786,6 +1302,10 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     bindExisting(1, p.bufNrm, 3);
     bindExisting(2, p.bufUv, 2);
     bindExisting(3, p.bufCol, 3);
+    if (p.hasSkin && p.bufJoints && p.bufWeights) {
+      bindExisting(4, p.bufJoints, 4);
+      bindExisting(5, p.bufWeights, 4);
+    }
     const wireIbo = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wireIbo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, wireIndices, gl.STATIC_DRAW);
@@ -829,7 +1349,11 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     return [w, h];
   }
 
-  async function renderToTarget(targetCanvas, gpu, state, previewTex = null, maxDim = 1536) {
+  function normalMat3FromMat4(w) {
+    return new Float32Array([w[0], w[1], w[2], w[4], w[5], w[6], w[8], w[9], w[10]]);
+  }
+
+  async function renderToTarget(targetCanvas, gpu, state, previewTex = null, maxDim = 1536, animState = null) {
     const ctx2d = targetCanvas.getContext('2d');
     if (!ctx2d || !gl || !programs || !gpu) return;
     const [w, h] = syncCanvasResolution(targetCanvas, maxDim);
@@ -890,6 +1414,16 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       gl.disable(gl.BLEND);
     }
 
+    const hasOverrideKeys = animState?.boneOverrides && Object.keys(animState.boneOverrides).length > 0;
+    const needsPoseEval = !!(animState && gpu.parsed && (
+      animState.clipIndex >= 0 ||
+      (typeof animState.clipName === 'string' && animState.clipName.startsWith('__rig_test_')) ||
+      hasOverrideKeys ||
+      animState.showSkeleton
+    ));
+    const pose = needsPoseEval ? evaluateScenePose(gpu.parsed, animState) : null;
+    const skinCache = pose ? new Map() : null;
+
     // Mesh pass
     const modeIdx = MODE_INDEX[state.shading] ?? 0;
     const chIdx = CHANNEL_INDEX[state.channel] ?? 0;
@@ -906,10 +1440,36 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     gl.uniform1i(programs.locNormalTex, 2);
     gl.uniform1i(programs.locAoTex, 3);
     gl.uniform1i(programs.locEmissiveTex, 4);
+    gl.uniform1i(programs.locJointTex, 5);
 
     for (const p of gpu.prims) {
-      gl.uniformMatrix4fv(programs.locModel, false, p.world);
-      gl.uniformMatrix3fv(programs.locNormal, false, p.normalMat);
+      const worldMat = (pose && p.nodeIdx >= 0 && pose.worldMatrices[p.nodeIdx]) ? pose.worldMatrices[p.nodeIdx] : p.world;
+      const normalMat = worldMat === p.world ? p.normalMat : normalMat3FromMat4(worldMat);
+      gl.uniformMatrix4fv(programs.locModel, false, worldMat);
+      gl.uniformMatrix3fv(programs.locNormal, false, normalMat);
+
+      let isSkinned = false;
+      if (pose && p.hasSkin && gpu.jointTex && p.skinIdx !== null) {
+        const sKey = `${p.skinIdx}:${p.nodeIdx}`;
+        let jm = skinCache.get(sKey);
+        if (!jm) {
+          jm = pose.getSkinMatrices(p.skinIdx, p.nodeIdx);
+          skinCache.set(sKey, jm);
+        }
+        if (jm && jm.length >= 16) {
+          const numJoints = jm.length / 16;
+          gl.activeTexture(gl.TEXTURE5);
+          gl.bindTexture(gl.TEXTURE_2D, gpu.jointTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, numJoints, 0, gl.RGBA, gl.FLOAT, jm);
+          isSkinned = true;
+        }
+      }
+      if (!isSkinned) {
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D, defaultJointTex);
+      }
+      gl.uniform1i(programs.locSkinned, isSkinned ? 1 : 0);
+
       gl.uniform4fv(programs.locBase, p.mat.baseColor);
       gl.uniform1f(programs.locMetal, p.mat.metallic);
       gl.uniform1f(programs.locRough, p.mat.roughness);
@@ -949,13 +1509,75 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         gl.drawElements(gl.LINES, p.wireCount, gl.UNSIGNED_INT, 0);
       }
     }
+
+    // X-ray skeleton overlay
+    if (pose && animState?.showSkeleton && skelBuffers && gpu.parsed?.bones?.length) {
+      const bones = gpu.parsed.bones;
+      const selNode = animState.selectedJointNode;
+      const linePos = [];
+      const lineCol = [];
+      const ptPos = [];
+      const ptCol = [];
+      let selPt = null;
+      for (const b of bones) {
+        const m = pose.worldMatrices[b.nodeIdx];
+        if (!m) continue;
+        const px = m[12], py = m[13], pz = m[14];
+        const isSel = b.nodeIdx === selNode;
+        if (isSel) {
+          selPt = [px, py, pz];
+        } else {
+          ptPos.push(px, py, pz);
+          ptCol.push(1.0, 0.85, 0.25);
+        }
+        if (b.parentNodeIdx >= 0 && pose.worldMatrices[b.parentNodeIdx]) {
+          const pm = pose.worldMatrices[b.parentNodeIdx];
+          linePos.push(pm[12], pm[13], pm[14], px, py, pz);
+          const col = (isSel || b.parentNodeIdx === selNode) ? [1.0, 0.58, 0.2] : [0.25, 0.95, 0.78];
+          lineCol.push(...col, ...col);
+        }
+      }
+      gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(programs.skel);
+      gl.uniformMatrix4fv(programs.locSkelVp, false, vp);
+      gl.bindVertexArray(skelBuffers.vao);
+      if (linePos.length) {
+        gl.uniform1f(programs.locSkelPointSize, 1.0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, skelBuffers.posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(linePos), gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, skelBuffers.colBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lineCol), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINES, 0, linePos.length / 3);
+      }
+      if (ptPos.length) {
+        gl.uniform1f(programs.locSkelPointSize, 7.0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, skelBuffers.posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(ptPos), gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, skelBuffers.colBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(ptCol), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.POINTS, 0, ptPos.length / 3);
+      }
+      if (selPt) {
+        gl.uniform1f(programs.locSkelPointSize, 12.0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, skelBuffers.posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(selPt), gl.DYNAMIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, skelBuffers.colBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([1.0, 0.28, 0.25]), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.POINTS, 0, 1);
+      }
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+    }
+
     gl.bindVertexArray(null);
     gl.flush();
     ctx2d.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
     ctx2d.drawImage(offscreen, 0, 0, w, h, 0, 0, targetCanvas.width, targetCanvas.height);
   }
 
-  function bindOrbitControls(element, canvas, getGpu, viewState, maxDim = 1536, onStateChange = null) {
+  function bindOrbitControls(element, canvas, getGpu, viewState, maxDim = 1536, onStateChange = null, getAnimState = null) {
     let drag = null, rafId = 0, rendering = false, dirty = false;
     const render = async () => {
       const gpu = getGpu();
@@ -964,7 +1586,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       rendering = true;
       try {
         const tex = viewState.previewTextureAssetId ? await getPreviewTexture(viewState.previewTextureAssetId) : null;
-        await renderToTarget(canvas, gpu, viewState, tex, maxDim);
+        await renderToTarget(canvas, gpu, viewState, tex, maxDim, getAnimState?.() ?? null);
       } finally {
         rendering = false;
         if (dirty) {
@@ -1193,23 +1815,183 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     let gpu = null;
     let alive = true;
     let resizeRaf = 0;
-    const ctrl = bindOrbitControls(canvasEl, canvasEl, () => gpu, viewState, 2048);
+    let playRaf = 0;
+    let lastTickMs = 0;
+    let timeListeners = [];
+    const animState = {
+      clipSelection: 'none',
+      clipIndex: -1,
+      clipName: null,
+      playing: false,
+      time: 0,
+      duration: 0,
+      speed: 1,
+      loop: true,
+      showSkeleton: false,
+      selectedJointNode: null,
+      boneOverrides: {},
+    };
+    const ctrl = bindOrbitControls(canvasEl, canvasEl, () => gpu, viewState, 2048, null, () => animState);
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
       if (!alive || !gpu || resizeRaf) return;
       resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; if (alive && gpu) void ctrl.render(); });
     }) : null;
     ro?.observe(canvasEl);
+
+    const notifyTime = () => {
+      for (const cb of timeListeners) {
+        try { cb(animState.time, animState.duration, animState.playing); } catch {}
+      }
+    };
+
+    const stopPlayback = () => {
+      if (playRaf) {
+        cancelAnimationFrame(playRaf);
+        playRaf = 0;
+      }
+      lastTickMs = 0;
+    };
+
+    const startPlayback = () => {
+      if (!alive || playRaf || !animState.playing || animState.duration <= 0) return;
+      lastTickMs = performance.now();
+      const step = (now) => {
+        playRaf = 0;
+        if (!alive || !animState.playing || animState.duration <= 0) return;
+        const dt = Math.min(0.1, Math.max(0, (now - lastTickMs) / 1000));
+        lastTickMs = now;
+        let nextTime = animState.time + dt * (animState.speed || 1);
+        if (nextTime >= animState.duration) {
+          if (animState.loop) {
+            nextTime = animState.duration > 0 ? (nextTime % animState.duration) : 0;
+          } else {
+            nextTime = animState.duration;
+            animState.playing = false;
+          }
+        } else if (nextTime < 0) {
+          nextTime = animState.loop ? (animState.duration + (nextTime % animState.duration)) : 0;
+        }
+        animState.time = nextTime;
+        notifyTime();
+        void ctrl.render();
+        if (animState.playing) playRaf = requestAnimationFrame(step);
+      };
+      playRaf = requestAnimationFrame(step);
+    };
+
+    const applyClipSelection = (sel) => {
+      animState.clipSelection = sel || 'none';
+      animState.clipIndex = -1;
+      animState.clipName = null;
+      animState.duration = 0;
+      animState.time = 0;
+      const parsed = gpu?.parsed;
+      if (typeof sel === 'string' && sel.startsWith('clip:')) {
+        const idx = Number(sel.slice(5));
+        const clip = parsed?.animations?.[idx];
+        if (clip) {
+          animState.clipIndex = idx;
+          animState.clipName = clip.name;
+          animState.duration = clip.duration || 0;
+        }
+      } else if (typeof sel === 'string' && sel.startsWith('rig:')) {
+        const rigId = sel.slice(4);
+        const pose = BUILT_IN_RIG_POSES.find((p) => p.id === rigId);
+        if (pose) {
+          animState.clipName = pose.id;
+          animState.duration = pose.duration;
+        }
+      }
+      if (animState.duration <= 0) animState.playing = false;
+    };
+
+    const getRigInfo = () => {
+      const parsed = gpu?.parsed;
+      const joints = parsed?.bones || [];
+      const animations = (parsed?.animations || []).map((a) => ({
+        index: a.index,
+        name: a.name,
+        duration: a.duration,
+      }));
+      return {
+        hasSkeleton: joints.length > 0,
+        hasAnimations: animations.length > 0,
+        animations,
+        joints,
+        builtInPoses: BUILT_IN_RIG_POSES,
+        state: { ...animState },
+      };
+    };
+
+    const setAnimationState = (patch = {}) => {
+      if (!patch || typeof patch !== 'object') return;
+      if ('clipSelection' in patch) applyClipSelection(patch.clipSelection);
+      if ('speed' in patch) animState.speed = Math.max(0.1, Math.min(4, Number(patch.speed) || 1));
+      if ('loop' in patch) animState.loop = !!patch.loop;
+      if ('showSkeleton' in patch) animState.showSkeleton = !!patch.showSkeleton;
+      if ('selectedJointNode' in patch) animState.selectedJointNode = patch.selectedJointNode ?? null;
+      if ('time' in patch) {
+        const t = Number(patch.time) || 0;
+        animState.time = animState.duration > 0 ? Math.max(0, Math.min(animState.duration, t)) : 0;
+      }
+      if ('playing' in patch) animState.playing = !!patch.playing && animState.duration > 0;
+      stopPlayback();
+      if (animState.playing) startPlayback();
+      notifyTime();
+      if (gpu) void ctrl.render();
+    };
+
+    const setBoneOverride = (nodeIdx, rx, ry, rz) => {
+      if (nodeIdx === null || nodeIdx === undefined) return;
+      const key = String(nodeIdx);
+      const x = Number(rx || 0), y = Number(ry || 0), z = Number(rz || 0);
+      if (!x && !y && !z) delete animState.boneOverrides[key];
+      else animState.boneOverrides[key] = { rx: x, ry: y, rz: z };
+      if (gpu) void ctrl.render();
+    };
+
+    const resetPose = () => {
+      animState.boneOverrides = {};
+      animState.time = 0;
+      animState.playing = false;
+      stopPlayback();
+      notifyTime();
+      if (gpu) void ctrl.render();
+    };
+
+    const onTimeUpdate = (cb) => {
+      if (typeof cb === 'function') timeListeners.push(cb);
+      return () => { timeListeners = timeListeners.filter((x) => x !== cb); };
+    };
+
     const loaded = loadAssetEntry(asset).then(async (entry) => {
       if (!alive) return entry;
       gpu = entry.gpu;
+      if (gpu?.parsed) {
+        if (gpu.parsed.animations?.length > 0) {
+          applyClipSelection('clip:0');
+          if (animState.duration > 0) animState.playing = true;
+        }
+        if (gpu.parsed.bones?.length > 0 && animState.selectedJointNode === null) {
+          animState.selectedJointNode = gpu.parsed.bones[0].nodeIdx;
+        }
+      }
       if (gpu) await ctrl.render();
+      if (animState.playing) startPlayback();
       return entry;
     });
+
     return {
       loaded,
       render: ctrl.render,
+      getRigInfo,
+      setAnimationState,
+      setBoneOverride,
+      resetPose,
+      onTimeUpdate,
       destroy() {
         alive = false;
+        stopPlayback();
         if (resizeRaf) cancelAnimationFrame(resizeRaf);
         ro?.disconnect();
         ctrl.destroy();

@@ -40,7 +40,7 @@ function setOptions(select, items, value) {
 
 export function createNodeEditor({
   byId, stage, text, canEdit, profiles, getNode, updateNode, getSelection, getAssets, getTasks,
-  modelViewport, onOpenNodeHistory, onImageTool, onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
+  modelViewport, onOpenNodeHistory, onImageTool, onModelTool, onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
 }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
@@ -70,7 +70,7 @@ export function createNodeEditor({
     const card = template.content.firstElementChild.cloneNode(true);
     const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
     const id = initialNode.id;
-    const imageToolbar = field('image-toolbar'), historyBtn = field('history-btn');
+    const imageToolbar = field('image-toolbar'), modelToolbar = field('model-toolbar'), historyBtn = field('history-btn');
     const kind = field('kind'), textRole = field('text-role'), titleText = field('title-text'), title = field('title'), rank = field('rank');
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
     const mvFields = field('multiview-fields'), mvCountBadge = field('mv-count'), mvNet = field('mv-net');
@@ -94,6 +94,8 @@ export function createNodeEditor({
     const modelUvBakeWrap = field('model-uv-bake-wrap'), modelUvBake = field('model-uv-bake');
     const modelPartStagedWrap = field('model-part-staged-wrap'), modelPartStaged = field('model-part-staged');
     const modelPartPostWrap = field('model-part-post-wrap'), modelPartPost = field('model-part-post');
+    const modelSegmentGranularityWrap = field('model-segment-granularity-wrap'), modelSegmentGranularity = field('model-segment-granularity');
+    const modelSplitConnectivityWrap = field('model-split-connectivity-wrap'), modelSplitConnectivity = field('model-split-connectivity');
     const modelCostHint = field('model-cost-hint');
     const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport'), videoEl = field('video'), audioEl = field('audio'), details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
@@ -108,7 +110,7 @@ export function createNodeEditor({
     if (!multiviewNode) mvFields.remove();
     else mvFields.hidden = false;
     if (!generatorNode) field('generator-fields').remove();
-    if (!previewNode) { imageToolbar?.remove(); media.remove(); modelViewportEl.remove(); videoEl.remove(); audioEl.remove(); }
+    if (!previewNode) { imageToolbar?.remove(); modelToolbar?.remove(); media.remove(); modelViewportEl.remove(); videoEl.remove(); audioEl.remove(); }
     if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
     card.dataset.kind = initialNode.kind;
@@ -144,7 +146,7 @@ export function createNodeEditor({
       if (!force && editable === enabled) return;
       editable = enabled;
       for (const control of card.querySelectorAll('input, textarea, select, button')) {
-        if (control === historyBtn || control.dataset.imgTool === 'img-preview') { control.disabled = false; continue; }
+        if (control === historyBtn || control.dataset.imgTool === 'img-preview' || control.dataset.modelTool === 'model-inspect') { control.disabled = false; continue; }
         if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
         else if (control.classList.contains('workflow-reset-btn')) control.disabled = !enabled || control.dataset.clean === 'true';
         else control.disabled = !enabled;
@@ -180,6 +182,10 @@ export function createNodeEditor({
       const anims = caps.animations ?? [];
       setOptions(modelAnimation, [['', text('paramDefault')], ...anims.map((a) => [a, text(`anim_${a}`)])],
         typeof parsed.animation === 'string' && anims.includes(parsed.animation) ? parsed.animation : '');
+
+      const segGrans = caps.segmentGranularities ?? [];
+      setOptions(modelSegmentGranularity, [['', text('paramDefault')], ...segGrans.map((g) => [g, text(`seg_${g}`)])],
+        typeof parsed.segmentGranularity === 'string' && segGrans.includes(parsed.segmentGranularity) ? parsed.segmentGranularity : '');
     }
 
     function syncModelFieldVisibility(caps, uiTask, textureChecked) {
@@ -197,6 +203,8 @@ export function createNodeEditor({
       modelUvBakeWrap.hidden = !vis.bakeUv;
       modelPartStagedWrap.hidden = !vis.stagedGeneration;
       modelPartPostWrap.hidden = !vis.postProcess;
+      modelSegmentGranularityWrap.hidden = !vis.segmentGranularity;
+      modelSplitConnectivityWrap.hidden = !vis.splitByConnectivity;
       return vis;
     }
 
@@ -281,6 +289,7 @@ export function createNodeEditor({
         modelUvBake.checked = parsed.bakeUv !== false;
         modelPartStaged.checked = parsed.stagedGeneration === true;
         modelPartPost.checked = parsed.postProcess !== false;
+        modelSplitConnectivity.checked = parsed.splitByConnectivity !== false;
         syncModelFieldVisibility(caps, uiTask, modelTexture.checked);
         const unit = selected?.price;
         modelCostHint.textContent = unit
@@ -501,6 +510,7 @@ export function createNodeEditor({
       currentTask = previewNode ? resolveSourceTask(node) : null;
       if (historyBtn) historyBtn.hidden = multiviewNode ? mvFilled === 0 : !currentTask;
       if (imageToolbar) imageToolbar.hidden = !(previewNode && !!info && !info.missing && (info.kind === 'image' || info.kind === 'mask'));
+      if (modelToolbar) modelToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'model');
       if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
       if (textNode && textRole.value !== (node.textRole ?? 'normal')) textRole.value = node.textRole ?? 'normal';
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
@@ -618,7 +628,8 @@ export function createNodeEditor({
       const uiTask = caps.tasks.includes(modelTaskType.value) ? modelTaskType.value : (caps.tasks[0] ?? 'text_to_model');
       if (control === modelTaskType) {
         syncModelOptionControls(caps, uiTask, { targetFormat: modelFormat.value, textureSize: modelTextureSize.value,
-          rigType: modelRigType.value, rigSpec: modelRigSpec.value, animation: modelAnimation.value });
+          rigType: modelRigType.value, rigSpec: modelRigSpec.value, animation: modelAnimation.value,
+          segmentGranularity: modelSegmentGranularity.value });
       }
       const vis = syncModelFieldVisibility(caps, uiTask, modelTexture.checked);
       if (!vis.multiView) modelMultiView.checked = false;
@@ -648,6 +659,8 @@ export function createNodeEditor({
       if (vis.bakeUv && !modelUvBake.checked) next.bakeUv = false;
       if (vis.stagedGeneration && modelPartStaged.checked) next.stagedGeneration = true;
       if (vis.postProcess && !modelPartPost.checked) next.postProcess = false;
+      if (vis.segmentGranularity && modelSegmentGranularity.value) next.segmentGranularity = modelSegmentGranularity.value;
+      if (vis.splitByConnectivity && !modelSplitConnectivity.checked) next.splitByConnectivity = false;
 
       setError();
       updateGenerator({ parameters: Object.keys(next).length ? JSON.stringify(next) : null }, control);
@@ -739,7 +752,7 @@ export function createNodeEditor({
       for (const ctrl of [
         modelTaskType, modelMultiView, modelFormat, modelTopology, modelTexture,
         modelTextureSize, modelHdTexture, modelRigType, modelRigSpec, modelAnimation,
-        modelUvBake, modelPartStaged, modelPartPost,
+        modelUvBake, modelPartStaged, modelPartPost, modelSegmentGranularity, modelSplitConnectivity,
       ]) {
         ctrl.addEventListener('change', () => applyModelParameters(ctrl));
       }
@@ -792,6 +805,15 @@ export function createNodeEditor({
       event.stopPropagation();
       const latest = getNode(id) ?? current;
       if (latest) onImageTool?.(btn.dataset.imgTool, latest);
+    });
+    modelToolbar?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
+    modelToolbar?.addEventListener('click', (event) => {
+      const btn = event.target instanceof Element ? event.target.closest('[data-model-tool]') : null;
+      if (!btn || btn.disabled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const latest = getNode(id) ?? current;
+      if (latest) onModelTool?.(btn.dataset.modelTool, latest);
     });
     historyBtn?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
     historyBtn?.addEventListener('click', (event) => {
