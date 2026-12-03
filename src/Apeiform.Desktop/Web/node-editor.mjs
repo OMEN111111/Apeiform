@@ -79,7 +79,7 @@ export function createNodeEditor({
     const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
     const sizeSelect = field('size'), sizeCustom = field('size-custom'), outputFormat = field('output-format');
     const quality = field('quality'), seedInput = field('seed'), watermarkSelect = field('watermark');
-    const modelParams = field('model-params'), modelTaskType = field('model-task-type'), modelFormat = field('model-format');
+    const modelParams = field('model-params'), modelTaskType = field('model-task-type'), modelMultiViewWrap = field('model-multiview-wrap'), modelMultiView = field('model-multiview'), modelFormat = field('model-format');
     const modelTopology = field('model-topology'), modelFaceLimit = field('model-face-limit'), modelTexture = field('model-texture'), modelCostHint = field('model-cost-hint');
     const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport'), videoEl = field('video'), audioEl = field('audio'), details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
@@ -202,7 +202,12 @@ export function createNodeEditor({
       if (showModelParams) {
         let parsed = {};
         try { parsed = JSON.parse(settings.parameters ?? '{}') || {}; } catch { parsed = {}; }
-        modelTaskType.value = typeof parsed.taskType === 'string' ? parsed.taskType : 'generate';
+        const rawTask = typeof parsed.taskType === 'string' && parsed.taskType ? parsed.taskType : 'text_to_model';
+        const uiTask = rawTask === 'generate' ? 'text_to_model' : rawTask === 'multiview_to_model' ? 'image_to_model' : rawTask;
+        modelTaskType.value = uiTask;
+        const isImg3d = uiTask === 'image_to_model';
+        modelMultiViewWrap.hidden = !isImg3d;
+        modelMultiView.checked = isImg3d && (parsed.multiView === true || rawTask === 'multiview_to_model');
         modelFormat.value = typeof parsed.targetFormat === 'string' ? parsed.targetFormat : '';
         modelTopology.value = typeof parsed.topology === 'string' ? parsed.topology : '';
         if (document.activeElement !== modelFaceLimit) {
@@ -544,7 +549,11 @@ export function createNodeEditor({
     function applyModelParameters(control) {
       if (!canEdit()) return;
       const next = {};
-      if (modelTaskType.value && modelTaskType.value !== 'generate') next.taskType = modelTaskType.value;
+      const isImg3d = modelTaskType.value === 'image_to_model';
+      modelMultiViewWrap.hidden = !isImg3d;
+      if (!isImg3d) modelMultiView.checked = false;
+      if (modelTaskType.value && modelTaskType.value !== 'text_to_model') next.taskType = modelTaskType.value;
+      if (isImg3d && modelMultiView.checked) next.multiView = true;
       if (modelFormat.value) next.targetFormat = modelFormat.value;
       if (modelTopology.value) next.topology = modelTopology.value;
       const faces = modelFaceLimit.value.trim();
@@ -652,7 +661,7 @@ export function createNodeEditor({
           applyImageParameters(seedInput);
         }
       });
-      for (const ctrl of [modelTaskType, modelFormat, modelTopology, modelTexture]) {
+      for (const ctrl of [modelTaskType, modelMultiView, modelFormat, modelTopology, modelTexture]) {
         ctrl.addEventListener('change', () => applyModelParameters(ctrl));
       }
       modelFaceLimit.addEventListener('input', () => applyModelParameters(modelFaceLimit));

@@ -91,15 +91,26 @@ internal sealed partial class GenerationScheduler
                 }
             }
         }
-        var bindings = generators.Select(generator => ValidateSettings(generator.Generator, inputs, requireAnyInput: true)).ToArray();
+        var perGenInputs = new FrozenInput[generators.Length][];
+        var bindings = new FrozenProvider?[generators.Length];
+        for (int order = 0; order < generators.Length; order++)
+        {
+            var gen = generators[order].Generator!;
+            ProviderProfile? prof = gen.Channel == "provider" && gen.ProviderId is Guid pid ? providers.Require(pid).Profile : null;
+            FrozenInput[] genInputs = (prof is null || !ProviderRegistry.IsWorkflow(prof.Kind))
+                ? CustomJsonApi.FilterModelInputs(gen, prof, inputs)
+                : inputs;
+            perGenInputs[order] = genInputs;
+            bindings[order] = ValidateSettings(gen, genInputs, requireAnyInput: true);
+        }
         if (generators.Select(node => node.Generator!.Category).Distinct().Count() != 1)
             throw Error("mixed-generators", "Select generators of one category for a submission.");
 
         List<GenerationPlacement.Area> occupied = GenerationPlacement.Occupied(graph, canvasesTasks);
         var now = _clock.GetUtcNow();
-        string status = inputs.Any(input => input.DependencyTaskId is not null && input.AssetId is null) ? "waiting" : "queued";
         var tasks = generators.Select((node, order) =>
         {
+            string status = perGenInputs[order].Any(input => input.DependencyTaskId is not null && input.AssetId is null) ? "waiting" : "queued";
             var reserved = ReserveForNode(node, status, occupied);
             if (targetedMultiView && reserved.Length > 0)
             {
@@ -113,7 +124,7 @@ internal sealed partial class GenerationScheduler
             var settings = bindings[order] is { } b && ProviderRegistry.IsWorkflow(b.Kind)
                 ? node.Generator! with { Count = reserved.Length } : node.Generator!;
             return new GenerationTask(Guid.NewGuid(), request.RequestId, project.ProjectId, request.CanvasId, node.Id,
-                settings, inputs, reserved, status, 0, now.AddTicks(order), now.AddTicks(order),
+                settings, perGenInputs[order], reserved, status, 0, now.AddTicks(order), now.AddTicks(order),
                 EstimatedCost: bindings[order] is null ? 0m : bindings[order]!.Price?.PerOutput * settings.Count,
                 ActualCost: bindings[order] is null ? 0m : null,
                 Provider: bindings[order]);

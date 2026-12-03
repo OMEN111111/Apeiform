@@ -202,7 +202,7 @@ function defaultApiMapping(category) {
     requestTemplate: JSON.stringify(isImage
       ? { model: '{{model}}', prompt: '{{prompt}}', image: '{{image}}', n: '{{count}}', size: '{{size|1024x1024}}', output_format: '{{outputFormat|png}}' }
       : isModel
-        ? { model: '{{model}}', type: '{{taskType|generate}}', prompt: '{{prompt}}', texture: '{{texture|true}}', format: '{{targetFormat|glb}}', topology: '{{topology}}', face_limit: '{{faceLimit}}' }
+        ? { model: '{{model}}', type: '{{taskType|text_to_model}}', prompt: '{{prompt}}', texture: '{{texture|true}}', format: '{{targetFormat|glb}}', topology: '{{topology}}', face_limit: '{{faceLimit}}' }
         : { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}' }, null, 2),
   };
 }

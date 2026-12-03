@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.5.5
+
+- 新增 **三维生成器任务拆分与多视图生成选项**：
+  - 将模型生成任务拆分为 **「文生 3D」（`text_to_model`）** 与 **「图生 3D」（`image_to_model`）**；仅在「图生 3D」模式下显示 **「多视图生成」** 复选框（默认不勾选，不勾选为单视图生 3D，勾选为多视图生 3D）。
+  - **不支持视角自动忽略与历史过滤**：当所选生成模型不支持部分视角时（如 Tripo3D 不支持顶视图、底视图与各类 45° 斜视角），在任务冻结与执行阶段直接忽略不支持视角，不上传也不写入任务输入记录，因此**生成历史与属性面板**中不会显示被忽略的视角，保留的视角均附带中文视角标签。
+- 新增 **Tripo3D 图生 3D / 多视图生 3D 完整协议接入与模板兼容增强**：
+  - 支持先通过 Tripo `POST upload`（`multipart/form-data`）上传参考图换取 `file_token`，再自动按单视图（`image_to_model` + `file`）或多视图（`multiview_to_model` + `[front, left, back, right]`）提交任务。
+  - 当模板引用 `{{prompt}}` 但本次仅提供图片无文本输入时自动省略 `"prompt"` 字段（图文皆空仍拦截报错）。
+- 优化 **JSON API HTTP 提交稳定性与错误诊断**（[ProviderHttp.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/ProviderHttp.cs)、[CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs)）：
+  - POST JSON 统一使用显式 `Content-Length`；非 2xx 响应提取并脱敏（`[redacted]`）上游真实错误码/描述附带展示；在提交阶段对未计费的偶发 HTTP `404`/`429` 自动退避重试最多 2 次。
+
 ## v0.5.4
 
 - 修复 **API 渠道运行「多视图生成」与图生图报 `Map all selected inputs to the request template.`（`api-input-unmapped`）的问题**：

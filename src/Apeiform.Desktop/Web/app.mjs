@@ -1220,7 +1220,9 @@ function openNodeHistory(node, task, asset) {
         head.append(thumb);
       }
       const refKindLabel = t(kindKey[refAsset?.kind] ?? 'kindImage');
-      head.append(element('strong', '', `${t('historyRefAsset')} · ${refKindLabel}: ${refAsset?.name ?? t('historyAssetUnavailable')}`));
+      const slotSuffix = input.slot && ['front', 'top', 'bottom', 'left', 'right', 'back', 'left45', 'right45', 'top45', 'bottom45'].includes(input.slot)
+        ? ` (${t(`mvSlot_${input.slot}`)})` : '';
+      head.append(element('strong', '', `${t('historyRefAsset')} · ${refKindLabel}${slotSuffix}: ${refAsset?.name ?? t('historyAssetUnavailable')}`));
       main.append(head);
       const singleBtn = element('button', 'secondary', t('historyExportNode'));
       singleBtn.type = 'button';
@@ -1260,7 +1262,15 @@ function openNodeHistory(node, task, asset) {
   if (parsedParams && typeof parsedParams === 'object' && Object.keys(parsedParams).length) {
     const paramDl = element('dl', 'history-kv');
     for (const [k, v] of Object.entries(parsedParams)) {
-      addRow(paramDl, k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      if (k === 'taskType' && typeof v === 'string') {
+        const key = `modelOp_${v}`;
+        const labelVal = t(key);
+        addRow(paramDl, t('modelTaskType'), labelVal !== key ? labelVal : v);
+      } else if (k === 'multiView' && typeof v === 'boolean') {
+        addRow(paramDl, t('modelMultiViewGen'), t(v ? 'paramOn' : 'paramOff'));
+      } else {
+        addRow(paramDl, k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      }
     }
     paramSec.append(paramDl);
   } else {

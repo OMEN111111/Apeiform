@@ -110,7 +110,8 @@ internal sealed class ProviderExecution(string dataDirectory, ProviderRegistry r
                     var model = SelectModel(account.Profile, task.Settings.Model);
                     ProviderSource Open(FrozenInput input, CancellationToken token) => ReadInput(path, input, token);
                     JsonObject body = comfy is not null ? await comfy.Prepare(model, task, Open, lifetime).ConfigureAwait(false) :
-                        cloud is not null ? await cloud.Prepare(model, task, Open, lifetime).ConfigureAwait(false) : api!.Prepare(task, Open, lifetime);
+                        cloud is not null ? await cloud.Prepare(model, task, Open, lifetime).ConfigureAwait(false) :
+                        await api!.PrepareAsync(task, Open, lifetime).ConfigureAwait(false);
                     return new(Request: body);
                 case ProviderOperation.Submit when comfy is not null:
                     return new(Id: await comfy.Submit(request!, task.TaskId, lifetime).ConfigureAwait(false));

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -260,7 +262,213 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
     private static string ToDataUri(ProviderSource asset) =>
         $"data:{MimeTypeFor(asset.Extension)};base64,{Convert.ToBase64String(asset.Bytes)}";
 
-    internal JsonObject Prepare(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token)
+    internal static readonly string[] TripoSupportedViews = ["front", "left", "back", "right"];
+
+    internal static string ResolveModelTaskType(string? parametersText)
+    {
+        if (ParseParameters(parametersText) is not { } parameters) return "text_to_model";
+        string? taskType = ProviderHttp.String(parameters["taskType"])?.Trim();
+        bool multiView = parameters["multiView"] is JsonValue mvVal && mvVal.TryGetValue<bool>(out bool mv) && mv;
+        if (string.Equals(taskType, "multiview_to_model", StringComparison.OrdinalIgnoreCase) ||
+            (string.Equals(taskType, "image_to_model", StringComparison.OrdinalIgnoreCase) && multiView))
+            return "multiview_to_model";
+        if (string.Equals(taskType, "image_to_model", StringComparison.OrdinalIgnoreCase))
+            return "image_to_model";
+        if (string.IsNullOrEmpty(taskType) || string.Equals(taskType, "generate", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(taskType, "text_to_model", StringComparison.OrdinalIgnoreCase))
+            return "text_to_model";
+        return taskType;
+    }
+
+    internal static bool IsTripoProfile(ProviderProfile profile)
+    {
+        if (profile.Kind != "json-api" || profile.Api is null) return false;
+        return Uri.TryCreate(profile.Endpoint, UriKind.Absolute, out Uri? endpoint) && IsTripoApi(endpoint, profile.Api);
+    }
+
+    internal static bool IsTripoApi(Uri endpoint, JsonApiMapping mapping)
+    {
+        string host = endpoint.IdnHost;
+        if (host.Equals("tripo3d.ai", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".tripo3d.ai", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return endpoint.IsLoopback &&
+            string.Equals(mapping.SubmitPath, "task", StringComparison.Ordinal) &&
+            string.Equals(mapping.JobIdPath, "/data/task_id", StringComparison.Ordinal) &&
+            mapping.RequestTemplate.Contains("model_version", StringComparison.Ordinal);
+    }
+
+    private static string TripoFileType(string extension) => extension.Trim().ToLowerInvariant() switch
+    {
+        ".png" => "png",
+        ".webp" => "webp",
+        _ => "jpg",
+    };
+
+    internal static FrozenInput[] FilterModelInputs(GeneratorSettings settings, ProviderProfile? profile, FrozenInput[] inputs)
+    {
+        if (!string.Equals(settings.Category, "model", StringComparison.Ordinal)) return inputs;
+        if (profile is not null && ProviderRegistry.IsWorkflow(profile.Kind)) return inputs;
+
+        static bool IsImageInput(FrozenInput input) =>
+            (input.AssetId.HasValue || input.DependencyTaskId.HasValue) &&
+            (input.AssetKind is null or "image" or "mask");
+
+        string mode = ResolveModelTaskType(settings.Parameters);
+        if (mode == "text_to_model")
+        {
+            var texts = inputs.Where(i => i.Text is not null).ToArray();
+            if (!texts.Any(i => i.TextRole != "negative"))
+                throw new BackendException("invalid-selection", "Text to 3D requires a text prompt. Switch task type to Image to 3D to generate from images.");
+            return texts;
+        }
+        if (mode == "image_to_model")
+        {
+            var nonImages = inputs.Where(i => !IsImageInput(i)).ToArray();
+            var images = inputs.Where(IsImageInput).ToArray();
+            if (images.Length == 0)
+                throw new BackendException("invalid-selection", "Image to 3D requires a reference image or multi-view node.");
+            FrozenInput chosen = images.FirstOrDefault(i => string.Equals(i.Slot, "front", StringComparison.Ordinal)) ?? images[0];
+            return [.. nonImages, chosen];
+        }
+        if (mode == "multiview_to_model")
+        {
+            var nonImages = inputs.Where(i => !IsImageInput(i)).ToArray();
+            var images = inputs.Where(IsImageInput).ToArray();
+            if (images.Length == 0)
+                throw new BackendException("invalid-selection", "Multi-view 3D requires reference images or a multi-view node.");
+            if (profile is not null && IsTripoProfile(profile))
+            {
+                var slotted = images.Where(i => !string.IsNullOrEmpty(i.Slot)).ToArray();
+                var supportedBySlot = new Dictionary<string, FrozenInput>(StringComparer.Ordinal);
+                foreach (var item in slotted)
+                {
+                    if (TripoSupportedViews.Contains(item.Slot!, StringComparer.Ordinal) && !supportedBySlot.ContainsKey(item.Slot!))
+                        supportedBySlot[item.Slot!] = item;
+                }
+                var unslotted = images.Where(i => string.IsNullOrEmpty(i.Slot)).ToArray();
+                var kept = new List<FrozenInput>(4);
+                foreach (string view in TripoSupportedViews)
+                {
+                    if (supportedBySlot.TryGetValue(view, out var match))
+                        kept.Add(match);
+                }
+                foreach (var extra in unslotted)
+                {
+                    if (kept.Count >= 4) break;
+                    kept.Add(extra);
+                }
+                if (kept.Count < 2 || (slotted.Length > 0 && !supportedBySlot.ContainsKey("front")))
+                    throw new BackendException("invalid-selection", "Tripo multi-view 3D requires at least 2 supported views (front/left/back/right), including front.");
+                return [.. nonImages, .. kept];
+            }
+            return inputs;
+        }
+        return inputs;
+    }
+
+    internal async Task<JsonObject> PrepareAsync(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token)
+    {
+        if (!IsTripoApi(http.Endpoint, mapping))
+            return Prepare(task, open, token);
+        string mode = ResolveModelTaskType(task.Settings.Parameters);
+        if (mode is not ("image_to_model" or "multiview_to_model"))
+            return Prepare(task, open, token);
+
+        JsonObject request = PrepareCore(task, open, requireMappedAssets: false, token);
+        request.Remove("prompt");
+
+        var assets = task.Inputs.Where(i => i.AssetId.HasValue).ToArray();
+        long inputBytes = 0;
+
+        async Task<(ProviderSource Source, string FileToken)> UploadAsync(FrozenInput input)
+        {
+            var src = open(input, token);
+            if ((inputBytes += src.Bytes.Length) > ProviderHttp.AssetLimit)
+                throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
+            string fileToken = await UploadTripoImageAsync(src, token).ConfigureAwait(false);
+            return (src, fileToken);
+        }
+
+        if (mode == "image_to_model")
+        {
+            if (assets.Length == 0)
+                throw new BackendException("invalid-selection", "Image to 3D requires a reference image or multi-view node.");
+            FrozenInput picked = assets.FirstOrDefault(i => string.Equals(i.Slot, "front", StringComparison.Ordinal)) ?? assets[0];
+            var (src, fileToken) = await UploadAsync(picked).ConfigureAwait(false);
+            request["type"] = "image_to_model";
+            request["file"] = new JsonObject
+            {
+                ["type"] = TripoFileType(src.Extension),
+                ["file_token"] = fileToken,
+            };
+            return request;
+        }
+
+        var slotInputs = new FrozenInput?[4];
+        var unslotted = new Queue<FrozenInput>();
+        foreach (var item in assets)
+        {
+            if (!string.IsNullOrEmpty(item.Slot))
+            {
+                int slotIdx = Array.IndexOf(TripoSupportedViews, item.Slot);
+                if (slotIdx >= 0 && slotInputs[slotIdx] is null)
+                    slotInputs[slotIdx] = item;
+            }
+            else
+            {
+                unslotted.Enqueue(item);
+            }
+        }
+        for (int i = 0; i < 4 && unslotted.Count > 0; i++)
+        {
+            if (slotInputs[i] is null)
+                slotInputs[i] = unslotted.Dequeue();
+        }
+
+        int filledCount = slotInputs.Count(s => s is not null);
+        if (slotInputs[0] is null || filledCount < 2)
+            throw new BackendException("invalid-selection", "Tripo multi-view 3D requires at least 2 supported views (front/left/back/right), including front.");
+
+        var files = new JsonArray();
+        for (int i = 0; i < 4; i++)
+        {
+            if (slotInputs[i] is null)
+            {
+                files.Add(new JsonObject { ["type"] = "jpg" });
+                continue;
+            }
+            var (src, fileToken) = await UploadAsync(slotInputs[i]!).ConfigureAwait(false);
+            files.Add(new JsonObject
+            {
+                ["type"] = TripoFileType(src.Extension),
+                ["file_token"] = fileToken,
+            });
+        }
+        request["type"] = "multiview_to_model";
+        request["files"] = files;
+        return request;
+    }
+
+    private async Task<string> UploadTripoImageAsync(ProviderSource src, CancellationToken token)
+    {
+        using var form = new MultipartFormDataContent();
+        using var fileContent = new ByteArrayContent(src.Bytes);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue(MimeTypeFor(src.Extension));
+        form.Add(fileContent, "file", $"input.{TripoFileType(src.Extension)}");
+        JsonNode uploadResp = await http.ReadJson("upload", HttpMethod.Post, form, token).ConfigureAwait(false);
+        if (uploadResp is JsonObject uo && uo["code"] is JsonValue codeVal && codeVal.TryGetValue<long>(out long code) && code != 0)
+            throw new BackendException("provider-validation", ProviderHttp.String(uo["message"]) ?? "Tripo upload failed.");
+        string? fileToken = ProviderHttp.String(At(uploadResp, "/data/image_token")) ?? ProviderHttp.String(At(uploadResp, "/data/file_token"));
+        if (string.IsNullOrWhiteSpace(fileToken))
+            throw new BackendException("invalid-provider-response", "The Tripo upload response did not return a file token.");
+        return fileToken;
+    }
+
+    internal JsonObject Prepare(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token) =>
+        PrepareCore(task, open, requireMappedAssets: true, token);
+
+    private JsonObject PrepareCore(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, bool requireMappedAssets, CancellationToken token)
     {
         var values = new Dictionary<string, JsonNode>(StringComparer.Ordinal)
         {
@@ -287,9 +495,12 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 values["{{seed}}"] = JsonValue.Create(seed);
             if (parameters["watermark"] is JsonValue wmVal && wmVal.TryGetValue<bool>(out bool watermark))
                 values["{{watermark}}"] = JsonValue.Create(watermark);
-            if (ProviderHttp.String(parameters["taskType"]) is { Length: > 0 } taskType &&
-                !string.Equals(taskType.Trim(), "generate", StringComparison.OrdinalIgnoreCase))
-                values["{{taskType}}"] = JsonValue.Create(taskType.Trim());
+            string? resolvedTaskType = string.Equals(task.Settings.Category, "model", StringComparison.Ordinal)
+                ? ResolveModelTaskType(task.Settings.Parameters)
+                : ProviderHttp.String(parameters["taskType"])?.Trim();
+            if (!string.IsNullOrWhiteSpace(resolvedTaskType) &&
+                !string.Equals(resolvedTaskType, "generate", StringComparison.OrdinalIgnoreCase))
+                values["{{taskType}}"] = JsonValue.Create(resolvedTaskType);
             if (parameters["texture"] is JsonValue texVal && texVal.TryGetValue<bool>(out bool textureEnabled))
                 values["{{texture}}"] = JsonValue.Create(textureEnabled);
             if (ProviderHttp.String(parameters["topology"]) is { Length: > 0 } topology)
@@ -359,6 +570,16 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             {
                 result = value.DeepClone();
                 return true;
+            }
+            if (baseName == "prompt" && assets.Length > 0)
+            {
+                if (defaultText is not null)
+                {
+                    result = ParseDefaultValue(defaultText);
+                    return true;
+                }
+                result = null;
+                return false;
             }
             if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark" or "negativePrompt" or
                 "taskType" or "texture" or "topology" or "faceLimit" or "targetFormat")
@@ -468,15 +689,27 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
         }
 
-        if ((positiveText.Length != 0 && !used.Contains("{{prompt}}")) ||
-            Enumerable.Range(1, assets.Length).Any(index => !mappedAssetIndices.Contains(index)))
+        if (requireMappedAssets && ((positiveText.Length != 0 && !used.Contains("{{prompt}}")) ||
+            Enumerable.Range(1, assets.Length).Any(index => !mappedAssetIndices.Contains(index))))
             throw new BackendException("api-input-unmapped", "Map all selected inputs to the request template.");
         return request;
     }
 
     internal async Task<(string? Id, ProviderResult? Result)> Submit(JsonObject body, CancellationToken token, string? extensionOverride = null)
     {
-        var response = await http.Json(mapping.SubmitPath, HttpMethod.Post, body, token).ConfigureAwait(false);
+        JsonNode response;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                response = await http.Json(mapping.SubmitPath, HttpMethod.Post, body, token).ConfigureAwait(false);
+                break;
+            }
+            catch (ProviderHttpError err) when (attempt < 2 && err.Status is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests)
+            {
+                await Task.Delay(800 * (attempt + 1), token).ConfigureAwait(false);
+            }
+        }
         return mapping.JobIdPath is null
             ? (null, await GetResults(response, token, extensionOverride).ConfigureAwait(false))
             : (ProviderHttp.RequiredString(At(response, mapping.JobIdPath)), null);

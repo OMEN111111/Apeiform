@@ -155,7 +155,8 @@
                 </div>
                 <div data-node-control="model-params" class="node-field-pair model-params-grid" hidden>
                   <label><span data-i18n="modelTaskType"></span><select data-node-control="model-task-type">
-                    <option value="generate" data-i18n="modelOp_generate"></option>
+                    <option value="text_to_model" data-i18n="modelOp_text_to_model"></option>
+                    <option value="image_to_model" data-i18n="modelOp_image_to_model"></option>
                     <option value="highpoly" data-i18n="modelOp_highpoly"></option>
                     <option value="retopo" data-i18n="modelOp_retopo"></option>
                     <option value="rig" data-i18n="modelOp_rig"></option>
@@ -170,6 +171,7 @@
                     <option value="usdz">USDZ</option>
                     <option value="stl">STL</option>
                   </select></label>
+                  <label class="check-label" data-node-control="model-multiview-wrap" hidden><input data-node-control="model-multiview" type="checkbox"><span data-i18n="modelMultiViewGen"></span></label>
                   <label><span data-i18n="modelTopology"></span><select data-node-control="model-topology">
                     <option value="" data-i18n="paramDefault"></option>
                     <option value="triangle" data-i18n="modelTopoTri"></option>

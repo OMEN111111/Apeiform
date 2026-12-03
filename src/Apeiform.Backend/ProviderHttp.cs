@@ -1,5 +1,6 @@
 using System.Net;
-using System.Net.Http.Json;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Apeiform.Contracts;
@@ -21,8 +22,18 @@ internal sealed class ProviderHttp(ProviderAccount account)
     internal Uri Endpoint => endpoint;
 
     internal async Task<JsonNode> Json(string path, HttpMethod? method = null, JsonNode? body = null, CancellationToken token = default,
-        string? idempotencyKey = null) =>
-        await ReadJson(path, method ?? HttpMethod.Get, body is null ? null : JsonContent.Create(body), token, idempotencyKey).ConfigureAwait(false);
+        string? idempotencyKey = null)
+    {
+        using var content = body is null ? null : CreateJsonContent(body);
+        return await ReadJson(path, method ?? HttpMethod.Get, content, token, idempotencyKey).ConfigureAwait(false);
+    }
+
+    private static ByteArrayContent CreateJsonContent(JsonNode body)
+    {
+        var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        return content;
+    }
 
     internal async Task<JsonNode> ReadJson(string path, HttpMethod method, HttpContent? body, CancellationToken token,
         string? idempotencyKey = null)
@@ -51,8 +62,11 @@ internal sealed class ProviderHttp(ProviderAccount account)
 
     internal Task<byte[]> CloudAsset(string path, CancellationToken token) => Read(path, HttpMethod.Get, null, AssetLimit, token, allowSignedRedirect: true);
 
-    internal async Task Command(string path, JsonNode body, CancellationToken token) =>
-        _ = await Read(path, HttpMethod.Post, JsonContent.Create(body), 32768, token).ConfigureAwait(false);
+    internal async Task Command(string path, JsonNode body, CancellationToken token)
+    {
+        using var content = CreateJsonContent(body);
+        _ = await Read(path, HttpMethod.Post, content, 32768, token).ConfigureAwait(false);
+    }
 
     private async Task<byte[]> Read(string path, HttpMethod method, HttpContent? body, int limit, CancellationToken token,
         string? idempotencyKey = null, bool allowSignedRedirect = false)
@@ -74,7 +88,7 @@ internal sealed class ProviderHttp(ProviderAccount account)
             using var download = await Client.GetAsync(signed, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
             return await ReadResponse(download, limit, deadline.Token).ConfigureAwait(false);
         }
-        return await ReadResponse(response, limit, deadline.Token).ConfigureAwait(false);
+        return await ReadResponse(response, limit, deadline.Token, account.Credential).ConfigureAwait(false);
     }
 
     private static bool StorageHost(string host) => host.EndsWith(".amazonaws.com", StringComparison.OrdinalIgnoreCase) ||
@@ -91,10 +105,27 @@ internal sealed class ProviderHttp(ProviderAccount account)
         host.EndsWith(".meshy.ai", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".bcebos.com", StringComparison.OrdinalIgnoreCase);
 
-    private static async Task<byte[]> ReadResponse(HttpResponseMessage response, int limit, CancellationToken token)
+    private static async Task<byte[]> ReadResponse(HttpResponseMessage response, int limit, CancellationToken token, string? redactCredential = null)
     {
         if (!response.IsSuccessStatusCode)
-            throw new ProviderHttpError(response.StatusCode);
+        {
+            string? detail = null;
+            try
+            {
+                await using Stream errStream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                using var errMem = new MemoryStream();
+                var errBuf = new byte[4096];
+                while (errMem.Length < 8192)
+                {
+                    int readBytes = await errStream.ReadAsync(errBuf.AsMemory(0, (int)Math.Min(errBuf.Length, 8192 - errMem.Length)), token).ConfigureAwait(false);
+                    if (readBytes == 0) break;
+                    errMem.Write(errBuf, 0, readBytes);
+                }
+                detail = ExtractErrorDetail(errMem.ToArray(), redactCredential);
+            }
+            catch { }
+            throw new ProviderHttpError(response.StatusCode, detail);
+        }
         if (response.Content.Headers.ContentLength > limit)
             throw new BackendException("provider-content-too-large", "The endpoint returned a file or response larger than supported.");
         await using Stream source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
@@ -125,32 +156,100 @@ internal sealed class ProviderHttp(ProviderAccount account)
     internal static string RequiredString(JsonNode? node) => String(node) is { Length: > 0 } text
         ? text : throw new BackendException("invalid-provider-response", "The endpoint omitted a required value.");
 
+    private static string? ExtractErrorDetail(byte[] bytes, string? redactCredential)
+    {
+        if (bytes.Length == 0) return null;
+        string? rawDetail = null;
+        try
+        {
+            if (JsonNode.Parse(bytes) is JsonObject obj)
+            {
+                JsonObject? nested = obj["error"] as JsonObject;
+                string? code = String(nested?["code"]) ?? String(obj["code"]);
+                string? message = String(nested?["message"]) ?? String(nested?["detail"])
+                    ?? String(obj["message"]) ?? String(obj["detail"]);
+                if (!string.IsNullOrWhiteSpace(code) && !string.IsNullOrWhiteSpace(message))
+                    rawDetail = $"{code}: {message}";
+                else if (!string.IsNullOrWhiteSpace(message))
+                    rawDetail = message;
+                else if (!string.IsNullOrWhiteSpace(code))
+                    rawDetail = code;
+            }
+        }
+        catch (JsonException) { }
+
+        if (rawDetail is null)
+        {
+            string plain = Encoding.UTF8.GetString(bytes).Trim();
+            if (plain.Length == 0 || plain.StartsWith('<')) return null;
+            rawDetail = plain;
+        }
+
+        if (!string.IsNullOrEmpty(redactCredential))
+        {
+            rawDetail = rawDetail.Replace(redactCredential, "[redacted]", StringComparison.Ordinal);
+            if (redactCredential.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && redactCredential.Length > 7)
+            {
+                string bareToken = redactCredential[7..].Trim();
+                if (bareToken.Length > 0)
+                    rawDetail = rawDetail.Replace(bareToken, "[redacted]", StringComparison.Ordinal);
+            }
+        }
+
+        var cleaned = new StringBuilder(Math.Min(rawDetail.Length, 300));
+        bool prevSpace = false;
+        foreach (char ch in rawDetail)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!prevSpace && cleaned.Length > 0)
+                {
+                    cleaned.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else if (!char.IsControl(ch))
+            {
+                cleaned.Append(ch);
+                prevSpace = false;
+            }
+            if (cleaned.Length >= 284) break;
+        }
+        string result = cleaned.ToString().Trim();
+        if (result.Length == 0) return null;
+        return result.Length > 280 ? result[..277] + "..." : result;
+    }
+
+    private static string WithDetail(string message, ProviderHttpError error) =>
+        string.IsNullOrWhiteSpace(error.Detail) ? message : $"{message} ({error.Detail})";
+
     internal static BackendException RequestError(Exception error) => error switch
     {
-        ProviderHttpError { Status: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } =>
-            new BackendException("provider-authentication", "The endpoint refused the account's authorization."),
-        ProviderHttpError { Status: HttpStatusCode.TooManyRequests } =>
-            new BackendException("rate-limit", "The endpoint reported a rate limit."),
-        ProviderHttpError { Status: HttpStatusCode.PaymentRequired } =>
-            new BackendException("balance-insufficient", "The endpoint reported that the account cannot pay for the request."),
-        ProviderHttpError { Status: HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity } =>
-            new BackendException("provider-validation", "The endpoint rejected the submitted parameters."),
-        ProviderHttpError { Status: HttpStatusCode.NotFound } =>
-            new BackendException("provider-not-found", "The endpoint or selected model was not found or is not activated on this account."),
-        ProviderHttpError { Status: >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError } =>
-            new BackendException("provider-validation", "The endpoint rejected the request."),
-        ProviderHttpError { Status: >= HttpStatusCode.InternalServerError } =>
-            new BackendException("provider-server-error", "The provider service returned an error."),
-        ProviderHttpError { Status: >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest } =>
-            new BackendException("provider-redirect", "The endpoint redirected the request. Check the configured base URL."),
+        ProviderHttpError { Status: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } err =>
+            new BackendException("provider-authentication", WithDetail("The endpoint refused the account's authorization.", err)),
+        ProviderHttpError { Status: HttpStatusCode.TooManyRequests } err =>
+            new BackendException("rate-limit", WithDetail("The endpoint reported a rate limit.", err)),
+        ProviderHttpError { Status: HttpStatusCode.PaymentRequired } err =>
+            new BackendException("balance-insufficient", WithDetail("The endpoint reported that the account cannot pay for the request.", err)),
+        ProviderHttpError { Status: HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity } err =>
+            new BackendException("provider-validation", WithDetail("The endpoint rejected the submitted parameters.", err)),
+        ProviderHttpError { Status: HttpStatusCode.NotFound } err =>
+            new BackendException("provider-not-found", WithDetail("The endpoint or selected model was not found or is not activated on this account.", err)),
+        ProviderHttpError { Status: >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError } err =>
+            new BackendException("provider-validation", WithDetail("The endpoint rejected the request.", err)),
+        ProviderHttpError { Status: >= HttpStatusCode.InternalServerError } err =>
+            new BackendException("provider-server-error", WithDetail("The provider service returned an error.", err)),
+        ProviderHttpError { Status: >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest } err =>
+            new BackendException("provider-redirect", WithDetail("The endpoint redirected the request. Check the configured base URL.", err)),
         BackendException known => known,
         _ => new BackendException("network-offline", "The service could not be reached or did not respond in time.")
     };
 }
 
-internal sealed class ProviderHttpError(HttpStatusCode status) : Exception
+internal sealed class ProviderHttpError(HttpStatusCode status, string? detail = null) : Exception
 {
     internal HttpStatusCode Status { get; } = status;
+    internal string? Detail { get; } = detail;
 }
 
 internal sealed record ProviderAsset(string Extension, byte[] Bytes);

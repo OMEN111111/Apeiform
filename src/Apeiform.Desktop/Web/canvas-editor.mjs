@@ -143,7 +143,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       : data.kind === 'generator' ? (data.multiViewGen ? 348 : data.generator?.category === 'image' ? 316 : 296)
       : data.kind === 'text' ? 256 : 224;
     const height = data.kind === 'multiview' ? 372
-      : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 252 : 204)
+      : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 252 : 236)
       : data.kind === 'text' ? 156 : 164;
     const origin = { x: rounded(point.x - width / 2), y: rounded(point.y - height / 2), width, height };
     let placement = origin;
