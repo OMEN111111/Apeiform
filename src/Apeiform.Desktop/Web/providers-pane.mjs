@@ -1031,6 +1031,7 @@ function buildParameterRow(nodeId, node, name, value, currentValue, rawIntToken,
   const label = document.createElement('label');
   const nameSpan = document.createElement('span');
   nameSpan.textContent = name;
+  nameSpan.title = name;
   const bigInt = isBigIntegerField(name, rawIntToken, spec);
   const origString = bigInt ? (rawIntToken ?? String(value)) : JSON.stringify(value);
   const choiceMissing = spec?.type === 'choice' && Array.isArray(spec.choices) &&
@@ -1102,6 +1103,56 @@ function buildParameterRow(nodeId, node, name, value, currentValue, rawIntToken,
   return row;
 }
 
+export function updateWorkflowSlotPreview(container, model, context = {}) {
+  if (!container) return;
+  let slotBox = container.querySelector(':scope > .workflow-slot-preview');
+  if (!model?.bindings?.length) {
+    slotBox?.remove();
+    return;
+  }
+  const t = context.text ?? ((k) => k);
+  const slotInfo = resolveWorkflowSlots(model, context.selectedNodes ?? [], context.assetsById ?? new Map());
+  if (!slotBox) {
+    slotBox = document.createElement('div');
+    slotBox.className = 'workflow-slot-preview';
+    const banner = container.querySelector(':scope > .workflow-warning-banner');
+    const pinned = container.querySelector(':scope > .workflow-pinned-card');
+    if (banner) banner.after(slotBox);
+    else if (pinned) pinned.after(slotBox);
+    else container.prepend(slotBox);
+  }
+  const items = [];
+  const head = document.createElement('span');
+  head.className = 'workflow-section-title';
+  head.textContent = t('wfBindingsSection');
+  items.push(head);
+  const sourceLabel = {
+    positive: t('mappingPositive'), negative: t('mappingNegative'), text: t('prompt'),
+    image: t('kindImage'), mask: t('kindMask'), model: t('kindModel'), video: t('kindVideo'), audio: t('kindAudio'),
+  };
+  for (const slot of slotInfo.slots) {
+    const row = document.createElement('div');
+    row.className = 'workflow-slot-row';
+    row.dataset.state = slot.status;
+    const left = document.createElement('span');
+    left.textContent = `#${slot.node}.${slot.input} ← ${sourceLabel[slot.source] ?? slot.source} #${slot.index + 1}${slot.required ? '' : ' (可选)'}`;
+    const right = document.createElement('strong');
+    right.textContent = slot.chosen ? slot.chosen.label
+      : slot.status === 'default' ? t('wfUsingDefault')
+      : slot.status === 'type-mismatch' ? t('wfSlotMismatch')
+      : t('wfUnassigned');
+    row.append(left, right);
+    items.push(row);
+  }
+  if (slotInfo.unmapped.length) {
+    const extra = document.createElement('div');
+    extra.className = 'issue';
+    extra.textContent = `${t('wfUnmappedInput')}: ${slotInfo.unmapped.map((u) => u.label).join(', ')}`;
+    items.push(extra);
+  }
+  slotBox.replaceChildren(...items);
+}
+
 export function renderWorkflowParameters(container, model, overrides = null, context = {}) {
   const t = context.text ?? ((k) => k);
   const openGroups = new Set([...container.querySelectorAll('details[data-workflow-group][open]')].map((d) => d.dataset.workflowGroup));
@@ -1129,40 +1180,7 @@ export function renderWorkflowParameters(container, model, overrides = null, con
   }
 
   // 2. Binding slots live preview (never duplicate-editable here)
-  if (model.bindings?.length) {
-    const slotInfo = resolveWorkflowSlots(model, context.selectedNodes ?? [], context.assetsById ?? new Map());
-    const slotBox = document.createElement('div');
-    slotBox.className = 'workflow-slot-preview';
-    const head = document.createElement('span');
-    head.className = 'workflow-section-title';
-    head.textContent = t('wfBindingsSection');
-    slotBox.append(head);
-    const sourceLabel = {
-      positive: t('mappingPositive'), negative: t('mappingNegative'), text: t('prompt'),
-      image: t('kindImage'), mask: t('kindMask'), model: t('kindModel'), video: t('kindVideo'), audio: t('kindAudio'),
-    };
-    for (const slot of slotInfo.slots) {
-      const row = document.createElement('div');
-      row.className = 'workflow-slot-row';
-      row.dataset.state = slot.status;
-      const left = document.createElement('span');
-      left.textContent = `#${slot.node}.${slot.input} ← ${sourceLabel[slot.source] ?? slot.source} #${slot.index + 1}${slot.required ? '' : ' (可选)'}`;
-      const right = document.createElement('strong');
-      right.textContent = slot.chosen ? slot.chosen.label
-        : slot.status === 'default' ? t('wfUsingDefault')
-        : slot.status === 'type-mismatch' ? t('wfSlotMismatch')
-        : t('wfUnassigned');
-      row.append(left, right);
-      slotBox.append(row);
-    }
-    if (slotInfo.unmapped.length) {
-      const extra = document.createElement('div');
-      extra.className = 'issue';
-      extra.textContent = `${t('wfUnmappedInput')}: ${slotInfo.unmapped.map((u) => u.label).join(', ')}`;
-      slotBox.append(extra);
-    }
-    container.append(slotBox);
-  }
+  updateWorkflowSlotPreview(container, model, context);
 
   const pinnedRows = [];
   const readonlyLines = [];

@@ -109,33 +109,54 @@ internal sealed class ServiceState
 
                 if (nodeAccount.Profile.Kind != "comfyui")
                     throw new BackendException("workflow-library-unavailable", "Use a local or HTTP ComfyUI instance to read node options.");
-                using var nodeDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-                nodeDeadline.CancelAfter(TimeSpan.FromSeconds(12));
-                var specs = await new ComfyWorkflow(new ProviderHttp(nodeAccount)).ReadNodeInfo(nodeInfoReq.ClassTypes ?? [], nodeDeadline.Token).ConfigureAwait(false);
-                return WireResponse.Success(request.RequestId, specs);
+                bool retainedNodeInfo = nodeAccount.Profile.Managed?.StartOnDemand == true;
+                if (retainedNodeInfo) _managed.Retain(nodeAccount.Profile.Endpoint);
+                try
+                {
+                    if (retainedNodeInfo) await _managed.Start(nodeAccount, token).ConfigureAwait(false);
+                    using var nodeDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    nodeDeadline.CancelAfter(TimeSpan.FromSeconds(12));
+                    var specs = await new ComfyWorkflow(new ProviderHttp(nodeAccount)).ReadNodeInfo(nodeInfoReq.ClassTypes ?? [], nodeDeadline.Token).ConfigureAwait(false);
+                    return WireResponse.Success(request.RequestId, specs);
+                }
+                finally
+                {
+                    if (retainedNodeInfo) _managed.Release(nodeAccount.Profile.Endpoint);
+                }
             }
             var workflowFile = request.Method == "providers.readWorkflow" ? RequirePayload<ProviderWorkflowFileRequest>(request) : null;
             ProviderAccount account = _providers.Require(workflowFile?.Id ?? RequirePayload<ProviderRequest>(request).Id);
             if (request.Method == "providers.start") return WireResponse.Success(request.RequestId, await _managed.Start(account, token).ConfigureAwait(false));
             if (request.Method == "providers.stop") return WireResponse.Success(request.RequestId, await _managed.Stop(account, token).ConfigureAwait(false));
-            var http = new ProviderHttp(account);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(7));
-            if (request.Method is "providers.workflowFiles" or "providers.readWorkflow")
+            bool autoStartComfy = account.Profile.Kind == "comfyui" && account.Profile.Managed?.StartOnDemand == true &&
+                request.Method is "providers.diagnose" or "providers.workflowFiles" or "providers.readWorkflow";
+            if (autoStartComfy) _managed.Retain(account.Profile.Endpoint);
+            try
             {
-                if (account.Profile.Kind != "comfyui") throw new BackendException("workflow-library-unavailable", "Use a connected ComfyUI instance to browse its workflow files.");
-                var workflow = new ComfyWorkflow(http);
-                return WireResponse.Success(request.RequestId, workflowFile is not null
-                    ? await workflow.ReadWorkflow(workflowFile.File, deadline.Token).ConfigureAwait(false)
-                    : await workflow.ListWorkflows(deadline.Token).ConfigureAwait(false));
+                if (autoStartComfy) await _managed.Start(account, token).ConfigureAwait(false);
+                var http = new ProviderHttp(account);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(7));
+                if (request.Method is "providers.workflowFiles" or "providers.readWorkflow")
+                {
+                    if (account.Profile.Kind != "comfyui") throw new BackendException("workflow-library-unavailable", "Use a connected ComfyUI instance to browse its workflow files.");
+                    var workflow = new ComfyWorkflow(http);
+                    return WireResponse.Success(request.RequestId, workflowFile is not null
+                        ? await workflow.ReadWorkflow(workflowFile.File, deadline.Token).ConfigureAwait(false)
+                        : await workflow.ListWorkflows(deadline.Token).ConfigureAwait(false));
+                }
+                ProviderDiagnostic diagnostic = account.Profile.Kind switch
+                {
+                    "comfyui" => await new ComfyWorkflow(http).Diagnose(deadline.Token).ConfigureAwait(false),
+                    "comfy-v2" => await new ComfyCloudV2(http).Diagnose(deadline.Token).ConfigureAwait(false),
+                    _ => await new CustomJsonApi(http, account.Profile.Api!).Diagnose(deadline.Token).ConfigureAwait(false)
+                };
+                return WireResponse.Success(request.RequestId, diagnostic);
             }
-            ProviderDiagnostic diagnostic = account.Profile.Kind switch
+            finally
             {
-                "comfyui" => await new ComfyWorkflow(http).Diagnose(deadline.Token).ConfigureAwait(false),
-                "comfy-v2" => await new ComfyCloudV2(http).Diagnose(deadline.Token).ConfigureAwait(false),
-                _ => await new CustomJsonApi(http, account.Profile.Api!).Diagnose(deadline.Token).ConfigureAwait(false)
-            };
-            return WireResponse.Success(request.RequestId, diagnostic);
+                if (autoStartComfy) _managed.Release(account.Profile.Endpoint);
+            }
         }
         catch (Exception error)
         {

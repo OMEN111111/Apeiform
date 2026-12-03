@@ -15,7 +15,7 @@ public sealed class BackendClient : IAsyncDisposable
 {
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(3);
     private readonly string _pipeName;
     private readonly Action _startService;
     private readonly SemaphoreSlim _startup = new(1);

@@ -171,6 +171,8 @@ button { padding: 8px 13px; }
 @container (max-width: 235px) {
   .node-field-pair, .image-params-grid { grid-template-columns: minmax(0, 1fr); }
   [data-node-control="workflow"] label { grid-template-columns: minmax(0, 1fr); }
+  .workflow-field-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .workflow-field-row > label > span { grid-column: 1 / -1; }
 }
 @container (min-width: 420px) {
   .image-params-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -266,7 +268,7 @@ dialog form > label { color: var(--muted); margin-top: 7px; }
 .provider-fields summary, #node-workflow-fields summary, [data-node-control="workflow"] summary { color: var(--ink); cursor: pointer; }
 [data-node-control="workflow"] { display: grid; gap: 6px; }
 [data-node-control="workflow"] details { display: grid; gap: 6px; padding: 6px 8px; }
-[data-node-control="workflow"] summary { font-size: 12px; font-weight: 600; }
+[data-node-control="workflow"] summary { font-size: 12px; font-weight: 600; user-select: none; }
 .provider-binding { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(105px, .9fr) minmax(110px, 1.2fr) minmax(0, 1.5fr); gap: 6px; align-items: center; margin-top: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
 .provider-binding span { overflow-wrap: anywhere; font-size: 12px; }
 .provider-binding[data-ignored="true"], details[data-ignored="true"] > .provider-binding { opacity: .45; }

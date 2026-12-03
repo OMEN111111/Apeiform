@@ -11,8 +11,21 @@ const rounded = (value) => Math.round(value * 10) / 10;
 const editableTarget = (target) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable=true]');
 const canvasControl = (target) => target instanceof Element && target.closest('[data-canvas-control]');
 const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
-const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, label, button');
+const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary');
 const resizeHandle = (target) => target instanceof Element && !!target.closest('[data-node-control="resize"]');
+
+function isCardScrollbar(event) {
+  if (!(event.target instanceof Element) || !event.target.classList.contains('canvas-node-fields')) return false;
+  const el = event.target;
+  const rect = el.getBoundingClientRect();
+  const scaleX = rect.width / (el.offsetWidth || 1);
+  const scaleY = rect.height / (el.offsetHeight || 1);
+  const hasVertical = el.scrollHeight > el.clientHeight && (el.offsetWidth - el.clientWidth) > 0;
+  const hasHorizontal = el.scrollWidth > el.clientWidth && (el.offsetHeight - el.clientHeight) > 0;
+  const localX = (event.clientX - rect.left) / (scaleX || 1);
+  const localY = (event.clientY - rect.top) / (scaleY || 1);
+  return (hasVertical && localX >= el.clientWidth) || (hasHorizontal && localY >= el.clientHeight);
+}
 const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], group: [180, 90] };
 
 export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu }) {
@@ -187,7 +200,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
         return;
       }
     }
-    if (cardId && cardField(event.target) && !append && event.button === 0 && !space) {
+    if (cardId && (cardField(event.target) || isCardScrollbar(event)) && !append && event.button === 0 && !space) {
       if (!selected.includes(cardId)) choose([cardId]);
       return;
     }

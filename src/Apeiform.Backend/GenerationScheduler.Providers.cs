@@ -87,10 +87,10 @@ internal sealed partial class GenerationScheduler
 
         if (progress is { ErrorCode: { } code })
         {
-            if (progress.RetryPoll && ++run.PollFailures < 5)
+            if (progress.RetryPoll && ++run.PollFailures < 8)
             {
                 run.Operation = null;
-                run.NextPoll = _clock.GetUtcNow().AddSeconds(2);
+                run.NextPoll = _clock.GetUtcNow().AddSeconds(3);
                 return task;
             }
             return FinishProvider(store, task, job, notify, progress.Uncertain || task.RemoteTaskId is not null ? "unknown" : "failed",

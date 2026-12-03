@@ -331,6 +331,9 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
         {
             if (graph[id]?["inputs"] is not JsonObject inputs || replacement is not JsonObject values || ignored.Contains(id))
                 throw ProviderRegistry.Invalid($"Workflow node #{id} does not accept parameter changes.");
+            string? classType = ProviderHttp.String(graph[id]?["class_type"]);
+            Dictionary<string, ComfyFieldSpec>? nodeSpecs = classType is not null && model.Schema is not null &&
+                model.Schema.TryGetValue(classType, out var foundSpecs) ? foundSpecs : null;
             foreach (var (key, value) in values)
             {
                 string fieldKey = $"{id}.{key}";
@@ -339,8 +342,9 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
                     inputs[key] is not JsonValue original || value is not JsonValue changed)
                     throw ProviderRegistry.Invalid($"Parameter #{id}.{key} cannot be overridden on the canvas.");
 
+                ComfyFieldSpec? spec = nodeSpecs is not null && nodeSpecs.TryGetValue(key, out var fs) ? fs : null;
                 string origRaw = original.ToJsonString();
-                bool origIsInteger = original.GetValueKind() == JsonValueKind.Number &&
+                bool origIsInteger = spec?.Type != "float" && original.GetValueKind() == JsonValueKind.Number &&
                     !origRaw.Contains('.') && !origRaw.Contains('e', StringComparison.OrdinalIgnoreCase);
                 if (origIsInteger)
                 {

@@ -1,6 +1,6 @@
 import { cardBounds, intersection } from './canvas-model.mjs';
 import { applyLanguage } from './locale.mjs';
-import { renderWorkflowParameters, workflowParameters } from './providers-pane.mjs';
+import { renderWorkflowParameters, updateWorkflowSlotPreview, workflowParameters } from './providers-pane.mjs';
 import { workflowEndpoints } from './workflow-utils.mjs';
 
 const simulations = [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }];
@@ -150,7 +150,8 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       const parameters = settings.parameters ?? null;
       const selectedNodes = getSelection?.() ?? [];
       const curSelSig = selectedNodes.map((n) => `${n.id}:${n.textRole ?? ''}:${n.assetId ?? ''}:${n.text?.length ?? 0}`).join('|');
-      if ((workflowModel !== selected || displayedParameters !== parameters || (isWf && curSelSig !== selectionSignature)) && !workflow.contains(composing) && !workflow.contains(document.activeElement)) {
+      const needsFullRebuild = workflowModel !== selected || displayedParameters !== parameters;
+      if (needsFullRebuild && !workflow.contains(composing) && !workflow.contains(document.activeElement)) {
         const ctx = { text, selectedNodes, assetsById: getAssets?.() ?? assets };
         try { renderWorkflowParameters(workflow, selected, parameters, ctx); }
         catch { renderWorkflowParameters(workflow, selected, null, ctx); setError(text('invalidNodeParameter')); }
@@ -158,6 +159,9 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
         displayedParameters = parameters;
         selectionSignature = curSelSig;
         setEditable(true);
+      } else if (isWf && workflowModel === selected && curSelSig !== selectionSignature) {
+        updateWorkflowSlotPreview(workflow, selected, { text, selectedNodes, assetsById: getAssets?.() ?? assets });
+        selectionSignature = curSelSig;
       }
     }
 

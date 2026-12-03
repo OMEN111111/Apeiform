@@ -13,6 +13,40 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Instance> instances = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> retained = new(StringComparer.Ordinal);
     private readonly string root = Path.Combine(dataDirectory, "managed-comfy");
+    private static readonly HashSet<string> SafeTuningFlags = new(StringComparer.Ordinal)
+    {
+        "--fp8_e4m3fn-text-enc", "--fp8_e5m2-text-enc", "--fp16-text-enc", "--fp32-text-enc",
+        "--fp8_e4m3fn-unet", "--fp8_e5m2-unet", "--bf16-unet", "--fp16-unet",
+        "--lowvram", "--normalvram", "--novram", "--highvram", "--gpu-only",
+        "--disable-smart-memory", "--async-offload",
+    };
+
+    private static string[] ReadSafeTuningFlags(string entryPoint)
+    {
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string desktopInstalls = Path.Combine(appData, "Comfy Desktop", "installations.json");
+        if (!IsSafeFile(desktopInstalls)) return [];
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(desktopInstalls)) is not JsonArray installs) return [];
+            string normalizedEntry = Path.GetFullPath(entryPoint);
+            foreach (var item in installs.OfType<JsonObject>()
+                .Where(o => ProviderHttp.String(o["sourceId"]) != "cloud")
+                .OrderByDescending(o => o["lastLaunchedAt"]?.GetValue<long>() ?? 0))
+            {
+                if (ProviderHttp.String(item["installPath"]) is not { Length: > 0 } rawInstall) continue;
+                string normalizedInstall = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawInstall)) + Path.DirectorySeparatorChar;
+                if (!normalizedEntry.StartsWith(normalizedInstall, StringComparison.OrdinalIgnoreCase)) continue;
+                if (ProviderHttp.String(item["launchArgs"]) is not { Length: > 0 } launchArgs) continue;
+                return launchArgs.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                    .Where(SafeTuningFlags.Contains)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException) { }
+        return [];
+    }
 
     internal static DetectedComfyInstall DetectLocal()
     {
@@ -155,22 +189,43 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
             }
             if (await Reachable(account, token).ConfigureAwait(false)) return new(true, false);
             string directory = EnsureTemporaryFolders(account.Profile.Id);
+            string entryDir = Path.GetDirectoryName(settings.EntryPoint) ?? directory;
             var start = new ProcessStartInfo(settings.PythonPath)
             {
-                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory,
+                UseShellExecute = false, CreateNoWindow = true,
+                WorkingDirectory = settings.Offline ? directory : entryDir,
                 RedirectStandardOutput = true, RedirectStandardError = true
             };
             string scratch = Path.Combine(directory, "scratch");
-            foreach (string argument in new[] { "-B", "-u", settings.EntryPoint, "--listen", "127.0.0.1", "--port",
-                new Uri(endpoint).Port.ToString(System.Globalization.CultureInfo.InvariantCulture), "--base-directory", directory,
-                "--database-url", "sqlite:///:memory:", "--temp-directory", scratch, "--front-end-root", Path.Combine(directory, "frontend"),
-                "--disable-partner-nodes", "--disable-metadata", "--disable-assets" }) start.ArgumentList.Add(argument);
-            if (settings.Cpu) start.ArgumentList.Add("--cpu");
+            string port = new Uri(endpoint).Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
             if (settings.Offline)
             {
-                start.ArgumentList.Add("--offline");
-                start.ArgumentList.Add("--disable-all-custom-nodes");
+                foreach (string argument in new[] { "-B", "-u", settings.EntryPoint, "--listen", "127.0.0.1", "--port", port,
+                    "--base-directory", directory, "--database-url", "sqlite:///:memory:", "--temp-directory", scratch,
+                    "--front-end-root", Path.Combine(directory, "frontend"), "--disable-auto-launch",
+                    "--disable-partner-nodes", "--disable-metadata", "--disable-assets", "--offline", "--disable-all-custom-nodes" })
+                    start.ArgumentList.Add(argument);
+                foreach (string variable in new[] { "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CACHE_HOME", "TORCH_HOME", "HF_HOME" })
+                    start.Environment[variable] = directory;
                 start.Environment["HF_HUB_OFFLINE"] = "1";
+            }
+            else
+            {
+                foreach (string argument in new[] { "-B", "-u", settings.EntryPoint, "--listen", "127.0.0.1", "--port", port,
+                    "--input-directory", Path.Combine(directory, "input"),
+                    "--output-directory", Path.Combine(directory, "output"),
+                    "--temp-directory", scratch,
+                    "--user-directory", Path.Combine(directory, "user"),
+                    "--front-end-root", Path.Combine(directory, "frontend"),
+                    "--database-url", "sqlite:///:memory:", "--disable-auto-launch",
+                    "--disable-partner-nodes", "--disable-metadata", "--disable-assets" })
+                    start.ArgumentList.Add(argument);
+            }
+            if (settings.Cpu) start.ArgumentList.Add("--cpu");
+            else if (!settings.Offline)
+            {
+                foreach (string flag in ReadSafeTuningFlags(settings.EntryPoint))
+                    start.ArgumentList.Add(flag);
             }
             if (settings.ModelsConfig is { } modelConfig)
             {
@@ -178,20 +233,19 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
                 start.ArgumentList.Add(modelConfig);
             }
             foreach (string variable in new[] { "TEMP", "TMP" }) start.Environment[variable] = scratch;
-            foreach (string variable in new[] { "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CACHE_HOME", "TORCH_HOME", "HF_HOME" })
-                start.Environment[variable] = directory;
             start.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
             if (settings.PackagesDirectory is { } packages) start.Environment["PYTHONPATH"] = packages;
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(55));
+            deadline.CancelAfter(TimeSpan.FromSeconds(120));
             var process = Process.Start(start) ?? throw new InvalidOperationException();
             var instance = new Instance(process, settings.IdleSeconds);
+            var stderrTail = new List<string>(10);
             try
             {
                 if (OperatingSystem.IsWindows()) instance.Job = ManagedProcessLifetime.Own(process);
-                _ = Drain(process.StandardOutput);
-                _ = Drain(process.StandardError);
+                _ = Drain(process.StandardOutput, null);
+                _ = Drain(process.StandardError, stderrTail);
                 while (!process.HasExited)
                 {
                     if (await Reachable(account, deadline.Token).ConfigureAwait(false))
@@ -201,7 +255,17 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
                     }
                     await Task.Delay(550, deadline.Token).ConfigureAwait(false);
                 }
-                throw new BackendException("instance-start-failed", "The selected ComfyUI runtime exited before becoming ready. Check its Python, dependencies and port.");
+                string tail = FormatStderrTail(stderrTail);
+                throw new BackendException("instance-start-failed",
+                    string.IsNullOrEmpty(tail)
+                        ? "The selected ComfyUI runtime exited before becoming ready. Check its Python, dependencies and port."
+                        : $"The selected ComfyUI runtime exited before becoming ready: {tail}");
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                Close(endpoint, instance);
+                throw new BackendException("instance-start-timeout",
+                    "The local ComfyUI service did not become ready in time. Check its Python environment and custom nodes.");
             }
             catch
             {
@@ -244,7 +308,8 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
     {
         Directory.CreateDirectory(root);
         string directory = Path.Combine(root, id.ToString("N"));
-        foreach (string path in new[] { root, directory, Path.Combine(directory, "scratch"), Path.Combine(directory, "frontend") })
+        foreach (string path in new[] { root, directory, Path.Combine(directory, "scratch"), Path.Combine(directory, "frontend"),
+            Path.Combine(directory, "input"), Path.Combine(directory, "output"), Path.Combine(directory, "user") })
         {
             Directory.CreateDirectory(path);
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Managed instance storage uses a link.");
@@ -263,10 +328,36 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
         { return false; }
     }
 
-    private static async Task Drain(StreamReader output)
+    private static async Task Drain(StreamReader output, List<string>? tail)
     {
-        try { while (await output.ReadAsync(new char[1024]).ConfigureAwait(false) != 0) { } }
+        try
+        {
+            if (tail is null)
+            {
+                while (await output.ReadAsync(new char[1024]).ConfigureAwait(false) != 0) { }
+                return;
+            }
+            while (await output.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0) continue;
+                lock (tail)
+                {
+                    if (tail.Count >= 10) tail.RemoveAt(0);
+                    tail.Add(trimmed);
+                }
+            }
+        }
         catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+    }
+
+    private static string FormatStderrTail(List<string> tail)
+    {
+        string[] lines;
+        lock (tail) { lines = [.. tail]; }
+        if (lines.Length == 0) return "";
+        string joined = string.Join(" | ", lines);
+        return joined.Length > 600 ? joined[^600..] : joined;
     }
 
     private void Close(string endpoint, Instance instance)
