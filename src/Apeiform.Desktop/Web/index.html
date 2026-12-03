@@ -55,6 +55,29 @@
         <div id="canvas-marquee" aria-hidden="true" hidden></div>
         <template id="canvas-node-template">
           <section class="canvas-node-card" role="group">
+            <div class="node-image-toolbar" data-node-control="image-toolbar" role="toolbar" data-label="imageTools" hidden>
+              <button type="button" class="quiet" data-img-tool="img-preview" data-label="previewImage" data-title="previewImage">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+              <button type="button" class="quiet" data-img-tool="img-edit" data-label="editImageNl" data-title="editImageNl">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </button>
+              <button type="button" class="quiet" data-img-tool="img-mask" data-label="maskEditor" data-title="maskEditor">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="12" cy="12" r="4.5"/></svg>
+              </button>
+              <button type="button" class="quiet" data-img-tool="img-upscale" data-label="upscaleImage" data-title="upscaleImage">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+              <button type="button" class="quiet" data-img-tool="img-outpaint" data-label="outpaintImage" data-title="outpaintImage">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>
+              </button>
+              <button type="button" class="quiet" data-img-tool="img-bgremove" data-label="removeBackground" data-title="removeBackground">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/><path d="M8 16v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2"/></svg>
+              </button>
+              <button type="button" class="quiet" data-img-tool="img-convert" data-label="convertFormat" data-title="convertFormat">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+            </div>
             <button class="node-history-fab" type="button" data-node-control="history-btn" data-label="nodeHistoryTitle" data-title="nodeHistoryTitle" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
             </button>
@@ -77,13 +100,10 @@
               </div>
               <div data-node-control="multiview-fields" class="mv-node-body" hidden>
                 <div class="mv-node-bar">
-                  <select data-node-control="mv-mode" data-label="mvModeSelect">
-                    <option value="mode1" data-i18n="mvMode1"></option>
-                    <option value="mode2" data-i18n="mvMode2"></option>
-                  </select>
+                  <span class="subtle" data-i18n="mvViewsLabel"></span>
                   <span data-node-control="mv-count" class="subtle mv-count-badge"></span>
                 </div>
-                <div data-node-control="mv-net" class="mv-net-grid" data-mode="mode1"></div>
+                <div data-node-control="mv-net" class="mv-net-grid" data-mode="mode2"></div>
               </div>
               <div data-node-control="generator-fields" class="node-fields">
                 <div class="node-field-pair">
@@ -96,10 +116,7 @@
                 </div>
                 <div data-node-control="mv-gen-panel" class="mv-gen-panel" hidden>
                   <div class="mv-gen-bar">
-                    <select data-node-control="mv-gen-mode" data-label="mvModeSelect">
-                      <option value="mode1" data-i18n="mvMode1"></option>
-                      <option value="mode2" data-i18n="mvMode2"></option>
-                    </select>
+                    <span class="subtle" data-i18n="mvViewsLabel"></span>
                     <button type="button" class="quiet" data-node-control="mv-gen-all" data-i18n="selectAll"></button>
                     <button type="button" class="quiet" data-node-control="mv-gen-none" data-i18n="selectNone"></button>
                   </div>
@@ -213,14 +230,10 @@
           <div class="context-divider" data-clipboard-divider></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="rename" data-i18n="renameNode"></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="toggle-collapse" hidden></button>
-          <div class="image-menu-divider" data-image-menu-divider hidden></div>
-          <button type="button" class="quiet" role="menuitem" data-node-action="img-preview" data-i18n="previewImage" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="img-edit" data-i18n="editImageNl" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="img-mask" data-i18n="maskEditor" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="img-upscale" data-i18n="upscaleImage" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="img-outpaint" data-i18n="outpaintImage" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="img-bgremove" data-i18n="removeBackground" hidden></button>
-          <button type="button" class="quiet" role="menuitem" data-node-action="img-convert" data-i18n="convertFormat" hidden></button>
+          <div class="image-menu-divider" data-nav-menu-divider hidden></div>
+          <button type="button" class="quiet" role="menuitem" data-node-action="reveal-file" data-i18n="revealInExplorer" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="select-related" data-i18n="selectRelatedNodes" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="select-tree" data-i18n="selectNodeTree" hidden></button>
           <div class="image-menu-divider" data-model-menu-divider hidden></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="model-inspect" data-i18n="modelInspector" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="model-convert" data-i18n="modelConvert" hidden></button>

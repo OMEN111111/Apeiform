@@ -139,11 +139,11 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   function addNode(data, point = worldPoint(center(), graph.viewport)) {
     if (!canEdit()) return;
-    const width = data.kind === 'multiview' ? 340
-      : data.kind === 'generator' ? (data.multiViewGen ? 348 : data.generator?.category === 'image' ? 316 : 296)
+    const width = data.kind === 'multiview' ? 480
+      : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 316 : 296)
       : data.kind === 'text' ? 256 : 224;
     const height = data.kind === 'multiview' ? 372
-      : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 252 : 236)
+      : data.kind === 'generator' ? (data.multiViewGen ? 392 : data.generator?.category === 'image' ? 252 : 236)
       : data.kind === 'text' ? 156 : 164;
     const origin = { x: rounded(point.x - width / 2), y: rounded(point.y - height / 2), width, height };
     let placement = origin;

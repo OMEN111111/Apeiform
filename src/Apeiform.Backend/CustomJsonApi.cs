@@ -317,6 +317,8 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         string mode = ResolveModelTaskType(settings.Parameters);
         if (mode == "text_to_model")
         {
+            if (inputs.Any(IsImageInput))
+                throw new BackendException("invalid-selection", "Current 3D task type is Text to 3D and cannot use image or multi-view references. Switch task type to Image to 3D (and check Multi-view generation for multi-view input).");
             var texts = inputs.Where(i => i.Text is not null).ToArray();
             if (!texts.Any(i => i.TextRole != "negative"))
                 throw new BackendException("invalid-selection", "Text to 3D requires a text prompt. Switch task type to Image to 3D to generate from images.");

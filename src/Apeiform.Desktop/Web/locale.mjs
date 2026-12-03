@@ -180,6 +180,8 @@ const strings = {
     discoverModelsBtn: '识别可用模型', discoverModelsHint: '支持连接前/保存前读取渠道可用模型或官方预设清单',
     filterModelsPlaceholder: '筛选模型 ID 或名称', selectAll: '全选', selectNone: '取消全选', addSelectedModels: '添加所选模型',
     modelAlreadyAdded: '已添加', discoverNeedsUrl: '请先填写服务地址，再识别可用模型。',
+    imageTools: '图片编辑工具', mvViewsLabel: '生成视角', revealInExplorer: '浏览本地文件',
+    selectRelatedNodes: '选中相关节点', selectNodeTree: '选中树',
   },
   en: {
     project: 'Project', assets: 'Assets', preferences: 'Settings', save: 'Save', close: 'Close', cancel: 'Cancel', create: 'Create', browse: 'Browse',
@@ -362,6 +364,8 @@ const strings = {
     discoverModelsBtn: 'Discover models', discoverModelsHint: 'Fetch available models from the endpoint or catalog before or after saving',
     filterModelsPlaceholder: 'Filter model ID or name', selectAll: 'Select all', selectNone: 'Clear', addSelectedModels: 'Add selected models',
     modelAlreadyAdded: 'Added', discoverNeedsUrl: 'Enter a base URL before discovering models.',
+    imageTools: 'Image editing tools', mvViewsLabel: 'Target views', revealInExplorer: 'Reveal in Explorer',
+    selectRelatedNodes: 'Select referenced nodes', selectNodeTree: 'Select lineage tree',
   },
 };
 

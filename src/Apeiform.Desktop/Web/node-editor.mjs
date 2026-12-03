@@ -39,7 +39,7 @@ function setOptions(select, items, value) {
 
 export function createNodeEditor({
   byId, stage, text, canEdit, profiles, getNode, updateNode, getSelection, getAssets, getTasks,
-  modelViewport, onOpenNodeHistory, onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
+  modelViewport, onOpenNodeHistory, onImageTool, onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
 }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
@@ -69,12 +69,12 @@ export function createNodeEditor({
     const card = template.content.firstElementChild.cloneNode(true);
     const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
     const id = initialNode.id;
-    const historyBtn = field('history-btn');
+    const imageToolbar = field('image-toolbar'), historyBtn = field('history-btn');
     const kind = field('kind'), textRole = field('text-role'), titleText = field('title-text'), title = field('title'), rank = field('rank');
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
-    const mvFields = field('multiview-fields'), mvModeSelect = field('mv-mode'), mvCountBadge = field('mv-count'), mvNet = field('mv-net');
+    const mvFields = field('multiview-fields'), mvCountBadge = field('mv-count'), mvNet = field('mv-net');
     const channel = field('channel'), model = field('model'), countLabel = field('count-label'), count = field('count'), scenario = field('scenario');
-    const mvGenPanel = field('mv-gen-panel'), mvGenMode = field('mv-gen-mode'), mvGenAll = field('mv-gen-all'), mvGenNone = field('mv-gen-none'), mvGenViews = field('mv-gen-views');
+    const mvGenPanel = field('mv-gen-panel'), mvGenAll = field('mv-gen-all'), mvGenNone = field('mv-gen-none'), mvGenViews = field('mv-gen-views');
     const endpointSummary = field('workflow-endpoint-summary');
     const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
     const sizeSelect = field('size'), sizeCustom = field('size-custom'), outputFormat = field('output-format');
@@ -94,7 +94,7 @@ export function createNodeEditor({
     if (!multiviewNode) mvFields.remove();
     else mvFields.hidden = false;
     if (!generatorNode) field('generator-fields').remove();
-    if (!previewNode) { media.remove(); modelViewportEl.remove(); videoEl.remove(); audioEl.remove(); }
+    if (!previewNode) { imageToolbar?.remove(); media.remove(); modelViewportEl.remove(); videoEl.remove(); audioEl.remove(); }
     if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
     card.dataset.kind = initialNode.kind;
@@ -102,8 +102,8 @@ export function createNodeEditor({
 
     let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl, videoUrl, audioUrl, currentTask = null;
     let modelKey = null, modelViewHandle = null;
-    let mvRenderedMode = null, mvSlotViews = new Map();
-    let mvGenRenderedMode = null, mvGenCheckboxes = new Map();
+    let mvRendered = false, mvSlotViews = new Map();
+    let mvGenRendered = false, mvGenCheckboxes = new Map();
     let geometry = '';
     let renaming = false, titleBeforeRename = null;
     function setError(message = '') {
@@ -130,7 +130,7 @@ export function createNodeEditor({
       if (!force && editable === enabled) return;
       editable = enabled;
       for (const control of card.querySelectorAll('input, textarea, select, button')) {
-        if (control === historyBtn) { control.disabled = false; continue; }
+        if (control === historyBtn || control.dataset.imgTool === 'img-preview') { control.disabled = false; continue; }
         if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
         else if (control.classList.contains('workflow-reset-btn')) control.disabled = !enabled || control.dataset.clean === 'true';
         else control.disabled = !enabled;
@@ -238,12 +238,10 @@ export function createNodeEditor({
     }
 
     function syncMultiViewGenPanel(mvGen) {
-      const mode = mvGen?.mode === 'mode2' ? 'mode2' : 'mode1';
-      if (mvGenMode.value !== mode) mvGenMode.value = mode;
-      const validViews = viewsForMode(mode);
+      const validViews = viewsForMode();
       const selectedSet = new Set(mvGen?.views ?? []);
-      if (mvGenRenderedMode !== mode) {
-        mvGenRenderedMode = mode;
+      if (!mvGenRendered) {
+        mvGenRendered = true;
         mvGenCheckboxes.clear();
         const chips = validViews.map((viewKey) => {
           const lbl = document.createElement('label');
@@ -253,14 +251,13 @@ export function createNodeEditor({
           cb.dataset.mvGenView = viewKey;
           cb.checked = selectedSet.has(viewKey);
           cb.addEventListener('change', () => {
-            const latest = getNode(id)?.multiViewGen ?? defaultMultiViewGenData(mode);
-            const curMode = latest.mode === 'mode2' ? 'mode2' : 'mode1';
-            const allowed = viewsForMode(curMode);
+            const latest = getNode(id)?.multiViewGen ?? defaultMultiViewGenData();
+            const allowed = viewsForMode();
             const nextSet = new Set(latest.views ?? []);
             if (cb.checked) nextSet.add(viewKey);
             else nextSet.delete(viewKey);
             const views = allowed.filter((v) => nextSet.has(v));
-            apply({ multiViewGen: { ...latest, views } }, cb);
+            apply({ multiViewGen: { ...latest, mode: 'mode2', views } }, cb);
           });
           const span = document.createElement('span');
           span.textContent = text(`mvSlot_${viewKey}`);
@@ -277,12 +274,12 @@ export function createNodeEditor({
       }
     }
 
-    function ensureMultiViewGrid(mode) {
-      if (mvRenderedMode === mode) return;
-      mvRenderedMode = mode;
-      mvNet.dataset.mode = mode;
+    function ensureMultiViewGrid() {
+      if (mvRendered) return;
+      mvRendered = true;
+      mvNet.dataset.mode = 'mode2';
       mvSlotViews.clear();
-      const layout = layoutForMode(mode);
+      const layout = layoutForMode();
       const cells = layout.map(({ view: viewKey, col, row }) => {
         const slotEl = document.createElement('div');
         slotEl.className = 'mv-net-slot';
@@ -375,8 +372,7 @@ export function createNodeEditor({
 
     function syncMultiViewNode(node, assetMap) {
       const mv = normalizeMultiViewData(node.multiView);
-      if (mvModeSelect.value !== mv.mode) mvModeSelect.value = mv.mode;
-      ensureMultiViewGrid(mv.mode);
+      ensureMultiViewGrid();
       const slotMap = new Map(mv.slots.map((s) => [s.view, s]));
       const activeTasks = new Set();
       for (const task of getTasks?.() ?? []) {
@@ -386,7 +382,7 @@ export function createNodeEditor({
         }
       }
       let filledCount = 0;
-      for (const viewKey of viewsForMode(mv.mode)) {
+      for (const viewKey of viewsForMode()) {
         const slotView = mvSlotViews.get(viewKey);
         if (!slotView) continue;
         const slotData = slotMap.get(viewKey);
@@ -399,7 +395,7 @@ export function createNodeEditor({
         if (slotView.renderedUrl !== nextUrl) {
           slotView.renderedUrl = nextUrl;
           slotView.img.hidden = !nextUrl;
-          slotView.placeholder.hidden = !!nextUrl;
+          slotView.placeholder.hidden = true;
           if (nextUrl) slotView.img.src = nextUrl;
           else slotView.img.removeAttribute('src');
         }
@@ -409,7 +405,7 @@ export function createNodeEditor({
         const slotLbl = text(`mvSlot_${viewKey}`);
         if (slotView.labelEl.textContent !== slotLbl) slotView.labelEl.textContent = slotLbl;
       }
-      const total = viewsForMode(mv.mode).length;
+      const total = viewsForMode().length;
       mvCountBadge.textContent = `${filledCount}/${total}`;
       return filledCount;
     }
@@ -436,6 +432,7 @@ export function createNodeEditor({
       if (multiviewNode) mvFilled = syncMultiViewNode(node, assetMap);
       currentTask = previewNode ? resolveSourceTask(node) : null;
       if (historyBtn) historyBtn.hidden = multiviewNode ? mvFilled === 0 : !currentTask;
+      if (imageToolbar) imageToolbar.hidden = !(previewNode && !!info && !info.missing && (info.kind === 'image' || info.kind === 'mask'));
       if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
       if (textNode && textRole.value !== (node.textRole ?? 'normal')) textRole.value = node.textRole ?? 'normal';
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
@@ -615,21 +612,13 @@ export function createNodeEditor({
       textRole.addEventListener('change', () => apply({ textRole: textRole.value === 'normal' ? null : textRole.value }, textRole));
     }
     if (generatorNode) {
-      mvGenMode?.addEventListener('change', () => {
-        const nextMode = mvGenMode.value === 'mode2' ? 'mode2' : 'mode1';
-        const cur = getNode(id)?.multiViewGen;
-        const curSet = new Set(cur?.views ?? []);
-        const allowed = viewsForMode(nextMode);
-        const preserved = allowed.filter((v) => curSet.has(v));
-        apply({ multiViewGen: { ...(cur ?? {}), mode: nextMode, views: preserved.length ? preserved : [...allowed] } }, mvGenMode);
-      });
       mvGenAll?.addEventListener('click', () => {
-        const cur = getNode(id)?.multiViewGen ?? defaultMultiViewGenData('mode1');
-        apply({ multiViewGen: { ...cur, views: [...viewsForMode(cur.mode)] } }, mvGenAll);
+        const cur = getNode(id)?.multiViewGen ?? defaultMultiViewGenData();
+        apply({ multiViewGen: { ...cur, mode: 'mode2', views: [...viewsForMode()] } }, mvGenAll);
       });
       mvGenNone?.addEventListener('click', () => {
-        const cur = getNode(id)?.multiViewGen ?? defaultMultiViewGenData('mode1');
-        apply({ multiViewGen: { ...cur, views: [] } }, mvGenNone);
+        const cur = getNode(id)?.multiViewGen ?? defaultMultiViewGenData();
+        apply({ multiViewGen: { ...cur, mode: 'mode2', views: [] } }, mvGenNone);
       });
       for (const select of [aspectRatio, outputFormat, quality, watermarkSelect]) {
         select.addEventListener('change', () => applyImageParameters(select));
@@ -666,19 +655,6 @@ export function createNodeEditor({
       }
       modelFaceLimit.addEventListener('input', () => applyModelParameters(modelFaceLimit));
     }
-    if (multiviewNode) {
-      mvModeSelect.addEventListener('change', () => {
-        const nextMode = mvModeSelect.value === 'mode2' ? 'mode2' : 'mode1';
-        const curNode = getNode(id) ?? current;
-        const nextMv = normalizeMultiViewData(curNode?.multiView, nextMode);
-        const patch = { multiView: nextMv };
-        if (nextMode === 'mode2' && curNode) {
-          if (curNode.width < 480) patch.width = 480;
-          if (curNode.height < 360) patch.height = 360;
-        }
-        apply(patch, mvModeSelect);
-      });
-    }
     assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
     channel.addEventListener('change', () => {
       const simulated = channel.value === 'local-simulation';
@@ -686,7 +662,17 @@ export function createNodeEditor({
       updateGenerator({ channel: simulated ? 'local-simulation' : 'provider', providerId: simulated ? null : channel.value,
         model: null, scenario: 'success', parameters: null }, channel);
     });
-    model.addEventListener('change', () => { setError(); updateGenerator({ model: model.value || null, parameters: null }, model); });
+    model.addEventListener('change', () => {
+      setError();
+      const settings = getNode(id)?.generator;
+      const profile = settings?.providerId ? profiles(settings.category).find((entry) => entry.id === settings.providerId) : null;
+      const models = profile?.models ?? [];
+      const prevModel = models.find((entry) => entry.id === settings?.model);
+      const nextModel = models.find((entry) => entry.id === model.value);
+      const patch = { model: model.value || null };
+      if (prevModel?.workflow || nextModel?.workflow) patch.parameters = null;
+      updateGenerator(patch, model);
+    });
     count.addEventListener('input', () => {
       if (count.validity.valid) { setError(); updateGenerator({ count: count.valueAsNumber }, count); }
       else setError(text('invalidNodeCount'));
@@ -696,6 +682,15 @@ export function createNodeEditor({
     });
     scenario.addEventListener('change', () => updateGenerator({ scenario: scenario.value }, scenario));
     media.addEventListener('error', () => { media.hidden = true; });
+    imageToolbar?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
+    imageToolbar?.addEventListener('click', (event) => {
+      const btn = event.target instanceof Element ? event.target.closest('[data-img-tool]') : null;
+      if (!btn || btn.disabled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const latest = getNode(id) ?? current;
+      if (latest) onImageTool?.(btn.dataset.imgTool, latest);
+    });
     historyBtn?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
     historyBtn?.addEventListener('click', (event) => {
       event.preventDefault();
@@ -723,7 +718,7 @@ export function createNodeEditor({
         else if (generatorNode) channel.focus({ preventScroll: true });
         else card.focus?.({ preventScroll: true });
       },
-      place(rect, order, selected) {
+      place(rect, order, selected, singleSelected = false) {
         const next = `${rect.x},${rect.y},${rect.width},${rect.height},${order}`;
         if (geometry !== next) {
           geometry = next;
@@ -736,6 +731,9 @@ export function createNodeEditor({
           rank.textContent = String(selected ?? '');
           rank.hidden = !selected;
           card.dataset.selected = String(!!selected);
+        }
+        if (card.dataset.singleSelected !== String(!!singleSelected)) {
+          card.dataset.singleSelected = String(!!singleSelected);
         }
         if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!current?.collapsed;
       },
@@ -777,7 +775,7 @@ export function createNodeEditor({
           view = createView(node);
           views.set(node.id, view);
         }
-        view.place(rect, index + 1, selection.get(node.id));
+        view.place(rect, index + 1, selection.get(node.id), selected.length === 1 && selected[0] === node.id);
         view.sync(node, assetMap, force);
       }
     }

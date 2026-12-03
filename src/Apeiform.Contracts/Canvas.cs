@@ -26,12 +26,13 @@ public static class MultiViewCatalog
         "back", "left45", "right45", "top45", "bottom45",
     ];
 
+    public static readonly string[] AllViews = Mode2Views;
+
     public static string[] ViewsForMode(string? mode) => mode switch
     {
-        "mode1" => Mode1Views,
-        "mode2" => Mode2Views,
+        "mode1" or "mode2" or "all" => AllViews,
         _ => [],
     };
 
-    public static bool IsValidView(string? view) => view is not null && Mode2Views.Contains(view, StringComparer.Ordinal);
+    public static bool IsValidView(string? view) => view is not null && AllViews.Contains(view, StringComparer.Ordinal);
 }

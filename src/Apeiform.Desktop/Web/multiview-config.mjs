@@ -5,6 +5,8 @@ export const MODE2_VIEWS = [
   'back', 'left45', 'right45', 'top45', 'bottom45',
 ];
 
+export const ALL_VIEWS = MODE2_VIEWS;
+
 // Grid placements forming an unfolded cube net so adjacent camera angles stay spatially intuitive.
 export const MODE1_LAYOUT = [
   { view: 'top', col: 2, row: 1 },
@@ -27,6 +29,8 @@ export const MODE2_LAYOUT = [
   { view: 'back', col: 4, row: 3 },
 ];
 
+export const UNIFIED_LAYOUT = MODE2_LAYOUT;
+
 const VIEW_PROMPTS = {
   front: 'orthographic front view of the exact same subject, consistent proportions and textures, clean neutral studio background',
   top: 'orthographic top-down view from directly above of the exact same subject, consistent proportions and textures, clean neutral studio background',
@@ -40,41 +44,32 @@ const VIEW_PROMPTS = {
   bottom45: 'low 45-degree bottom-front angle view of the exact same subject, consistent proportions and textures, clean neutral studio background',
 };
 
-export function viewsForMode(mode) {
-  return mode === 'mode2' ? MODE2_VIEWS : MODE1_VIEWS;
+export function viewsForMode(_mode = 'mode2') {
+  return ALL_VIEWS;
 }
 
-export function layoutForMode(mode) {
-  return mode === 'mode2' ? MODE2_LAYOUT : MODE1_LAYOUT;
+export function layoutForMode(_mode = 'mode2') {
+  return UNIFIED_LAYOUT;
 }
 
 export function viewPromptFor(view) {
   return VIEW_PROMPTS[view] ?? VIEW_PROMPTS.front;
 }
 
-export function defaultMultiViewData(mode = 'mode1') {
+export function defaultMultiViewData(_mode = 'mode2') {
   return {
-    mode: mode === 'mode2' ? 'mode2' : 'mode1',
-    slots: viewsForMode(mode).map((view) => ({ view, assetId: null, taskId: null })),
+    mode: 'mode2',
+    slots: ALL_VIEWS.map((view) => ({ view, assetId: null, taskId: null })),
   };
 }
 
-export function normalizeMultiViewData(multiView, nextMode = null) {
-  const mode = (nextMode ?? multiView?.mode) === 'mode2' ? 'mode2' : 'mode1';
+export function normalizeMultiViewData(multiView, _nextMode = null) {
   const prevByView = new Map((multiView?.slots ?? []).map((s) => [s.view, s]));
-  const allowed = new Set(viewsForMode(mode));
-  const slots = viewsForMode(mode).map((view) => {
+  const slots = ALL_VIEWS.map((view) => {
     const cur = prevByView.get(view);
     return { view, assetId: cur?.assetId ?? null, taskId: cur?.taskId ?? null };
   });
-  for (const [view, cur] of prevByView) {
-    if (!allowed.has(view) && cur?.assetId) {
-      // Preserve out-of-mode filled slots? Storage requires valid view keys for current mode only,
-      // Wait: MultiViewCatalog.IsValidView allows all Mode2 keys, and ValidateGraph only checks IsValidView!
-      // Keep only current mode's views in canonical order unless keeping mode2 data; wait — keep canonical mode views so counts & UI match.
-    }
-  }
-  return { mode, slots };
+  return { mode: 'mode2', slots };
 }
 
 export function getMultiViewSlot(multiView, view) {
@@ -82,10 +77,9 @@ export function getMultiViewSlot(multiView, view) {
 }
 
 export function setMultiViewSlot(multiView, view, assetId, taskId = null) {
-  const mode = multiView?.mode === 'mode2' || !MODE1_VIEWS.includes(view) ? 'mode2' : 'mode1';
-  const base = normalizeMultiViewData(multiView, mode);
+  const base = normalizeMultiViewData(multiView);
   return {
-    mode,
+    mode: 'mode2',
     slots: base.slots.map((slot) => (slot.view === view ? { view, assetId, taskId } : slot)),
   };
 }
@@ -93,7 +87,7 @@ export function setMultiViewSlot(multiView, view, assetId, taskId = null) {
 export function clearMultiViewSlotData(multiView, view) {
   const base = normalizeMultiViewData(multiView);
   return {
-    mode: base.mode,
+    mode: 'mode2',
     slots: base.slots.map((slot) => (slot.view === view ? { view, assetId: null, taskId: null } : slot)),
   };
 }
@@ -102,17 +96,20 @@ export function filledMultiViewSlots(multiView) {
   if (!multiView) return [];
   const byView = new Map((multiView.slots ?? []).map((s) => [s.view, s]));
   const ordered = [];
-  for (const view of viewsForMode(multiView.mode)) {
+  for (const view of ALL_VIEWS) {
     const slot = byView.get(view);
     if (slot?.assetId) ordered.push(slot);
   }
   return ordered;
 }
 
-export function defaultMultiViewGenData(mode = 'mode1', targetNodeId = null) {
+export function defaultMultiViewGenData(modeOrTarget = null, maybeTarget = null) {
+  const targetNodeId = modeOrTarget === 'mode1' || modeOrTarget === 'mode2' || modeOrTarget === 'all'
+    ? maybeTarget
+    : modeOrTarget ?? maybeTarget;
   return {
-    mode: mode === 'mode2' ? 'mode2' : 'mode1',
-    views: [...viewsForMode(mode)],
+    mode: 'mode2',
+    views: [...MODE1_VIEWS],
     ...(targetNodeId ? { targetNodeId } : {}),
   };
 }

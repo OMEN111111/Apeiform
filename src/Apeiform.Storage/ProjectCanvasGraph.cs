@@ -81,13 +81,13 @@ public sealed partial class ProjectStore
                 node.TextRole is not (null or "normal" or "positive" or "negative") ||
                 (node.Kind != "text" && node.TextRole is not null) ||
                 (node.Kind != "multiview" && node.MultiView is not null) ||
-                (node.MultiView is { } mv && (mv.Mode is not ("mode1" or "mode2") || mv.Slots is null ||
+                (node.MultiView is { } mv && (mv.Mode is not ("mode1" or "mode2" or "all") || mv.Slots is null ||
                     mv.Slots.Any(slot => slot is null || !MultiViewCatalog.IsValidView(slot.View) ||
                         slot.AssetId == Guid.Empty || slot.TaskId == Guid.Empty) ||
                     mv.Slots.Select(slot => slot.View).Distinct(StringComparer.Ordinal).Count() != mv.Slots.Length)) ||
                 (node.MultiViewGen is not null && (node.Kind != "generator" || node.Generator?.Category != "image")) ||
-                (node.MultiViewGen is { } mvGen && (mvGen.Mode is not ("mode1" or "mode2") || mvGen.Views is not { Length: > 0 } ||
-                    mvGen.Views.Any(view => !MultiViewCatalog.ViewsForMode(mvGen.Mode).Contains(view, StringComparer.Ordinal)) ||
+                (node.MultiViewGen is { } mvGen && (mvGen.Mode is not ("mode1" or "mode2" or "all") || mvGen.Views is null ||
+                    mvGen.Views.Any(view => !MultiViewCatalog.IsValidView(view)) ||
                     mvGen.Views.Distinct(StringComparer.Ordinal).Count() != mvGen.Views.Length ||
                     mvGen.TargetNodeId == Guid.Empty)) ||
                 (node.Generator is { } generator && (generator.Category is not ("image" or "model" or "video") ||

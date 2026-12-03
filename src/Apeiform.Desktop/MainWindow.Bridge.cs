@@ -74,6 +74,26 @@ internal sealed partial class MainWindow
                 }
             case "desktop.resolveDroppedFiles":
                 return ResolveDroppedFiles(additionalObjects);
+            case "desktop.revealAsset":
+                var reveal = Payload<RevealAssetRequest>(call);
+                RequireAuthorizedPath(reveal.ManifestPath, activeManifest);
+                string assetFullPath;
+                using (var project = ProjectStore.Open(reveal.ManifestPath))
+                {
+                    var asset = project.GetSnapshot().Assets.FirstOrDefault(a => a.AssetId == reveal.AssetId)
+                        ?? throw new BridgeException("asset_missing", "The asset is unavailable.");
+                    assetFullPath = !string.IsNullOrWhiteSpace(asset.ExternalPath)
+                        ? Path.GetFullPath(asset.ExternalPath)
+                        : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(reveal.ManifestPath)!, asset.RelativePath));
+                }
+                if (!File.Exists(assetFullPath))
+                    throw new BridgeException("asset_missing", "The local file could not be found.");
+                using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe")
+                {
+                    Arguments = $"/select,\"{assetFullPath.Replace("\"", "")}\"",
+                    UseShellExecute = false,
+                })) { }
+                return true;
             case "desktop.savePreferences":
                 var settings = preferences.Save(Payload<Settings>(call));
                 UpdateFrameColor();
@@ -258,4 +278,5 @@ internal sealed partial class MainWindow
 
     private sealed record CloseRequest(bool Exit, bool Approved);
     private sealed record AssetKind(string Kind);
+    private sealed record RevealAssetRequest(string ManifestPath, Guid AssetId);
 }

@@ -22,6 +22,14 @@ export function sceneFrom(graph, tasks) {
   const hidden = new Set(graph.hiddenOutputIds);
   const nodes = new Map(graph.nodes.filter((node) => !hidden.has(node.id)).map((node) => [node.id, node]));
   const edges = [];
+  const edgeKeys = new Set();
+  const pushEdge = (from, to, kind) => {
+    const key = `${from}\n${to}\n${kind}`;
+    if (!edgeKeys.has(key)) {
+      edgeKeys.add(key);
+      edges.push({ from, to, kind });
+    }
+  };
   for (const task of tasks) {
     const countsBySource = new Map();
     for (const output of task.outputs) {
@@ -35,10 +43,10 @@ export function sceneFrom(graph, tasks) {
           for (const input of task.inputs) {
             if (input.nodeId === output.targetNodeId) continue;
             inputIds.add(input.nodeId);
-            edges.push({ from: input.nodeId, to: output.targetNodeId, kind: input.kind === 'text' ? 'text' : 'reference' });
+            pushEdge(input.nodeId, output.targetNodeId, input.kind === 'text' ? 'text' : 'reference');
           }
           if (task.generatorId && !inputIds.has(task.generatorId)) {
-            edges.push({ from: task.generatorId, to: output.targetNodeId, kind: 'generator' });
+            pushEdge(task.generatorId, output.targetNodeId, 'generator');
           }
         }
         continue;
@@ -61,10 +69,10 @@ export function sceneFrom(graph, tasks) {
       const inputIds = new Set();
       for (const input of task.inputs) {
         inputIds.add(input.nodeId);
-        edges.push({ from: input.nodeId, to: output.nodeId, kind: input.kind === 'text' ? 'text' : 'reference' });
+        pushEdge(input.nodeId, output.nodeId, input.kind === 'text' ? 'text' : 'reference');
       }
       if (task.generatorId && !inputIds.has(task.generatorId)) {
-        edges.push({ from: task.generatorId, to: output.nodeId, kind: 'generator' });
+        pushEdge(task.generatorId, output.nodeId, 'generator');
       }
     }
   }
@@ -145,6 +153,51 @@ function persistent(node) {
   if (node.kind !== 'task-output') return node;
   const { id, x, y, width, height, taskId, groupId, title } = node;
   return { id, kind: 'task-output', x, y, width, height, taskId, groupId, title };
+}
+
+export function collectUpstreamNodeIds(scene, tasks, rootId, { recursive = false } = {}) {
+  const visible = scene?.visibleIds ?? new Set(scene?.nodes?.keys() ?? []);
+  if (!visible.has(rootId)) return [];
+  const incoming = new Map();
+  const link = (to, from) => {
+    if (!from || !to || from === to || !visible.has(from) || !visible.has(to)) return;
+    if (!incoming.has(to)) incoming.set(to, new Set());
+    incoming.get(to).add(from);
+  };
+  for (const edge of scene?.edges ?? []) link(edge.to, edge.from);
+
+  const assetProducers = new Map();
+  for (const task of tasks ?? []) {
+    if (task.status !== 'succeeded' && task.status !== 'partial') continue;
+    for (const output of task.outputs ?? []) {
+      if (output.assetId) assetProducers.set(output.assetId, task);
+    }
+  }
+  for (const node of scene?.visible ?? []) {
+    if (node.kind === 'asset' && node.assetId && !incoming.get(node.id)?.size) {
+      const producer = assetProducers.get(node.assetId);
+      if (producer) {
+        for (const input of producer.inputs ?? []) link(node.id, input.nodeId);
+        link(node.id, producer.generatorId);
+      }
+    }
+  }
+
+  const direct = incoming.get(rootId);
+  if (!direct?.size) return [];
+  if (!recursive) return [...direct];
+
+  const visited = new Set();
+  const queue = [...direct];
+  while (queue.length) {
+    const id = queue.shift();
+    if (id === rootId || visited.has(id)) continue;
+    visited.add(id);
+    for (const parent of incoming.get(id) ?? []) {
+      if (parent !== rootId && !visited.has(parent)) queue.push(parent);
+    }
+  }
+  return [...visited];
 }
 
 export function editNodes(graph, scene, changes) {
