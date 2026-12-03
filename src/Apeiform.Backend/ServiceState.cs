@@ -45,6 +45,9 @@ internal sealed class ServiceState
                 "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
                 "assets.importBytes" => ImportAssetBytes(RequirePayload<ImportAssetBytesRequest>(request)),
                 "images.encodeRgba" => EncodeImageRgba(RequirePayload<EncodeImageRequest>(request)),
+                "models.inspect" => InspectModel(RequirePayload<ModelInspectRequest>(request)),
+                "models.preview" => PreviewModel(RequirePayload<ModelPreviewRequest>(request)),
+                "models.convert" => ConvertModel(RequirePayload<ConvertModelRequest>(request)),
                 "providers.list" => WithoutPayload(request, _providers.List),
                 "providers.detectComfy" => WithoutPayload(request, ManagedComfy.DetectLocal),
                 "providers.save" => _providers.Save(RequirePayload<SaveProviderRequest>(request)),
@@ -248,6 +251,72 @@ internal sealed class ServiceState
         {
             File.Delete(staged);
         }
+    }
+
+    private ModelInspectResult InspectModel(ModelInspectRequest request)
+    {
+        var (bytes, ext, asset) = ReadModelAsset(RequireText(request.ManifestPath), request.AssetId);
+        return ModelCodec.Inspect(bytes, ext, asset);
+    }
+
+    private ModelPreviewResult PreviewModel(ModelPreviewRequest request)
+    {
+        var (bytes, ext, asset) = ReadModelAsset(RequireText(request.ManifestPath), request.AssetId);
+        return ModelCodec.BuildPreview(bytes, ext, asset);
+    }
+
+    private ConvertModelResult ConvertModel(ConvertModelRequest request)
+    {
+        string manifestPath = RequireText(request.ManifestPath);
+        var (bytes, ext, sourceAsset) = ReadModelAsset(manifestPath, request.AssetId);
+        var (outExt, outBytes, preserved, dropped, warnings) = ModelCodec.ConvertAsset(
+            bytes, ext, sourceAsset, RequireText(request.TargetFormat), request.DccPreset, request.AllowLossy);
+        if (outBytes.Length > ProviderHttp.AssetLimit)
+            throw new BackendException("invalid-payload", "Converted model exceeds 48 MiB.");
+
+        string rawBase = string.IsNullOrWhiteSpace(request.OutputName)
+            ? Path.GetFileNameWithoutExtension(sourceAsset.Name) + (request.DccPreset is not ("apeiform" or "") ? "_" + request.DccPreset : "")
+            : Path.GetFileNameWithoutExtension(request.OutputName.Trim());
+        string safeBase = string.Concat(rawBase.Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' ? c : '_'));
+        if (string.IsNullOrWhiteSpace(safeBase)) safeBase = "converted_model";
+        if (safeBase.Length > 80) safeBase = safeBase[..80];
+
+        Directory.CreateDirectory(_stagingDirectory);
+        if ((File.GetAttributes(_stagingDirectory) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Invalid asset staging directory.");
+        string jobDir = Path.Combine(_stagingDirectory, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(jobDir);
+        string staged = Path.Combine(jobDir, safeBase + outExt);
+        try
+        {
+            using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                stream.Write(outBytes);
+            using var project = ProjectStore.Open(manifestPath);
+            AssetSnapshot imported = project.ImportGeneratedAsset(staged, "model");
+            return new ConvertModelResult(RecordChange(project.GetSnapshot(), "asset.imported"), imported,
+                outExt.TrimStart('.'), request.DccPreset, preserved, dropped, warnings);
+        }
+        finally
+        {
+            if (Directory.Exists(jobDir)) Directory.Delete(jobDir, recursive: true);
+        }
+    }
+
+    private static (byte[] Bytes, string Extension, AssetSnapshot Asset) ReadModelAsset(string manifestPath, Guid assetId)
+    {
+        if (assetId == Guid.Empty)
+            throw new BackendException("invalid-payload", "A valid model asset ID is required.");
+        using var project = ProjectStore.Open(manifestPath);
+        AssetSnapshot asset = project.GetSnapshot().Assets.FirstOrDefault(a => a.AssetId == assetId)
+            ?? throw new BackendException("asset_not_found", "The selected model asset was not found.");
+        if (asset.Kind != "model")
+            throw new BackendException("invalid-payload", "The selected asset is not a 3D model.");
+        using Stream stream = project.OpenAssetRead(assetId, out string ext, out _);
+        if (stream.Length <= 0 || stream.Length > ProviderHttp.AssetLimit)
+            throw new BackendException("invalid-payload", "Model asset size exceeds supported range (48 MiB).");
+        byte[] bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return (bytes, ext, asset);
     }
 
     internal void AdvanceTasks() => _generation.Advance(NotifyTask);

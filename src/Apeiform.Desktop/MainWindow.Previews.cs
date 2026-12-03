@@ -8,6 +8,7 @@ internal sealed partial class MainWindow
 {
     private const string PreviewHost = "media.apeiform.local.invalid";
     private const int PreviewByteLimit = 8 * 1024 * 1024;
+    private const int ModelByteLimit = 48 * 1024 * 1024;
     private readonly SemaphoreSlim previewReaders = new(2);
 
     private async void ServeAppResource(CoreWebView2Environment environment, CoreWebView2WebResourceRequestedEventArgs args)
@@ -16,7 +17,9 @@ internal sealed partial class MainWindow
             return;
 
         var manifest = activeManifest;
-        if (manifest is null || args.Request.Method != "GET" || args.ResourceContext != CoreWebView2WebResourceContext.Image ||
+        bool validContext = args.ResourceContext is CoreWebView2WebResourceContext.Image or
+            CoreWebView2WebResourceContext.Fetch or CoreWebView2WebResourceContext.XmlHttpRequest;
+        if (manifest is null || args.Request.Method != "GET" || !validContext ||
             !Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
             uri.Host != PreviewHost || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
             !Guid.TryParseExact(uri.AbsolutePath.AsSpan(1), "D", out var assetId))
@@ -79,6 +82,21 @@ internal sealed partial class MainWindow
             source = project.OpenAssetRead(assetId, out extension, out kind);
         using (source)
         {
+            if (kind == "model")
+            {
+                var modelMime = extension.ToLowerInvariant() switch
+                {
+                    ".glb" => "model/gltf-binary",
+                    ".gltf" => "model/gltf+json",
+                    ".obj" or ".stl" or ".usdz" or ".usda" or ".fbx" => "application/octet-stream",
+                    _ => null,
+                };
+                if (modelMime is null || source.Length is <= 0 or > ModelByteLimit)
+                    return null;
+                var modelBytes = new byte[(int)source.Length];
+                source.ReadExactly(modelBytes);
+                return (modelBytes, modelMime);
+            }
             var contentType = extension.ToLowerInvariant() switch
             {
                 ".png" => "image/png",

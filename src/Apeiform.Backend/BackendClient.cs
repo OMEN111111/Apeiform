@@ -53,7 +53,8 @@ public sealed class BackendClient : IAsyncDisposable
         }
 
         bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list" or "tasks.costSummary" or
-            "providers.list" or "providers.diagnose" or "providers.detectComfy" or "providers.nodeInfo";
+            "providers.list" or "providers.diagnose" or "providers.detectComfy" or "providers.nodeInfo" or
+            "models.inspect" or "models.preview";
         try
         {
             return await ExchangeAsync<T>(request, requestBytes, readOnly, token).ConfigureAwait(false);

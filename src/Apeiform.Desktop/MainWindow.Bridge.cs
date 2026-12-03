@@ -119,6 +119,12 @@ internal sealed partial class MainWindow
                 return await CanvasCommand<ImportAssetBytesRequest, ImportAssetBytesResult>(call, request => request.ManifestPath);
             case "images.encodeRgba":
                 return await CanvasCommand<EncodeImageRequest, ImportAssetBytesResult>(call, request => request.ManifestPath);
+            case "models.inspect":
+                return await CanvasCommand<ModelInspectRequest, ModelInspectResult>(call, request => request.ManifestPath);
+            case "models.preview":
+                return await CanvasCommand<ModelPreviewRequest, ModelPreviewResult>(call, request => request.ManifestPath);
+            case "models.convert":
+                return await CanvasCommand<ConvertModelRequest, ConvertModelResult>(call, request => request.ManifestPath);
             case "providers.list":
                 return await BackendCall<ProviderProfile[]>(call.Method);
             case "providers.detectComfy":

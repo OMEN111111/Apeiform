@@ -124,21 +124,81 @@ export const apiKeyPresets = {
   },
 };
 
+export const modelApiKeyPresets = {
+  tripo: {
+    name: 'Tripo3D',
+    url: 'https://api.tripo3d.ai/v2/openapi/',
+    header: 'Authorization',
+    submitPath: 'task',
+    modelsPath: null,
+    modelListPath: null,
+    jobIdPath: '/data/task_id',
+    statusPath: 'task/{jobId}',
+    statePath: '/data/status',
+    successState: 'success',
+    failureState: 'failed',
+    resultPath: '/data/output',
+    resultExtension: '.glb',
+    resultDataKey: '',
+    resultUrlKey: 'pbr_model,model,base_model',
+    balancePath: 'user/balance',
+    balanceValuePath: '/data/balance',
+    currency: 'USD',
+    requestTemplate: JSON.stringify({
+      type: '{{taskType|text_to_model}}',
+      prompt: '{{prompt}}',
+      model_version: '{{model}}',
+      texture: '{{texture|true}}',
+      face_limit: '{{faceLimit}}',
+    }, null, 2),
+    models: 'v2.5-20250123 | Tripo v2.5',
+  },
+  meshy: {
+    name: 'Meshy 3D',
+    url: 'https://api.meshy.ai/openapi/v2/',
+    header: 'Authorization',
+    submitPath: 'text-to-3d',
+    modelsPath: null,
+    modelListPath: null,
+    jobIdPath: '/result',
+    statusPath: 'text-to-3d/{jobId}',
+    statePath: '/status',
+    successState: 'SUCCEEDED',
+    failureState: 'FAILED',
+    resultPath: '/model_urls',
+    resultExtension: '.glb',
+    resultDataKey: '',
+    resultUrlKey: 'glb',
+    currency: 'USD',
+    requestTemplate: JSON.stringify({
+      mode: 'preview',
+      prompt: '{{prompt}}',
+      art_style: 'realistic',
+      topology: '{{topology|triangle}}',
+      target_polycount: '{{faceLimit|30000}}',
+    }, null, 2),
+    models: 'meshy-5 | Meshy 5',
+  },
+};
+
 function defaultApiMapping(category) {
   const isImage = category === 'image';
+  const isModel = category === 'model';
   return {
     header: 'Authorization',
     submitPath: isImage ? 'images/generations' : 'generations',
-    modelsPath: 'models',
-    modelListPath: '/data',
+    modelsPath: isModel ? '' : 'models',
+    modelListPath: isModel ? '' : '/data',
     resultPath: '/data',
-    resultExtension: category === 'model' ? '.glb' : category === 'video' ? '.mp4' : '.png',
-    resultDataKey: 'b64_json',
+    resultExtension: isModel ? '.glb' : category === 'video' ? '.mp4' : '.png',
+    resultDataKey: isModel ? 'base64' : 'b64_json',
     resultUrlKey: 'url',
     currency: '',
     requestTemplate: JSON.stringify(isImage
       ? { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}', size: '{{size|1024x1024}}', output_format: '{{outputFormat|png}}' }
-      : { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}' }, null, 2),
+      : isModel
+        ? { model: '{{model}}', type: '{{taskType|generate}}', prompt: '{{prompt}}', texture: '{{texture|true}}', format: '{{targetFormat|glb}}', topology: '{{topology}}', face_limit: '{{faceLimit}}' }
+        : { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}' }, null, 2),
   };
 }
 
@@ -280,7 +340,8 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
   }
 
   function applyApiDefaults(presetKey = 'custom', { focusCredential = false } = {}) {
-    const preset = presetKey === 'custom' ? null : apiKeyPresets[presetKey];
+    const presetMap = category === 'model' ? modelApiKeyPresets : apiKeyPresets;
+    const preset = presetKey === 'custom' ? null : presetMap[presetKey];
     const defaults = preset ?? defaultApiMapping(category);
     nameAuto = !preset;
     get('name').value = preset?.name ?? '';
@@ -293,9 +354,16 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     get('extension').value = defaults.resultExtension;
     get('result-data').value = defaults.resultDataKey;
     get('result-url').value = defaults.resultUrlKey;
-    get('models-path').value = defaults.modelsPath;
-    get('model-list').value = defaults.modelListPath;
+    get('models-path').value = defaults.modelsPath ?? '';
+    get('model-list').value = defaults.modelListPath ?? '';
+    get('job-id').value = preset?.jobIdPath ?? '';
+    get('status-path').value = preset?.statusPath ?? '';
+    get('state-path').value = preset?.statePath ?? '';
+    get('success').value = preset?.successState ?? '';
+    get('failure').value = preset?.failureState ?? '';
     get('currency').value = defaults.currency ?? '';
+    get('balance-path').value = defaults.balancePath ?? '';
+    get('balance-value').value = defaults.balanceValuePath ?? '';
     get('models').value = preset?.models ?? '';
     get('custom').open = false;
     get('auth').open = false;
@@ -362,7 +430,18 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
 
   function renderMode() {
     const kind = adapter();
-    get('preset-field').hidden = !!editing || method !== 'api' || category !== 'image' || kind !== 'json-api';
+    const isPresetCat = category === 'image' || category === 'model';
+    get('preset-field').hidden = !!editing || method !== 'api' || !isPresetCat || kind !== 'json-api';
+    if (!get('preset-field').hidden) {
+      const sel = get('preset');
+      const items = category === 'model'
+        ? [['custom', text('presetCustom')], ['tripo', 'Tripo3D'], ['meshy', 'Meshy 3D']]
+        : [['custom', text('presetCustom')], ['aliyun', text('presetAliyun')], ['qwen', text('presetQwen')],
+           ['bytedance', text('presetBytedance')], ['openai', text('presetOpenai')], ['google', text('presetGoogle')]];
+      if (sel.options.length !== items.length || items.some(([id], idx) => sel.options[idx].value !== id)) {
+        sel.replaceChildren(...items.map(([id, label]) => option(id, label)));
+      }
+    }
     get('comfy').hidden = kind === 'json-api';
     get('custom').hidden = kind !== 'json-api';
     get('model-config').hidden = kind !== 'json-api';

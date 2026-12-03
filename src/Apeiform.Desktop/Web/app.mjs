@@ -6,11 +6,13 @@ import { createProvidersPane } from './providers-pane.mjs';
 import { createNodeEditor, newCanvasNode, nodeControlZoom } from './node-editor.mjs';
 import { createTasksPane } from './tasks-pane.mjs';
 import { createImageTools } from './image-tools.mjs';
+import { createModelViewportEngine } from './model-viewport.mjs';
+import { createModelTools } from './model-tools.mjs';
 import { resolveWorkflowSlots } from './workflow-utils.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
-  settings: { language: 'zh-CN', theme: 'dark', autoSaveSeconds: 30, createEditAuxNodes: false },
+  settings: { language: 'zh-CN', theme: 'dark', autoSaveSeconds: 30, createEditAuxNodes: false, modelKeymap: 'maya' },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
   connected: null, working: false, conflict: false, timer: null,
 };
@@ -59,9 +61,17 @@ const tasks = createTasksPane({
   onLocate: locateTask, onRestore: restoreTaskInputs, canRun: (task) => providers.canRun(task.provider), openDialog,
 });
 const providers = createProvidersPane({ byId, text: t, call, openDialog, onChange: () => { tasks.render(); refreshNodes(); } });
+const modelViewport = createModelViewportEngine({
+  call,
+  getManifest: () => state.project?.manifestPath,
+  getKeymap: () => state.settings.modelKeymap || 'maya',
+  getAssets: () => state.assetsById,
+  text: t,
+  onOpenInspector: (asset, viewState) => modelTools.openInspector(asset, viewState),
+});
 const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
   getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode,
-  getSelection: () => chosenNodes, getAssets: () => state.assetsById });
+  getSelection: () => chosenNodes, getAssets: () => state.assetsById, modelViewport });
 
 function mergeImportedProject(project) {
   state.project = project;
@@ -71,6 +81,14 @@ function mergeImportedProject(project) {
     editor.bind(`${state.project.manifestPath}\n${canvas.canvasId}`, state.draft.graph, project.assets ?? []);
   }
   renderLibrary();
+}
+
+function programmaticAddNodes(items, projectOverride = null) {
+  if (!state.draft || state.conflict) return [];
+  if (projectOverride) mergeImportedProject(projectOverride);
+  const nodes = items.map((item) => ({ id: item.id || crypto.randomUUID(), width: 224, height: 164, ...item }));
+  editor.addNodes(nodes, nodes.map((node) => node.id), true);
+  return nodes;
 }
 
 const imageTools = createImageTools({
@@ -89,11 +107,7 @@ const imageTools = createImageTools({
   profiles: providers.available,
   activeManifest: () => state.project?.manifestPath,
   getAssets: () => state.assetsById,
-  addNodes: (items) => {
-    const nodes = items.map((item) => ({ id: crypto.randomUUID(), width: 224, height: 164, ...item }));
-    editor.addNodes(nodes);
-    return nodes;
-  },
+  addNodes: programmaticAddNodes,
   saveCanvas: save,
   submitNodes: async (ids) => {
     await save();
@@ -102,6 +116,47 @@ const imageTools = createImageTools({
     tasks.show(true);
   },
   getCreateAuxNodes: () => !!state.settings.createEditAuxNodes,
+  showNotice: (msg) => {
+    byId('notice').dataset.kind = 'info';
+    byId('notice-message').textContent = msg;
+    byId('notice').hidden = false;
+  },
+});
+
+const modelTools = createModelTools({
+  byId,
+  call,
+  run,
+  text: t,
+  element,
+  openDialog,
+  profiles: providers.available,
+  activeManifest: () => state.project?.manifestPath,
+  getAssets: () => state.assetsById,
+  addNodes: programmaticAddNodes,
+  selectNodes: (ids) => editor.choose(ids),
+  saveCanvas: save,
+  submitAndWait: async (ids) => {
+    await save();
+    const issued = await call('tasks.submit', { ...taskScope(), requestId: crypto.randomUUID(), selectedNodeIds: ids });
+    tasks.ingest(issued);
+    tasks.show(true);
+    const targetIds = new Set(issued.map((task) => task.taskId));
+    const deadline = performance.now() + 180000;
+    while (performance.now() < deadline) {
+      const queue = await call('tasks.list', taskScope());
+      const relevant = queue.tasks.filter((task) => targetIds.has(task.taskId));
+      if (relevant.length === targetIds.size && relevant.every((task) => !['queued', 'running', 'waiting'].includes(task.status))) {
+        tasks.ingest(relevant);
+        const refreshed = await call('projects.open', { manifestPath: state.project.manifestPath });
+        mergeImportedProject(refreshed);
+        return relevant;
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    throw new Error(t('genericError'));
+  },
+  modelViewport,
   showNotice: (msg) => {
     byId('notice').dataset.kind = 'info';
     byId('notice-message').textContent = msg;
@@ -342,7 +397,7 @@ function renderSelection() {
   byId('selection-tools').hidden = !count;
   byId('selection-count').textContent = count ? `${t('nodeSelected')} ${count}` : '';
   byId('group-nodes').hidden = count < 2;
-  byId('multiview-nodes').hidden = count < 2 || !chosenNodes.every(
+  byId('multiview-nodes').hidden = count < 1 || !chosenNodes.every(
     (node) => node.category === 'image' || state.assetsById.get(node.assetId)?.kind === 'image',
   );
   const imagePair = count === 2 && chosenNodes.every((node) => imageTools.isImageNode(node));
@@ -595,6 +650,10 @@ function openNodeContextMenu(node, point) {
   for (const el of contextMenu.querySelectorAll('[data-image-menu-divider], [data-node-action^="img-"]')) {
     el.hidden = !isImg;
   }
+  const isModel = modelTools.isModelNode(node);
+  for (const el of contextMenu.querySelectorAll('[data-model-menu-divider], [data-node-action^="model-"]')) {
+    el.hidden = !isModel;
+  }
   contextMenu.hidden = false;
   contextMenu.style.left = `${Math.min(Math.max(8, point.x), Math.max(8, stage.clientWidth - contextMenu.offsetWidth - 8))}px`;
   contextMenu.style.top = `${Math.min(Math.max(8, point.y), Math.max(8, stage.clientHeight - contextMenu.offsetHeight - 8))}px`;
@@ -709,7 +768,7 @@ byId('fit-canvas').addEventListener('click', () => editor.fit());
 byId('undo-canvas').addEventListener('click', editor.undo);
 byId('redo-canvas').addEventListener('click', editor.redo);
 byId('group-nodes').addEventListener('click', () => editor.group(editor.selection(), t('node-group')));
-byId('multiview-nodes').addEventListener('click', () => editor.group(editor.selection(), t('multiView')));
+byId('multiview-nodes').addEventListener('click', () => modelTools.openMultiView(chosenNodes));
 byId('compare-images').addEventListener('click', () => {
   if (chosenNodes.length === 2) imageTools.openCompare(chosenNodes[0], chosenNodes[1]);
 });
@@ -762,6 +821,16 @@ contextMenu.addEventListener('click', (event) => {
     imageTools.openBgRemove(node);
   } else if (action === 'img-convert') {
     imageTools.openConvert(node);
+  } else if (action === 'model-inspect') {
+    modelTools.openInspector(node);
+  } else if (action === 'model-convert') {
+    modelTools.openConvert(node);
+  } else if (action === 'model-highpoly') {
+    modelTools.createModelOperationNode(node, 'highpoly');
+  } else if (action === 'model-retopo') {
+    modelTools.createModelOperationNode(node, 'retopo');
+  } else if (action === 'model-rig') {
+    modelTools.createModelOperationNode(node, 'rig');
   }
 });
 contextMenu.addEventListener('keydown', (event) => {
@@ -834,6 +903,7 @@ byId('preferences-button').addEventListener('click', () => {
   byId('setting-theme').value = state.settings.theme;
   byId('setting-auto-save').value = state.settings.autoSaveSeconds;
   byId('setting-edit-aux-nodes').checked = !!state.settings.createEditAuxNodes;
+  byId('setting-model-keymap').value = state.settings.modelKeymap || 'maya';
   openDialog('settings-dialog');
 });
 byId('settings-providers').addEventListener('click', () => {
@@ -850,6 +920,7 @@ byId('settings-form').addEventListener('submit', (event) => {
       theme: byId('setting-theme').value,
       autoSaveSeconds,
       createEditAuxNodes: byId('setting-edit-aux-nodes').checked,
+      modelKeymap: byId('setting-model-keymap').value,
     }));
     byId('settings-dialog').close();
   });

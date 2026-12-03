@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Apeiform.Desktop;
 
-internal sealed record Settings(string Language, string Theme, int AutoSaveSeconds, bool CreateEditAuxNodes = false);
+internal sealed record Settings(string Language, string Theme, int AutoSaveSeconds, bool CreateEditAuxNodes = false, string ModelKeymap = "maya");
 
 internal sealed class Preferences(string dataDirectory)
 {
@@ -50,5 +50,6 @@ internal sealed class Preferences(string dataDirectory)
 
     private static bool IsValid(Settings settings) =>
         settings.Language is "zh-CN" or "en" && settings.Theme is "dark" or "light" &&
-        (settings.AutoSaveSeconds == 0 || settings.AutoSaveSeconds is >= 5 and <= 3600);
+        (settings.AutoSaveSeconds == 0 || settings.AutoSaveSeconds is >= 5 and <= 3600) &&
+        settings.ModelKeymap is "maya" or "max" or "blender";
 }

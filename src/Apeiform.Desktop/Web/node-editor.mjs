@@ -25,7 +25,7 @@ function setOptions(select, items, value) {
   if (select.value !== value) select.value = value;
 }
 
-export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles, getSelection, getAssets }) {
+export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles, getSelection, getAssets, modelViewport }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
   const marquee = byId('canvas-marquee');
@@ -43,7 +43,9 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
     const sizeSelect = field('size'), sizeCustom = field('size-custom'), outputFormat = field('output-format');
     const quality = field('quality'), seedInput = field('seed'), watermarkSelect = field('watermark');
-    const workflow = field('workflow'), media = field('image'), details = field('detail'), error = field('error');
+    const modelParams = field('model-params'), modelTaskType = field('model-task-type'), modelFormat = field('model-format');
+    const modelTopology = field('model-topology'), modelFaceLimit = field('model-face-limit'), modelTexture = field('model-texture'), modelCostHint = field('model-cost-hint');
+    const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport'), details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
     const textNode = initialNode.kind === 'text';
     const assetNode = initialNode.kind === 'asset';
@@ -53,13 +55,14 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     else textRole.hidden = false;
     if (!assetNode) field('asset-fields').remove();
     if (!generatorNode) field('generator-fields').remove();
-    if (!previewNode) media.remove();
+    if (!previewNode) { media.remove(); modelViewportEl.remove(); }
     if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
     card.dataset.kind = initialNode.kind;
     applyLanguage(document.documentElement.lang, card);
 
     let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl;
+    let modelKey = null, modelViewHandle = null;
     let geometry = '';
     let renaming = false, titleBeforeRename = null;
     function setError(message = '') {
@@ -147,6 +150,23 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
         }
         watermarkSelect.value = parsed.watermark === true ? 'true' : parsed.watermark === false ? 'false' : '';
       }
+      const showModelParams = settings.category === 'model' && !selected?.workflow;
+      modelParams.hidden = !showModelParams;
+      if (showModelParams) {
+        let parsed = {};
+        try { parsed = JSON.parse(settings.parameters ?? '{}') || {}; } catch { parsed = {}; }
+        modelTaskType.value = typeof parsed.taskType === 'string' ? parsed.taskType : 'generate';
+        modelFormat.value = typeof parsed.targetFormat === 'string' ? parsed.targetFormat : '';
+        modelTopology.value = typeof parsed.topology === 'string' ? parsed.topology : '';
+        if (document.activeElement !== modelFaceLimit) {
+          modelFaceLimit.value = Number.isInteger(parsed.faceLimit) ? String(parsed.faceLimit) : '';
+        }
+        modelTexture.checked = parsed.texture !== false;
+        const unit = selected?.price;
+        modelCostHint.textContent = unit
+          ? `${text('estimatedCost')}: ${(unit.perOutput * (settings.count || 1)).toFixed(2)} ${unit.currency} (${unit.version})`
+          : text('modelNoPriceHint');
+      }
       const parameters = settings.parameters ?? null;
       const selectedNodes = getSelection?.() ?? [];
       const curSelSig = selectedNodes.map((n) => `${n.id}:${n.textRole ?? ''}:${n.assetId ?? ''}:${n.text?.length ?? 0}`).join('|');
@@ -199,6 +219,16 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
         media.hidden = !url;
         if (url) media.src = url;
         else media.removeAttribute('src');
+      }
+      if (previewNode && modelViewportEl.isConnected) {
+        const isModel = mediaKind === 'model' && !!info && !info.missing;
+        modelViewportEl.hidden = !isModel;
+        const nextModelKey = isModel ? `${info.assetId}:${info.sha256}` : null;
+        if (nextModelKey !== modelKey) {
+          modelViewHandle?.destroy();
+          modelViewHandle = isModel && modelViewport ? modelViewport.mountCardViewport(modelViewportEl, info) : null;
+          modelKey = nextModelKey;
+        }
       }
     }
 
@@ -261,6 +291,26 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       const parameters = collectImageParameters();
       if (parameters === undefined) return;
       updateGenerator({ parameters }, control);
+    }
+
+    function applyModelParameters(control) {
+      if (!canEdit()) return;
+      const next = {};
+      if (modelTaskType.value && modelTaskType.value !== 'generate') next.taskType = modelTaskType.value;
+      if (modelFormat.value) next.targetFormat = modelFormat.value;
+      if (modelTopology.value) next.topology = modelTopology.value;
+      const faces = modelFaceLimit.value.trim();
+      if (faces !== '') {
+        const n = Number(faces);
+        if (!Number.isInteger(n) || n < 100 || n > 2000000) {
+          setError(text('invalidModelFaceLimit'));
+          return;
+        }
+        next.faceLimit = n;
+      }
+      if (!modelTexture.checked) next.texture = false;
+      setError();
+      updateGenerator({ parameters: Object.keys(next).length ? JSON.stringify(next) : null }, control);
     }
 
     card.addEventListener('focusin', () => { focusEdit = {}; });
@@ -338,6 +388,10 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
           applyImageParameters(seedInput);
         }
       });
+      for (const ctrl of [modelTaskType, modelFormat, modelTopology, modelTexture]) {
+        ctrl.addEventListener('change', () => applyModelParameters(ctrl));
+      }
+      modelFaceLimit.addEventListener('input', () => applyModelParameters(modelFaceLimit));
     }
     assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
     channel.addEventListener('change', () => {
@@ -360,6 +414,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     setEditable();
     return {
       card, setEditable, sync, beginRename,
+      destroy() { modelViewHandle?.destroy(); modelViewHandle = null; modelKey = null; },
       focus() {
         if (initialNode.kind === 'text') {
           prompt.focus({ preventScroll: true });
@@ -428,6 +483,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     for (const [id, view] of views) {
       if (ids.has(id)) continue;
       if (view.card.contains(composing)) composing = null;
+      view.destroy?.();
       view.card.remove();
       views.delete(id);
     }

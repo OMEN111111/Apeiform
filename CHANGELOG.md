@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.5.0
+
+- 完成**阶段 05 — 三维资产系统**：
+  - **自研 C# 3D 解析与非破坏转换引擎**（`ModelCodec`，`models.inspect` / `models.preview` / `models.convert`）：支持 GLB 2.0、嵌入式 glTF 2.0、OBJ、STL（ASCII/二进制）与 USDZ/USDA（64 字节对齐未压缩 ZIP）读取与导出；提供 10 项模型能力审计矩阵与包围盒/材质/贴图统计；内置 `apeiform` / `blender` / `maya` / `3dsmax` / `unreal` / `unity` DCC 坐标系与单位预设，转换保留原资产不变；强制拦截未确认有损导出（`model-convert-lossy`）及 FBX/USDC/3MF/Draco 本地处理（`model-convert-unsupported`），并提供独立厂商手动付费转换节点流程（永不自动发起付费转换）。
+  - **共享离屏 WebGL2 实时 3D 视口**：画布三维资产节点卡片支持指针悬停激活交互与离开冻结末帧（默认 Maya 键位，可在设置中切换 3ds Max / Blender，`F` 重置视角），3D 检视与属性弹窗支持 8 种显示模式（PBR、灰模、线框、线框+着面、法线、UV、通道贴图与顶点色）、HDRI 环境光旋转/亮度/背景模式切换及仅预览贴图附件（不修改原模型资产）。
+  - **多视图生成与审核工作台**：支持 6 个正交预设与自定义视角，单按钮 AI 补齐缺失视角、单视角重跑、逐项通过/拒绝审核与批量重生成未通过项，并在目标 3D 渠道/工作流槽位映射不一致时显式拦截与二次确认后提交生成组。
+  - **3D 生成参数与渠道实调兼容**：三维生成器节点支持操作类型、目标格式、拓扑类型、面数限制、贴图开关及官方单价估算展示；内置 Tripo3D（国际版实调验证）与 Meshy 3D API Key 预设，完善存储域名下载白名单、`user/balance` 余额诊断、`{{taskType|text_to_model}}` 默认覆盖与 `pbr_model,model,base_model` 多键回退解析。
+- 修复 `run(...)` 执行期间 `canEdit()` 阻塞程序化添加画布节点、`submitAndWait` 完成后未刷新项目资产表及多视图目标通道切换时 `mv-3d-model` 与兼容校验时序错位等问题。
+
 ## v0.4.2
 
 - 修复画布内 ComfyUI 工作流节点交互与可调参数校验：

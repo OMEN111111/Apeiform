@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://media.apeiform.local.invalid; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://media.apeiform.local.invalid; connect-src https://media.apeiform.local.invalid; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
   <title>Apeiform</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="stylesheet" href="./style.css">
@@ -130,10 +130,37 @@
                     <option value="true" data-i18n="paramOn"></option>
                   </select></label>
                 </div>
+                <div data-node-control="model-params" class="node-field-pair model-params-grid" hidden>
+                  <label><span data-i18n="modelTaskType"></span><select data-node-control="model-task-type">
+                    <option value="generate" data-i18n="modelOp_generate"></option>
+                    <option value="highpoly" data-i18n="modelOp_highpoly"></option>
+                    <option value="retopo" data-i18n="modelOp_retopo"></option>
+                    <option value="rig" data-i18n="modelOp_rig"></option>
+                    <option value="texture" data-i18n="modelOp_texture"></option>
+                    <option value="convert" data-i18n="modelOp_convert"></option>
+                  </select></label>
+                  <label><span data-i18n="outputFormat"></span><select data-node-control="model-format">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="glb">GLB</option>
+                    <option value="obj">OBJ</option>
+                    <option value="fbx">FBX</option>
+                    <option value="usdz">USDZ</option>
+                    <option value="stl">STL</option>
+                  </select></label>
+                  <label><span data-i18n="modelTopology"></span><select data-node-control="model-topology">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="triangle" data-i18n="modelTopoTri"></option>
+                    <option value="quad" data-i18n="modelTopoQuad"></option>
+                  </select></label>
+                  <label><span data-i18n="modelFaceLimit"></span><input data-node-control="model-face-limit" type="number" min="100" max="2000000" step="1000" data-placeholder="paramDefault"></label>
+                  <label class="check-label"><input data-node-control="model-texture" type="checkbox" checked><span data-i18n="modelWithTexture"></span></label>
+                  <span data-node-control="model-cost-hint" class="subtle"></span>
+                </div>
                 <div data-node-control="workflow" class="node-fields" hidden></div>
               </div>
               <p data-node-control="detail" class="subtle" hidden></p>
               <img data-node-control="image" class="node-card-image" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
+              <div data-node-control="model-viewport" class="model-card-viewport" hidden></div>
               <p data-node-control="error" class="issue" role="status" hidden></p>
             </div>
             <span data-node-control="resize" aria-hidden="true" hidden></span>
@@ -161,6 +188,12 @@
           <button type="button" class="quiet" role="menuitem" data-node-action="img-outpaint" data-i18n="outpaintImage" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="img-bgremove" data-i18n="removeBackground" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="img-convert" data-i18n="convertFormat" hidden></button>
+          <div class="image-menu-divider" data-model-menu-divider hidden></div>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-inspect" data-i18n="modelInspector" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-convert" data-i18n="modelConvert" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-highpoly" data-i18n="modelOp_highpoly" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-retopo" data-i18n="modelOp_retopo" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-rig" data-i18n="modelOp_rig" hidden></button>
           <div class="image-menu-divider"></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="delete" data-i18n="removeNodes"></button>
         </div>
@@ -299,6 +332,12 @@
       <input id="setting-auto-save" type="number" min="0" max="3600" step="1" required>
       <p class="subtle" data-i18n="autoSaveHint"></p>
       <label class="check-label"><input id="setting-edit-aux-nodes" type="checkbox"><span data-i18n="createEditAuxNodes"></span></label>
+      <label data-i18n="modelKeymap" for="setting-model-keymap"></label>
+      <select id="setting-model-keymap">
+        <option value="maya">Maya (Alt+LMB / MMB / RMB)</option>
+        <option value="max">3ds Max (Alt+MMB / MMB / Wheel)</option>
+        <option value="blender">Blender (MMB / Shift+MMB / Ctrl+MMB)</option>
+      </select>
       <button id="settings-providers" type="button" class="secondary" data-i18n="generationChannels"></button>
       <div class="dialog-actions">
         <button type="button" class="quiet" data-dismiss="settings-dialog" data-i18n="cancel"></button>
@@ -707,6 +746,149 @@
     </header>
     <div id="task-snapshot-body" class="snapshot-body"></div>
     <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>
+  </dialog>
+
+  <dialog id="model-inspector-dialog" class="image-dialog model-wide-dialog">
+    <header class="channel-header">
+      <h2 id="mi-title" data-i18n="modelInspector"></h2>
+      <button type="button" class="icon-button" data-dismiss="model-inspector-dialog" data-label="close">×</button>
+    </header>
+    <div class="image-workspace-grid">
+      <div>
+        <div class="image-stage-box model-dialog-stage">
+          <canvas id="model-inspector-canvas" width="640" height="440" tabindex="0"></canvas>
+        </div>
+        <div class="model-inspector-bar">
+          <label><span data-i18n="modelShading"></span><select id="mi-shading">
+            <option value="pbr" data-i18n="shadePbr"></option>
+            <option value="clay" data-i18n="shadeClay"></option>
+            <option value="wireframe" data-i18n="shadeWire"></option>
+            <option value="shaded-wireframe" data-i18n="shadeWireShaded"></option>
+            <option value="normal" data-i18n="shadeNormal"></option>
+            <option value="uv" data-i18n="shadeUv"></option>
+            <option value="channel" data-i18n="shadeChannel"></option>
+            <option value="vertex-color" data-i18n="shadeVertexColor"></option>
+          </select></label>
+          <label id="mi-channel-wrap" hidden><span data-i18n="modelChannel"></span><select id="mi-channel">
+            <option value="albedo">Albedo</option>
+            <option value="metallic">Metallic</option>
+            <option value="roughness">Roughness</option>
+            <option value="ao">AO</option>
+            <option value="emissive">Emissive</option>
+          </select></label>
+          <label><span data-i18n="modelHdri"></span><select id="mi-hdri">
+            <option value="studio">Studio</option>
+            <option value="outdoor">Outdoor</option>
+            <option value="sunset">Sunset</option>
+            <option value="contrast">Contrast</option>
+          </select></label>
+          <label><span data-i18n="modelBg"></span><select id="mi-bg">
+            <option value="grid" data-i18n="modelBgGrid"></option>
+            <option value="hdri" data-i18n="modelBgHdri"></option>
+            <option value="solid" data-i18n="modelBgSolid"></option>
+          </select></label>
+          <label><span data-i18n="modelHdriRot"></span><input id="mi-hdri-rot" type="range" min="0" max="360" step="5" value="0"></label>
+          <label><span data-i18n="modelHdriBright"></span><input id="mi-hdri-bright" type="range" min="0.2" max="3" step="0.1" value="1"></label>
+          <button id="mi-reset-cam" type="button" class="quiet" data-i18n="modelResetView"></button>
+        </div>
+      </div>
+      <div class="image-controls-col">
+        <label><span data-i18n="modelPreviewTex"></span>
+          <div class="folder-field">
+            <select id="mi-preview-tex"></select>
+            <button id="mi-preview-tex-reset" type="button" class="quiet" data-i18n="wfResetField"></button>
+          </div>
+          <span class="subtle" data-i18n="modelPreviewOnlyNote"></span>
+        </label>
+        <dl id="mi-info-list" class="asset-tooltip-meta"></dl>
+        <div id="mi-caps-grid" class="model-caps-grid"></div>
+        <div id="mi-materials-list" class="model-materials-list"></div>
+      </div>
+    </div>
+    <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>
+  </dialog>
+
+  <dialog id="model-convert-dialog" class="provider-dialog">
+    <form id="model-convert-form">
+      <header class="channel-header">
+        <h2 data-i18n="modelConvert"></h2>
+        <button type="button" class="icon-button" data-dismiss="model-convert-dialog" data-label="close">×</button>
+      </header>
+      <p id="mc-source-meta" class="subtle"></p>
+      <div class="provider-grid">
+        <label><span data-i18n="convertTargetFormat"></span><select id="mc-target">
+          <option value="glb">GLB (glTF 2.0)</option>
+          <option value="obj">OBJ (Wavefront)</option>
+          <option value="usdz">USDZ (OpenUSD)</option>
+          <option value="stl">STL (Binary Mesh)</option>
+        </select></label>
+        <label><span data-i18n="modelDccPreset"></span><select id="mc-dcc">
+          <option value="apeiform">Apeiform (Y-up, 1m)</option>
+          <option value="blender">Blender (Z-up, 1m)</option>
+          <option value="maya">Maya (Y-up, 1cm)</option>
+          <option value="3dsmax">3ds Max (Z-up, 1cm)</option>
+          <option value="unreal">Unreal Engine (Z-up, 1cm)</option>
+          <option value="unity">Unity (Y-up, 1m)</option>
+        </select></label>
+      </div>
+      <div id="mc-support-summary" class="subtle"></div>
+      <label id="mc-lossy-wrap" class="check-label" hidden>
+        <input id="mc-lossy-confirm" type="checkbox"><span data-i18n="modelLossyConfirm"></span>
+      </label>
+      <div class="workflow-actions-row">
+        <button id="mc-show-vendor" type="button" class="quiet" data-i18n="modelVendorToggle"></button>
+      </div>
+      <section id="mc-vendor-section" class="subscription-option" hidden>
+        <strong data-i18n="modelVendorTitle"></strong>
+        <div class="provider-grid">
+          <label><span data-i18n="channel"></span><select id="mc-vendor-channel"></select></label>
+          <label><span data-i18n="model"></span><select id="mc-vendor-model"></select></label>
+          <label><span data-i18n="convertTargetFormat"></span><select id="mc-vendor-format">
+            <option value="fbx">FBX</option>
+            <option value="glb">GLB</option>
+            <option value="usdz">USDZ</option>
+            <option value="obj">OBJ</option>
+          </select></label>
+        </div>
+        <p id="mc-vendor-disclosure" class="subtle"></p>
+        <button id="mc-create-vendor-node" type="button" class="secondary" data-i18n="modelVendorCreateBtn"></button>
+      </section>
+      <div class="dialog-actions">
+        <button type="button" class="quiet" data-dismiss="model-convert-dialog" data-i18n="cancel"></button>
+        <button id="mc-apply" type="submit" class="primary" data-i18n="convertApply"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="multiview-dialog" class="image-dialog model-wide-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="mvStudioTitle"></h2>
+      <button type="button" class="icon-button" data-dismiss="multiview-dialog" data-label="close">×</button>
+    </header>
+    <div class="mv-toolbar">
+      <input id="mv-prompt" type="text" data-placeholder="mvPromptPlaceholder">
+      <select id="mv-img-channel" data-label="channel"></select>
+      <select id="mv-img-model" data-label="model"></select>
+      <button id="mv-complete-missing" type="button" class="secondary" data-i18n="mvCompleteMissing"></button>
+      <button id="mv-regen-rejected" type="button" class="quiet" data-i18n="mvRegenRejected"></button>
+    </div>
+    <div class="mv-custom-row">
+      <input id="mv-custom-name" type="text" maxlength="40" data-placeholder="mvCustomPlaceholder">
+      <button id="mv-add-custom" type="button" class="secondary" data-i18n="mvAddCustom"></button>
+    </div>
+    <div id="mv-views-grid" class="mv-views-grid"></div>
+    <div class="mv-submit-bar">
+      <label><span data-i18n="generator-model"></span><select id="mv-3d-channel"></select></label>
+      <label><span data-i18n="model"></span><select id="mv-3d-model"></select></label>
+    </div>
+    <div id="mv-compat-warning" class="image-warning" hidden></div>
+    <label id="mv-compat-confirm-wrap" class="check-label" hidden>
+      <input id="mv-compat-confirm" type="checkbox"><span data-i18n="mvCompatConfirm"></span>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="multiview-dialog" data-i18n="cancel"></button>
+      <button id="mv-submit-3d" type="button" class="primary" data-i18n="mvSubmit3d"></button>
+    </div>
   </dialog>
 </body>
 </html>

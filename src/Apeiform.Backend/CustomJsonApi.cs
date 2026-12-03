@@ -99,16 +99,37 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
 
     internal static string? ResolveOutputExtension(string? parametersText, string configuredExtension)
     {
-        if (configuredExtension.ToLowerInvariant() is not (".png" or ".jpg" or ".jpeg" or ".webp")) return null;
+        string lower = configuredExtension.ToLowerInvariant();
         var parameters = ParseParameters(parametersText);
-        if (parameters is null || ProviderHttp.String(parameters["outputFormat"]) is not { Length: > 0 } fmt) return null;
-        return fmt.Trim().ToLowerInvariant() switch
+        if (parameters is null) return null;
+        if (lower is ".png" or ".jpg" or ".jpeg" or ".webp" &&
+            ProviderHttp.String(parameters["outputFormat"]) is { Length: > 0 } imgFmt)
         {
-            "png" => ".png",
-            "jpeg" or "jpg" => ".jpeg",
-            "webp" => ".webp",
-            _ => null,
-        };
+            return imgFmt.Trim().ToLowerInvariant() switch
+            {
+                "png" => ".png",
+                "jpeg" or "jpg" => ".jpeg",
+                "webp" => ".webp",
+                _ => null,
+            };
+        }
+        if (lower is ".glb" or ".obj" or ".fbx" or ".usdz" or ".stl")
+        {
+            string? mFmt = ProviderHttp.String(parameters["targetFormat"]) ?? ProviderHttp.String(parameters["outputFormat"]);
+            if (!string.IsNullOrWhiteSpace(mFmt))
+            {
+                return mFmt.Trim().ToLowerInvariant() switch
+                {
+                    "glb" or ".glb" => ".glb",
+                    "obj" or ".obj" => ".obj",
+                    "fbx" or ".fbx" => ".fbx",
+                    "usdz" or ".usdz" => ".usdz",
+                    "stl" or ".stl" => ".stl",
+                    _ => null,
+                };
+            }
+        }
+        return null;
     }
 
     private static string? ResolveSize(string? size, string? aspectRatio)
@@ -165,6 +186,17 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 values["{{seed}}"] = JsonValue.Create(seed);
             if (parameters["watermark"] is JsonValue wmVal && wmVal.TryGetValue<bool>(out bool watermark))
                 values["{{watermark}}"] = JsonValue.Create(watermark);
+            if (ProviderHttp.String(parameters["taskType"]) is { Length: > 0 } taskType &&
+                !string.Equals(taskType.Trim(), "generate", StringComparison.OrdinalIgnoreCase))
+                values["{{taskType}}"] = JsonValue.Create(taskType.Trim());
+            if (parameters["texture"] is JsonValue texVal && texVal.TryGetValue<bool>(out bool textureEnabled))
+                values["{{texture}}"] = JsonValue.Create(textureEnabled);
+            if (ProviderHttp.String(parameters["topology"]) is { Length: > 0 } topology)
+                values["{{topology}}"] = JsonValue.Create(topology.Trim());
+            if (parameters["faceLimit"] is JsonValue faceVal && faceVal.TryGetValue<long>(out long faceLimit) && faceLimit > 0)
+                values["{{faceLimit}}"] = JsonValue.Create(faceLimit);
+            if (ProviderHttp.String(parameters["targetFormat"]) is { Length: > 0 } targetFormat)
+                values["{{targetFormat}}"] = JsonValue.Create(targetFormat.Trim().ToLowerInvariant());
         }
 
         var template = ParseTemplate(mapping.RequestTemplate);
@@ -214,7 +246,8 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 result = value.DeepClone();
                 return true;
             }
-            if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark" or "negativePrompt")
+            if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark" or "negativePrompt" or
+                "taskType" or "texture" or "topology" or "faceLimit" or "targetFormat")
             {
                 if (defaultText is not null)
                 {
@@ -250,6 +283,11 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             ("{{seed}}", "seed"),
             ("{{watermark}}", "watermark"),
             ("{{negativePrompt}}", "negative_prompt"),
+            ("{{taskType}}", "type"),
+            ("{{texture}}", "texture"),
+            ("{{topology}}", "topology"),
+            ("{{faceLimit}}", "face_limit"),
+            ("{{targetFormat}}", "format"),
         ];
         foreach (var (placeholder, field) in overrides)
         {
@@ -299,7 +337,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         foreach (var item in values)
         {
             string? encoded = ProviderHttp.String(item is JsonObject file ? file[mapping.ResultDataKey ?? "base64"] : item);
-            string? url = item is JsonObject value ? ProviderHttp.String(value[mapping.ResultUrlKey ?? "url"]) : null;
+            string? url = item is JsonObject value ? ResolveResultUrl(value, mapping.ResultUrlKey ?? "url") : null;
             if (encoded is null && url is null) continue;
             byte[] bytes;
             if (encoded is not null)
@@ -318,6 +356,17 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
 
     private decimal? ActualCost(JsonNode response) => mapping.ActualCostPath is { } path && At(response, path) is JsonValue value &&
         value.TryGetValue<decimal>(out var amount) && amount >= 0 ? amount : null;
+
+    private static string? ResolveResultUrl(JsonObject value, string keySpec)
+    {
+        foreach (string rawKey in keySpec.Split(','))
+        {
+            string key = rawKey.Trim();
+            if (key.Length > 0 && ProviderHttp.String(value[key]) is { Length: > 0 } url)
+                return url;
+        }
+        return null;
+    }
 
     private static JsonNode? At(JsonNode? node, string pointer)
     {

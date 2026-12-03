@@ -11,7 +11,7 @@ const rounded = (value) => Math.round(value * 10) / 10;
 const editableTarget = (target) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable=true]');
 const canvasControl = (target) => target instanceof Element && target.closest('[data-canvas-control]');
 const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
-const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary');
+const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"]');
 const resizeHandle = (target) => target instanceof Element && !!target.closest('[data-node-control="resize"]');
 
 function isCardScrollbar(event) {
@@ -120,8 +120,8 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     return { x: surface.clientWidth / 2, y: surface.clientHeight / 2 };
   }
 
-  function addNodes(nodes, selectIds = nodes.map((node) => node.id)) {
-    if (!canEdit()) return;
+  function addNodes(nodes, selectIds = nodes.map((node) => node.id), force = false) {
+    if (!force && !canEdit()) return;
     commit({ ...graph, nodes: [...graph.nodes, ...nodes] });
     choose(selectIds);
   }
@@ -298,6 +298,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   });
   surface.addEventListener('wheel', (event) => {
     if (!context || !canEdit() || gesture || canvasControl(event.target)) return;
+    if (event.target instanceof Element && event.target.closest('[data-node-control="model-viewport"]')) return;
     const fields = event.target instanceof Element && event.target.closest('.canvas-node-fields');
     if (fields && fields.scrollHeight > fields.clientHeight && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();

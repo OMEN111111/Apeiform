@@ -137,33 +137,120 @@ internal sealed class SimulationArtifacts(string dataDirectory)
 
     private static void WriteModel(Stream destination, Guid outputId)
     {
-        float[] vertices = [-1f, -0.7f, 0f, 1f, -0.7f, 0f, 0f, 1f, 0f];
-        byte[] colors = SHA256.HashData(outputId.ToByteArray());
-        float[] factor = [colors[0] / 255f, colors[1] / 255f, colors[2] / 255f, 1f];
+        // Deterministic 24-vertex beveled/shaded unit cube with normals, UVs and vertex colors.
+        const float h = 0.65f;
+        float[] pos =
+        [
+            // +Z
+            -h, -h,  h,   h, -h,  h,   h,  h,  h,  -h,  h,  h,
+            // -Z
+             h, -h, -h,  -h, -h, -h,  -h,  h, -h,   h,  h, -h,
+            // +X
+             h, -h,  h,   h, -h, -h,   h,  h, -h,   h,  h,  h,
+            // -X
+            -h, -h, -h,  -h, -h,  h,  -h,  h,  h,  -h,  h, -h,
+            // +Y
+            -h,  h,  h,   h,  h,  h,   h,  h, -h,  -h,  h, -h,
+            // -Y
+            -h, -h, -h,   h, -h, -h,   h, -h,  h,  -h, -h,  h,
+        ];
+        float[] nrm =
+        [
+            0, 0, 1,  0, 0, 1,  0, 0, 1,  0, 0, 1,
+            0, 0,-1,  0, 0,-1,  0, 0,-1,  0, 0,-1,
+            1, 0, 0,  1, 0, 0,  1, 0, 0,  1, 0, 0,
+           -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
+            0, 1, 0,  0, 1, 0,  0, 1, 0,  0, 1, 0,
+            0,-1, 0,  0,-1, 0,  0,-1, 0,  0,-1, 0,
+        ];
+        float[] uvs =
+        [
+            0, 1, 1, 1, 1, 0, 0, 0,
+            0, 1, 1, 1, 1, 0, 0, 0,
+            0, 1, 1, 1, 1, 0, 0, 0,
+            0, 1, 1, 1, 1, 0, 0, 0,
+            0, 1, 1, 1, 1, 0, 0, 0,
+            0, 1, 1, 1, 1, 0, 0, 0,
+        ];
+        byte[] seed = SHA256.HashData(outputId.ToByteArray());
+        float r0 = seed[0] / 255f, g0 = seed[1] / 255f, b0 = seed[2] / 255f;
+        float r1 = seed[3] / 255f, g1 = seed[4] / 255f, b1 = seed[5] / 255f;
+        float[] cols = new float[24 * 3];
+        for (int i = 0; i < 24; i++)
+        {
+            float t = (i % 4) / 3f;
+            cols[i * 3] = r0 * (1 - t) + r1 * t;
+            cols[i * 3 + 1] = g0 * (1 - t) + g1 * t;
+            cols[i * 3 + 2] = b0 * (1 - t) + b1 * t;
+        }
+        uint[] idx =
+        [
+             0, 1, 2,  0, 2, 3,
+             4, 5, 6,  4, 6, 7,
+             8, 9,10,  8,10,11,
+            12,13,14, 12,14,15,
+            16,17,18, 16,18,19,
+            20,21,22, 20,22,23,
+        ];
+
+        int posLen = pos.Length * 4;
+        int nrmLen = nrm.Length * 4;
+        int uvLen = uvs.Length * 4;
+        int colLen = cols.Length * 4;
+        int idxLen = idx.Length * 4;
+        int totalBin = posLen + nrmLen + uvLen + colLen + idxLen;
+
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
         {
             asset = new { version = "2.0", generator = "Apeiform simulation" },
             scene = 0,
             scenes = new[] { new { nodes = new[] { 0 } } },
             nodes = new[] { new { mesh = 0 } },
-            meshes = new[] { new { primitives = new[] { new { attributes = new { POSITION = 0 }, material = 0 } } } },
-            materials = new[] { new { doubleSided = true, pbrMetallicRoughness = new { baseColorFactor = factor, metallicFactor = 0f } } },
-            buffers = new[] { new { byteLength = 36 } },
-            bufferViews = new[] { new { buffer = 0, byteLength = 36, target = 34962 } },
-            accessors = new[] { new { bufferView = 0, componentType = 5126, count = 3, type = "VEC3",
-                min = new[] { -1f, -0.7f, 0f }, max = new[] { 1f, 1f, 0f } } }
+            meshes = new[] { new { name = "SimulatedCube", primitives = new[] { new {
+                attributes = new { POSITION = 0, NORMAL = 1, TEXCOORD_0 = 2, COLOR_0 = 3 },
+                indices = 4,
+                material = 0
+            } } } },
+            materials = new[] { new {
+                name = "SimulatedMaterial",
+                doubleSided = true,
+                pbrMetallicRoughness = new {
+                    baseColorFactor = new[] { 0.45f + r0 * 0.5f, 0.45f + g0 * 0.5f, 0.45f + b0 * 0.5f, 1f },
+                    metallicFactor = 0.25f,
+                    roughnessFactor = 0.45f
+                }
+            } },
+            buffers = new[] { new { byteLength = totalBin } },
+            bufferViews = new[] {
+                new { buffer = 0, byteOffset = 0, byteLength = posLen, target = 34962 },
+                new { buffer = 0, byteOffset = posLen, byteLength = nrmLen, target = 34962 },
+                new { buffer = 0, byteOffset = posLen + nrmLen, byteLength = uvLen, target = 34962 },
+                new { buffer = 0, byteOffset = posLen + nrmLen + uvLen, byteLength = colLen, target = 34962 },
+                new { buffer = 0, byteOffset = posLen + nrmLen + uvLen + colLen, byteLength = idxLen, target = 34963 },
+            },
+            accessors = new object[] {
+                new { bufferView = 0, componentType = 5126, count = 24, type = "VEC3", min = new[] { -h, -h, -h }, max = new[] { h, h, h } },
+                new { bufferView = 1, componentType = 5126, count = 24, type = "VEC3" },
+                new { bufferView = 2, componentType = 5126, count = 24, type = "VEC2" },
+                new { bufferView = 3, componentType = 5126, count = 24, type = "VEC3" },
+                new { bufferView = 4, componentType = 5125, count = 36, type = "SCALAR" },
+            }
         });
         int jsonLength = (json.Length + 3) & ~3;
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
         writer.Write("glTF"u8);
         writer.Write(2);
-        writer.Write(28 + jsonLength + 36);
+        writer.Write(12 + 8 + jsonLength + 8 + totalBin);
         writer.Write(jsonLength);
         writer.Write("JSON"u8);
         writer.Write(json);
         for (int i = json.Length; i < jsonLength; i++) writer.Write((byte)0x20);
-        writer.Write(36);
+        writer.Write(totalBin);
         writer.Write("BIN\0"u8);
-        foreach (float vertex in vertices) writer.Write(vertex);
+        foreach (float v in pos) writer.Write(v);
+        foreach (float v in nrm) writer.Write(v);
+        foreach (float v in uvs) writer.Write(v);
+        foreach (float v in cols) writer.Write(v);
+        foreach (uint v in idx) writer.Write(v);
     }
 }

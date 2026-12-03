@@ -166,8 +166,43 @@ button { padding: 8px 13px; }
 .node-field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .node-field-pair label { display: grid; gap: 3px; min-width: 0; align-content: start; }
 [data-node-control="size-custom"] { margin-top: 3px; }
-.canvas-node-fields:has(.node-card-image:not([hidden])) { display: flex; flex-direction: column; }
+.canvas-node-fields:has(.node-card-image:not([hidden])),
+.canvas-node-fields:has(.model-card-viewport:not([hidden])) { display: flex; flex-direction: column; }
 .node-card-image { flex: 1 1 0; width: 100%; min-height: 0; object-fit: contain; border-radius: 5px; background: var(--field); }
+.model-card-viewport { position: relative; flex: 1 1 0; width: 100%; min-height: 110px; border-radius: 5px; overflow: hidden; background: var(--field); border: 1px solid var(--line); outline: none; cursor: grab; }
+.model-card-viewport[data-active="true"] { border-color: var(--accent); }
+.model-card-canvas { width: 100%; height: 100%; display: block; object-fit: contain; }
+.model-viewport-badge { position: absolute; top: 5px; left: 5px; padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: 600; background: rgb(15 18 16 / 75%); color: var(--accent); border: 1px solid var(--line); pointer-events: none; }
+.model-viewport-toolbar { position: absolute; bottom: 5px; left: 5px; right: 5px; display: flex; align-items: center; gap: 4px; opacity: 0; transition: opacity .12s; pointer-events: none; }
+.model-card-viewport:hover .model-viewport-toolbar,
+.model-card-viewport:focus-within .model-viewport-toolbar,
+.model-card-viewport[data-active="true"] .model-viewport-toolbar { opacity: 1; pointer-events: auto; }
+.model-viewport-toolbar select { flex: 1 1 auto; min-width: 0; min-height: 22px; padding: 1px 4px; font-size: 11px; background: rgb(21 24 22 / 90%); }
+.model-viewport-toolbar button { padding: 2px 6px; min-height: 22px; font-size: 11px; background: rgb(21 24 22 / 90%); border: 1px solid var(--line); color: var(--ink); }
+.model-viewport-fallback { display: grid; place-items: center; text-align: center; height: 100%; padding: 8px; color: var(--muted); font-size: 12px; }
+.model-params-grid label { display: grid; gap: 3px; min-width: 0; align-content: start; }
+.model-wide-dialog { width: min(980px, 95vw); }
+.model-dialog-stage { padding: 0; overflow: hidden; height: 420px; }
+.model-dialog-stage canvas { width: 100%; height: 100%; max-height: none; cursor: grab; outline: none; }
+.model-inspector-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 8px; }
+.model-inspector-bar label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.model-caps-grid { display: flex; flex-wrap: wrap; gap: 4px; }
+.model-cap-chip { font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+.model-cap-chip[data-supported="true"] { border-color: var(--accent); color: var(--accent); }
+.model-materials-list { display: grid; gap: 3px; max-height: 150px; overflow: auto; }
+.mv-toolbar, .mv-custom-row, .mv-submit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.mv-toolbar input { flex: 1 1 220px; }
+.mv-views-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 10px; max-height: 46vh; overflow: auto; margin-bottom: 10px; }
+.mv-slot-card { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
+.mv-slot-card[data-review="approved"] { border-color: var(--accent); }
+.mv-slot-card[data-review="rejected"] { border-color: var(--danger); }
+.mv-slot-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 13px; }
+.mv-remove-btn { padding: 0 6px; min-height: 22px; }
+.mv-slot-preview { aspect-ratio: 1 / 1; border-radius: 5px; background: var(--surface); display: grid; place-items: center; overflow: hidden; }
+.mv-slot-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mv-slot-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.mv-slot-actions button { padding: 3px 7px; font-size: 11px; }
+.mv-slot-actions button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 @container (max-width: 235px) {
   .node-field-pair, .image-params-grid { grid-template-columns: minmax(0, 1fr); }
   [data-node-control="workflow"] label { grid-template-columns: minmax(0, 1fr); }

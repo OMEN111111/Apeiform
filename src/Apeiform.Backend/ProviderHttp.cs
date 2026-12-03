@@ -76,11 +76,19 @@ internal sealed class ProviderHttp(ProviderAccount account)
         return await ReadResponse(response, limit, deadline.Token).ConfigureAwait(false);
     }
 
-    private static bool StorageHost(string host) => host.EndsWith(".amazonaws.com", StringComparison.Ordinal) ||
-        host.EndsWith(".cloudfront.net", StringComparison.Ordinal) || host == "storage.googleapis.com" ||
-        host.EndsWith(".storage.googleapis.com", StringComparison.Ordinal) || host.EndsWith(".r2.cloudflarestorage.com", StringComparison.Ordinal) ||
-        host.EndsWith(".aliyuncs.com", StringComparison.Ordinal) || host.EndsWith(".volces.com", StringComparison.Ordinal) ||
-        host.EndsWith(".byteimg.com", StringComparison.Ordinal) || host.EndsWith(".blob.core.windows.net", StringComparison.Ordinal);
+    private static bool StorageHost(string host) => host.EndsWith(".amazonaws.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".cloudfront.net", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(host, "storage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".storage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".r2.cloudflarestorage.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".aliyuncs.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".volces.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".byteimg.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".blob.core.windows.net", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".tripo3d.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".tripo3d.ai", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".meshy.ai", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".bcebos.com", StringComparison.OrdinalIgnoreCase);
 
     private static async Task<byte[]> ReadResponse(HttpResponseMessage response, int limit, CancellationToken token)
     {
