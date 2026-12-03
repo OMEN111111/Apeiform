@@ -145,6 +145,7 @@ internal sealed class ProviderHttpError(HttpStatusCode status) : Exception
 }
 
 internal sealed record ProviderAsset(string Extension, byte[] Bytes);
+internal sealed record ProviderOutputItem(ProviderAsset? Asset, string? SourceNode = null, string? Label = null, int? OutputIndex = null, string? Error = null);
 internal sealed record ProviderResult(bool Pending, ProviderAsset[] Assets, decimal? ActualCost = null, string? Error = null,
-    bool Cancelled = false, TaskProgress? Progress = null);
+    bool Cancelled = false, TaskProgress? Progress = null, ProviderOutputItem[]? Items = null);
 internal sealed record ProviderSource(string Extension, string Kind, byte[] Bytes);

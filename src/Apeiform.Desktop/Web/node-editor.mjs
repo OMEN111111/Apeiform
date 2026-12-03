@@ -1,6 +1,7 @@
 import { cardBounds, intersection } from './canvas-model.mjs';
 import { applyLanguage } from './locale.mjs';
 import { renderWorkflowParameters, workflowParameters } from './providers-pane.mjs';
+import { workflowEndpoints } from './workflow-utils.mjs';
 
 const simulations = [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }];
 const scenarios = [
@@ -24,7 +25,7 @@ function setOptions(select, items, value) {
   if (select.value !== value) select.value = value;
 }
 
-export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles }) {
+export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles, getSelection, getAssets }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
   const marquee = byId('canvas-marquee');
@@ -37,7 +38,8 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     const id = initialNode.id;
     const kind = field('kind'), textRole = field('text-role'), titleText = field('title-text'), title = field('title'), rank = field('rank');
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
-    const channel = field('channel'), model = field('model'), count = field('count'), scenario = field('scenario');
+    const channel = field('channel'), model = field('model'), countLabel = field('count-label'), count = field('count'), scenario = field('scenario');
+    const endpointSummary = field('workflow-endpoint-summary');
     const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
     const sizeSelect = field('size'), sizeCustom = field('size-custom'), outputFormat = field('output-format');
     const quality = field('quality'), seedInput = field('seed'), watermarkSelect = field('watermark');
@@ -57,7 +59,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     card.dataset.kind = initialNode.kind;
     applyLanguage(document.documentElement.lang, card);
 
-    let current, assets, focusEdit, editable, workflowModel, displayedParameters, mediaUrl;
+    let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl;
     let geometry = '';
     let renaming = false, titleBeforeRename = null;
     function setError(message = '') {
@@ -85,6 +87,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       editable = enabled;
       for (const control of card.querySelectorAll('input, textarea, select, button')) {
         if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
+        else if (control.classList.contains('workflow-reset-btn')) control.disabled = !enabled || control.dataset.clean === 'true';
         else control.disabled = !enabled;
       }
     }
@@ -104,6 +107,15 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       setOptions(model, options, settings.model ?? '');
       setOptions(scenario, scenarios.map(([id, key]) => [id, text(key)]), settings.scenario ?? 'success');
       field('scenario-label').hidden = !simulated;
+      const isWf = !!selected?.workflow;
+      if (countLabel) countLabel.hidden = isWf;
+      if (endpointSummary) {
+        const eps = isWf ? workflowEndpoints(selected) : [];
+        endpointSummary.hidden = !isWf || !eps.length;
+        if (!endpointSummary.hidden) {
+          endpointSummary.textContent = `${text('wfFormalCount')} (${eps.length}): ${eps.map((e) => e.label || `#${e.node}`).join(' · ')}`;
+        }
+      }
       if (count.valueAsNumber !== settings.count && (document.activeElement !== count || count.validity.valid)) count.value = settings.count;
       const showImageParams = settings.category === 'image' && !selected?.workflow;
       imageParams.hidden = !showImageParams;
@@ -136,11 +148,15 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
         watermarkSelect.value = parsed.watermark === true ? 'true' : parsed.watermark === false ? 'false' : '';
       }
       const parameters = settings.parameters ?? null;
-      if ((workflowModel !== selected || displayedParameters !== parameters) && !workflow.contains(composing)) {
-        try { renderWorkflowParameters(workflow, selected, parameters); }
-        catch { renderWorkflowParameters(workflow, selected); setError(text('invalidNodeParameter')); }
+      const selectedNodes = getSelection?.() ?? [];
+      const curSelSig = selectedNodes.map((n) => `${n.id}:${n.textRole ?? ''}:${n.assetId ?? ''}:${n.text?.length ?? 0}`).join('|');
+      if ((workflowModel !== selected || displayedParameters !== parameters || (isWf && curSelSig !== selectionSignature)) && !workflow.contains(composing) && !workflow.contains(document.activeElement)) {
+        const ctx = { text, selectedNodes, assetsById: getAssets?.() ?? assets };
+        try { renderWorkflowParameters(workflow, selected, parameters, ctx); }
+        catch { renderWorkflowParameters(workflow, selected, null, ctx); setError(text('invalidNodeParameter')); }
         workflowModel = selected;
         displayedParameters = parameters;
+        selectionSignature = curSelSig;
         setEditable(true);
       }
     }

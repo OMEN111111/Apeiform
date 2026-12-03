@@ -262,11 +262,35 @@ dialog form > label { color: var(--muted); margin-top: 7px; }
 #provider-credential-field .check-label { display: flex; }
 .provider-fields textarea { width: 100%; resize: vertical; }
 #provider-comfy .folder-field { grid-template-columns: minmax(0, 1fr) auto auto; }
-.provider-fields details, #node-workflow-fields details { border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; }
-.provider-fields summary, #node-workflow-fields summary { color: var(--ink); cursor: pointer; }
-.provider-binding { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(110px, 1.2fr) minmax(95px, 1fr) 56px auto; gap: 6px; align-items: center; margin-top: 6px; }
-.provider-binding span { overflow-wrap: anywhere; }
+.provider-fields details, #node-workflow-fields details, [data-node-control="workflow"] details { border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; }
+.provider-fields summary, #node-workflow-fields summary, [data-node-control="workflow"] summary { color: var(--ink); cursor: pointer; }
+[data-node-control="workflow"] { display: grid; gap: 6px; }
+[data-node-control="workflow"] details { display: grid; gap: 6px; padding: 6px 8px; }
+[data-node-control="workflow"] summary { font-size: 12px; font-weight: 600; }
+.provider-binding { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(105px, .9fr) minmax(110px, 1.2fr) minmax(0, 1.5fr); gap: 6px; align-items: center; margin-top: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
+.provider-binding span { overflow-wrap: anywhere; font-size: 12px; }
 .provider-binding[data-ignored="true"], details[data-ignored="true"] > .provider-binding { opacity: .45; }
+.binding-extra-controls { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 4px; border-top: 1px dashed var(--line); }
+.binding-extra-controls input[type="number"] { width: 64px; }
+.workflow-endpoints-list { display: grid; gap: 6px; }
+.workflow-endpoint-row { display: grid; grid-template-columns: minmax(90px, auto) minmax(110px, 1fr) 72px auto auto auto; gap: 6px; align-items: center; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); font-size: 12px; }
+.workflow-warning-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--danger); border-radius: 6px; color: var(--danger); font-size: 12px; background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.workflow-field-row { display: grid; grid-template-columns: minmax(80px, .9fr) minmax(0, 1.8fr) auto; gap: 5px; align-items: center; margin: 4px 0; }
+.workflow-field-row > label { display: contents; }
+.workflow-reset-btn { padding: 2px 6px; font-size: 11px; line-height: 1.2; min-width: 24px; }
+.workflow-slot-preview { display: grid; gap: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); font-size: 11px; }
+.workflow-slot-row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.workflow-slot-row[data-state="missing"], .workflow-slot-row[data-state="type-mismatch"] { color: var(--danger); }
+.workflow-slot-row[data-state="matched"] strong { color: var(--accent); }
+.workflow-pinned-card, .workflow-links-card { display: grid; gap: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.workflow-section-title { font-size: 11px; font-weight: 600; color: var(--muted); }
+.workflow-endpoint-note { font-size: 11px; margin: 0; }
+.snapshot-body { display: grid; gap: 10px; max-height: 62vh; overflow: auto; }
+.snapshot-code { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--field); font-size: 11px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }
+.task-ep-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.task-ep-badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); }
+.task-ep-badge[data-status="succeeded"] { border-color: var(--accent); color: var(--accent); }
+.task-ep-badge[data-status="failed"] { border-color: var(--danger); color: var(--danger); }
 .workflow-node-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .workflow-node-summary .check-label { font-size: 12px; color: var(--muted); }
 .workflow-actions-row { display: flex; flex-wrap: wrap; gap: 8px; }

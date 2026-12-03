@@ -42,10 +42,10 @@ internal sealed partial class GenerationScheduler
     {
         if (request.RequestId == Guid.Empty)
             throw Error("request-id-required", "A submission requires a stable request ID.");
-        if (request.SelectedNodeIds.Length < 2 ||
+        if (request.SelectedNodeIds.Length < 1 ||
             request.SelectedNodeIds.Contains(Guid.Empty) ||
             request.SelectedNodeIds.Distinct().Count() != request.SelectedNodeIds.Length)
-            throw Error("invalid-selection", "Select a generator and one or more reference or text nodes without duplicates.");
+            throw Error("invalid-selection", "Select a generator and any required reference or text nodes without duplicates.");
 
         using ProjectStore store = ProjectStore.Open(request.ManifestPath);
         GenerationTask[] all = store.GetGenerationTasks();
@@ -64,7 +64,7 @@ internal sealed partial class GenerationScheduler
             ?? throw Error("invalid-selection", "Save the canvas with its generators and references before submitting.");
         GenerationTask[] canvasesTasks = all.Where(task => task.CanvasId == request.CanvasId).ToArray();
         var (generators, inputs) = FreezeSelection(project, graph, request.SelectedNodeIds, canvasesTasks);
-        var bindings = generators.Select(generator => ValidateSettings(generator.Generator)).ToArray();
+        var bindings = generators.Select(generator => ValidateSettings(generator.Generator, inputs, requireAnyInput: true)).ToArray();
         if (generators.Select(node => node.Generator!.Category).Distinct().Count() != 1)
             throw Error("mixed-generators", "Select generators of one category for a submission.");
 
@@ -72,12 +72,16 @@ internal sealed partial class GenerationScheduler
         var now = _clock.GetUtcNow();
         string status = inputs.Any(input => input.DependencyTaskId is not null && input.AssetId is null) ? "waiting" : "queued";
         var tasks = generators.Select((node, order) =>
-            new GenerationTask(Guid.NewGuid(), request.RequestId, project.ProjectId, request.CanvasId, node.Id,
-                node.Generator!, inputs, GenerationPlacement.Reserve(node, node.Generator!.Count, status, occupied),
-                status, 0, now.AddTicks(order), now.AddTicks(order),
-                EstimatedCost: bindings[order] is null ? 0m : bindings[order]!.Price?.PerOutput * node.Generator!.Count,
+        {
+            var reserved = ReserveForNode(node, status, occupied);
+            var settings = bindings[order] is { } b && ProviderRegistry.IsWorkflow(b.Kind)
+                ? node.Generator! with { Count = reserved.Length } : node.Generator!;
+            return new GenerationTask(Guid.NewGuid(), request.RequestId, project.ProjectId, request.CanvasId, node.Id,
+                settings, inputs, reserved, status, 0, now.AddTicks(order), now.AddTicks(order),
+                EstimatedCost: bindings[order] is null ? 0m : bindings[order]!.Price?.PerOutput * settings.Count,
                 ActualCost: bindings[order] is null ? 0m : null,
-                Provider: bindings[order])).Select(task => task.Provider is null ? task : providerExecution.Seal(store.ManifestPath, task)).ToArray();
+                Provider: bindings[order]);
+        }).Select(task => task.Provider is null ? task : providerExecution.Seal(store.ManifestPath, task)).ToArray();
         Register(store.ManifestPath);
         store.WriteGenerationTasks(tasks);
         _pending[store.ManifestPath] = all.Count(IsActive) + tasks.Length;
@@ -137,10 +141,17 @@ internal sealed partial class GenerationScheduler
             ?? new CanvasNode(previous.GeneratorId, "generator", first.X - 224, first.Y, 200, 136);
         var occupied = GenerationPlacement.Occupied(graph, all.Where(task => task.CanvasId == request.CanvasId));
         DateTimeOffset now = _clock.GetUtcNow();
+        var outputs = previous.Provider is { } prov && ProviderRegistry.IsWorkflow(prov.Kind) &&
+            providers.Require(prov).Profile is { } prof
+            ? GenerationPlacement.ReserveWorkflow(anchor,
+                ComfyWorkflow.ResolveEndpoints(ProviderExecution.SelectModel(prof, previous.Settings.Model)), "queued", occupied)
+            : GenerationPlacement.Reserve(anchor, previous.Settings.Count, "queued", occupied);
+        var retrySettings = previous.Provider is { } wfProv && ProviderRegistry.IsWorkflow(wfProv.Kind)
+            ? previous.Settings with { Count = outputs.Length } : previous.Settings;
         var retry = previous with
         {
-            TaskId = Guid.NewGuid(), RequestId = requestId, Inputs = inputs, Status = "queued",
-            Outputs = GenerationPlacement.Reserve(anchor, previous.Settings.Count, "queued", occupied),
+            TaskId = Guid.NewGuid(), RequestId = requestId, Settings = retrySettings, Inputs = inputs, Status = "queued",
+            Outputs = outputs,
             CreatedAt = now, UpdatedAt = now, RetryOf = previous.TaskId, ErrorCode = null, Error = null,
             ActualCost = previous.Provider is null ? 0m : null, RemoteTaskId = null, ExecutionWorkflow = null, DispatchProof = null
         };
@@ -359,7 +370,7 @@ internal sealed partial class GenerationScheduler
                 GenerationOutput output = reservation.output;
                 AssetSnapshot? asset = output.AssetId is Guid assetId ? RequireAsset(assets, assetId) : null;
                 inputs.Add(new FrozenInput(id, "task-output", AssetId: asset?.AssetId, AssetHash: asset?.Sha256,
-                    DependencyTaskId: reservation.task.TaskId));
+                    DependencyTaskId: reservation.task.TaskId, AssetKind: asset?.Kind ?? reservation.task.Settings.Category));
                 continue;
             }
             switch (node?.Kind)
@@ -369,7 +380,7 @@ internal sealed partial class GenerationScheduler
                     break;
                 case "asset" when node.AssetId is Guid assetId:
                     AssetSnapshot asset = RequireAsset(assets, assetId);
-                    inputs.Add(new FrozenInput(id, "asset", AssetId: assetId, AssetHash: asset.Sha256));
+                    inputs.Add(new FrozenInput(id, "asset", AssetId: assetId, AssetHash: asset.Sha256, AssetKind: asset.Kind));
                     break;
                 case "group":
                     break;
@@ -377,7 +388,7 @@ internal sealed partial class GenerationScheduler
                     throw Error("invalid-selection", "A selected reference is empty, unavailable, or does not belong to the saved canvas.");
             }
         }
-        if (generators.Count == 0 || inputs.Count == 0)
+        if (generators.Count == 0)
             throw Error("invalid-selection", "Select a generator and at least one nonempty text or reference node.");
         return ([.. generators], [.. inputs]);
     }
@@ -427,11 +438,30 @@ internal sealed partial class GenerationScheduler
         return !pending;
     }
 
-    private FrozenProvider? ValidateSettings(GeneratorSettings? settings)
+    private FrozenProvider? ValidateSettings(GeneratorSettings? settings, FrozenInput[]? inputs = null, bool requireAnyInput = false)
     {
         if (settings is null || settings.Category is not ("image" or "model" or "video") || settings.Count is < 1 or > 8)
             throw Error("invalid-task-settings", "Choose a generator and a supported output quantity.");
-        if (settings.Channel == "provider") return providerExecution.Freeze(settings);
+        if (settings.Channel == "provider")
+        {
+            var frozen = providerExecution.Freeze(settings);
+            if (inputs is not null)
+            {
+                if (ProviderRegistry.IsWorkflow(frozen.Kind))
+                {
+                    var profile = providers.Require(settings.ProviderId!.Value).Profile;
+                    var model = ProviderExecution.SelectModel(profile, settings.Model);
+                    ComfyWorkflow.PlanBindings(model, inputs);
+                }
+                else if (requireAnyInput && inputs.Length == 0)
+                {
+                    throw Error("invalid-selection", "Select a generator and at least one nonempty text or reference node.");
+                }
+            }
+            return frozen;
+        }
+        if (requireAnyInput && inputs is { Length: 0 })
+            throw Error("invalid-selection", "Select a generator and at least one nonempty text or reference node.");
         if (settings.Channel != "local-simulation" || settings.ProviderId is not null ||
             settings.Scenario is not ("success" or "offline" or "rate-limit" or "low-balance" or "partial" or "cancel-failed" or "unknown") ||
             (settings.Scenario == "partial" && settings.Count == 1))
@@ -441,13 +471,28 @@ internal sealed partial class GenerationScheduler
         return null;
     }
 
+    private GenerationOutput[] ReserveForNode(CanvasNode node, string status, List<GenerationPlacement.Area> occupied)
+    {
+        if (node.Generator?.Channel == "provider" && node.Generator.ProviderId is Guid pid)
+        {
+            var profile = providers.Require(pid).Profile;
+            if (ProviderRegistry.IsWorkflow(profile.Kind))
+            {
+                var model = ProviderExecution.SelectModel(profile, node.Generator.Model);
+                var endpoints = ComfyWorkflow.ResolveEndpoints(model);
+                if (endpoints.Length > 0) return GenerationPlacement.ReserveWorkflow(node, endpoints, status, occupied);
+            }
+        }
+        return GenerationPlacement.Reserve(node, node.Generator!.Count, status, occupied);
+    }
+
     internal static bool IsActive(GenerationTask task) => task.Status is "waiting" or "queued" or "running";
 
     private GenerationTask ChangeStatus(GenerationTask task, string status, string? code = null, string? error = null) =>
         task with
         {
             Status = status, UpdatedAt = UpdateTime(task), ErrorCode = code, Error = error,
-            Outputs = task.Outputs.Select(output => output with { Status = status, Error = error }).ToArray()
+            Outputs = task.Outputs.Select(output => output.AssetId.HasValue ? output : output with { Status = status, Error = error }).ToArray()
         };
 
     private static CanvasSnapshot RequireCanvas(ProjectSnapshot project, Guid canvasId) =>

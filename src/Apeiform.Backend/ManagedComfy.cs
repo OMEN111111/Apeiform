@@ -85,33 +85,33 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
             .Where(IsSafeDir).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
         string? python = null;
+        string? packages = null;
+        var pyCandidates = new List<(string Python, string? Packages, bool HasTorch)>();
         foreach (string baseDir in searchBases)
         {
-            python = new[]
-            {
+            string[] paths =
+            [
+                Path.Combine(baseDir, ".venv", "Scripts", "python.exe"),
+                Path.Combine(baseDir, "venv", "Scripts", "python.exe"),
                 Path.Combine(baseDir, "standalone-env", "python.exe"),
                 Path.Combine(baseDir, "python_embeded", "python.exe"),
                 Path.Combine(baseDir, "python_embedded", "python.exe"),
-                Path.Combine(baseDir, ".venv", "Scripts", "python.exe"),
-                Path.Combine(baseDir, "venv", "Scripts", "python.exe"),
                 Path.Combine(baseDir, "python", "python.exe"),
-            }.FirstOrDefault(IsSafeFile);
-            if (python is not null) break;
-        }
-
-        string? packages = null;
-        if (python is not null)
-        {
-            string pyDir = Path.GetDirectoryName(python)!;
-            string? pyRoot = Path.GetFileName(pyDir).Equals("Scripts", StringComparison.OrdinalIgnoreCase)
-                ? Directory.GetParent(pyDir)?.FullName
-                : pyDir;
-            if (pyRoot is not null)
+            ];
+            foreach (string candidate in paths.Where(IsSafeFile))
             {
-                string sitePackages = Path.Combine(pyRoot, "Lib", "site-packages");
-                if (IsSafeDir(sitePackages)) packages = sitePackages;
+                string pyDir = Path.GetDirectoryName(candidate)!;
+                string? pyRoot = Path.GetFileName(pyDir).Equals("Scripts", StringComparison.OrdinalIgnoreCase)
+                    ? Directory.GetParent(pyDir)?.FullName : pyDir;
+                string? sitePackages = pyRoot is not null && IsSafeDir(Path.Combine(pyRoot, "Lib", "site-packages"))
+                    ? Path.Combine(pyRoot, "Lib", "site-packages") : null;
+                bool hasTorch = sitePackages is not null && IsSafeDir(Path.Combine(sitePackages, "torch"));
+                pyCandidates.Add((candidate, sitePackages, hasTorch));
             }
         }
+        var chosen = pyCandidates.OrderByDescending(c => c.HasTorch).FirstOrDefault();
+        python = chosen.Python;
+        packages = chosen.Packages;
 
         string? modelsConfig = null;
         foreach (string dir in searchBases.Concat([Path.Combine(appData, "Comfy Desktop")]).Where(Directory.Exists))

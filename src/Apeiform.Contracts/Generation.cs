@@ -4,10 +4,11 @@ public sealed record GeneratorSettings(string Category, string Channel, string? 
     string Scenario = "success", Guid? ProviderId = null, string? Parameters = null);
 
 public sealed record FrozenInput(Guid NodeId, string Kind, string? Text = null, Guid? AssetId = null,
-    string? AssetHash = null, Guid? DependencyTaskId = null, string? TextRole = null);
+    string? AssetHash = null, Guid? DependencyTaskId = null, string? TextRole = null, string? AssetKind = null);
 
 public sealed record GenerationOutput(Guid NodeId, double X, double Y, double Width, double Height,
-    string Status, Guid? AssetId = null, string? Error = null);
+    string Status, Guid? AssetId = null, string? Error = null,
+    string? SourceNode = null, string? Label = null, int? OutputIndex = null);
 
 public sealed record GenerationTask(Guid TaskId, Guid RequestId, Guid ProjectId, Guid CanvasId,
     Guid GeneratorId, GeneratorSettings Settings, FrozenInput[] Inputs, GenerationOutput[] Outputs,

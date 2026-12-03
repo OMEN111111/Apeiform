@@ -132,7 +132,73 @@ internal sealed partial class GenerationScheduler
         if (result.Cancelled) return FinishProvider(store, task with { ActualCost = result.ActualCost }, job, notify, "cancelled", null, null);
 
         if (result.Error is not null)
-            return FinishProvider(store, task with { ActualCost = result.ActualCost }, job, notify, "failed", result.Error, "The endpoint reported a task failure.");
+            return FinishProvider(store, task with { ActualCost = result.ActualCost }, job, notify, "failed", result.Error,
+                result.Error == "workflow-output-count"
+                    ? "The workflow produced more outputs than the maximum limit of 8."
+                    : "The endpoint reported a task failure.");
+        if (result.Items is { } items)
+        {
+            if (items.Length > 8)
+                return FinishProvider(store, task with { ActualCost = result.ActualCost }, job, notify, "failed", "workflow-output-count",
+                    $"The workflow produced {items.Length} formal outputs, exceeding the maximum limit of 8.");
+            int targetCount = Math.Max(task.Outputs.Length, items.Length);
+            var canvas = store.GetSnapshot().Canvases.FirstOrDefault(c => c.CanvasId == task.CanvasId)?.Graph;
+            var occupied = canvas is not null ? GenerationPlacement.Occupied(canvas, store.GetGenerationTasks(task.CanvasId)) : [];
+            var wfOutputs = GenerationPlacement.Append(task.Outputs, targetCount, "failed", occupied);
+            var missingLabels = new List<string>();
+            for (int index = 0; index < wfOutputs.Length; index++)
+            {
+                var output = wfOutputs[index];
+                if (index >= items.Length)
+                {
+                    string epTag = output.Label ?? (output.SourceNode is { } sn ? $"#{sn}" : $"#{index + 1}");
+                    wfOutputs[index] = output with { Status = "failed", Error = $"Endpoint {epTag} produced no formal output." };
+                    missingLabels.Add(epTag);
+                    continue;
+                }
+                var item = items[index];
+                string itemTag = item.Label ?? (item.SourceNode is { } src ? $"#{src}" : $"#{index + 1}");
+                if (item.Error is not null || item.Asset is null)
+                {
+                    wfOutputs[index] = output with
+                    {
+                        Status = "failed", Error = item.Error ?? $"Endpoint {itemTag} failed.",
+                        SourceNode = item.SourceNode, Label = item.Label, OutputIndex = item.OutputIndex
+                    };
+                    missingLabels.Add(itemTag);
+                    continue;
+                }
+                try
+                {
+                    var asset = providerExecution.Import(store, task.Settings.Category, item.Asset);
+                    wfOutputs[index] = output with
+                    {
+                        Status = "succeeded", AssetId = asset.AssetId, Error = null,
+                        SourceNode = item.SourceNode, Label = item.Label, OutputIndex = item.OutputIndex
+                    };
+                }
+                catch (Exception error) when (IsProjectFailure(error) || error is BackendException or InvalidDataException)
+                {
+                    wfOutputs[index] = output with
+                    {
+                        Status = "failed", Error = $"Endpoint {itemTag}: {error.Message}",
+                        SourceNode = item.SourceNode, Label = item.Label, OutputIndex = item.OutputIndex
+                    };
+                    missingLabels.Add(itemTag);
+                }
+            }
+            int wfSuccess = wfOutputs.Count(o => o.AssetId.HasValue);
+            bool wfComplete = wfSuccess == wfOutputs.Length;
+            var wfUpdated = task with
+            {
+                Outputs = wfOutputs, UpdatedAt = UpdateTime(task), ActualCost = result.ActualCost,
+                Status = wfComplete ? "succeeded" : wfSuccess > 0 ? "partial" : "failed",
+                ErrorCode = wfComplete ? null : "output-incomplete",
+                Error = wfComplete ? null : $"Missing or invalid outputs from: {string.Join(", ", missingLabels.Distinct())}."
+            };
+            SaveProviderProgress(store, wfUpdated, job, notify);
+            return wfUpdated;
+        }
         if (result.Assets.Length > task.Outputs.Length)
             return FinishProvider(store, task with { ActualCost = result.ActualCost }, job, notify, "failed", "provider-output-count", "More outputs arrived than the task reserved.");
 

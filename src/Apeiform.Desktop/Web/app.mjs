@@ -6,6 +6,7 @@ import { createProvidersPane } from './providers-pane.mjs';
 import { createNodeEditor, newCanvasNode, nodeControlZoom } from './node-editor.mjs';
 import { createTasksPane } from './tasks-pane.mjs';
 import { createImageTools } from './image-tools.mjs';
+import { resolveWorkflowSlots } from './workflow-utils.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
@@ -46,6 +47,9 @@ const editor = createCanvasEditor({
     canUndo = undo;
     canRedo = redo;
     renderSelection();
+    if ([...editor.nodes().values()].some((n) => n.kind === 'generator' && n.generator?.channel === 'provider')) {
+      refreshNodes();
+    }
   },
 });
 const tasks = createTasksPane({
@@ -56,7 +60,8 @@ const tasks = createTasksPane({
 });
 const providers = createProvidersPane({ byId, text: t, call, openDialog, onChange: () => { tasks.render(); refreshNodes(); } });
 const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
-  getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode });
+  getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode,
+  getSelection: () => chosenNodes, getAssets: () => state.assetsById });
 
 function mergeImportedProject(project) {
   state.project = project;
@@ -544,7 +549,7 @@ function chooseNodeType(point = editor.center(), toolbar = false) {
       element('span', 'subtle', `${t(`generator-${profile.category}`)} · ${profile.name}`));
     generator.addEventListener('click', () => {
       const data = newCanvasNode(profile.category);
-      const count = Math.min(8, Math.max(1, model.outputs?.length ?? 1));
+      const count = Math.min(8, Math.max(1, model.outputEndpoints?.length ?? model.outputs?.length ?? 1));
       const title = model.name.slice(0, 100).replace(/[\uD800-\uDBFF]$/u, '');
       insertNode({ ...data, title, generator: { ...data.generator, channel: 'provider', providerId: profile.id, model: model.id, count } });
     });
@@ -640,7 +645,7 @@ function restoreTaskInputs(task) {
     selection.push(node.id);
   }
   for (const input of task.inputs) {
-    if (input.kind === 'text') stageCopy({ kind: 'text', text: input.text ?? '' });
+    if (input.kind === 'text') stageCopy({ kind: 'text', text: input.text ?? '', ...(input.textRole ? { textRole: input.textRole } : {}) });
     else if (input.assetId && state.assetsById.has(input.assetId) && !state.assetsById.get(input.assetId).missing) {
       stageCopy({ kind: 'asset', assetId: input.assetId });
     } else if (input.dependencyTaskId && editor.nodes().has(input.nodeId)) selection.push(input.nodeId);
@@ -660,6 +665,21 @@ async function submitSelection() {
   if (new Set(generators.map((node) => node.generator?.category)).size > 1) throw new Error(t('mismatchGenerators'));
   if (generators.some((node) => !node.generator?.model)) throw new Error(t('modelNeeded'));
   if (nodes.some((node) => node?.kind === 'asset' && !node.assetId)) throw new Error(t('chooseProjectAsset'));
+  for (const gen of generators) {
+    if (gen.generator.channel !== 'provider' || !gen.generator.providerId) continue;
+    const prof = providers.available(gen.generator.category).find((p) => p.id === gen.generator.providerId);
+    const model = prof?.models?.find((m) => m.id === gen.generator.model);
+    if (!model?.workflow) continue;
+    const plan = resolveWorkflowSlots(model, nodes, state.assetsById);
+    if (plan.errors.length) {
+      const first = plan.errors[0];
+      if (first.status === 'unmapped') {
+        throw new Error(`${t('wfUnmappedInput')}: ${first.inputNode.label}`);
+      }
+      const kindKey = first.status === 'type-mismatch' ? 'wfSlotMismatch' : 'wfSlotMissing';
+      throw new Error(`${t(kindKey)}: #${first.node}.${first.input} (${first.source} #${first.index + 1})`);
+    }
+  }
   await save();
   const issued = await call('tasks.submit', { ...taskScope(), requestId: crypto.randomUUID(), selectedNodeIds: ids });
   tasks.ingest(issued);

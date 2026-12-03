@@ -106,8 +106,40 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
         }
       }
       if (task.error) card.append(element('p', 'issue', task.error));
+      if (task.outputs.some((o) => o.sourceNode || o.label)) {
+        const epWrap = element('div', 'task-ep-list');
+        task.outputs.forEach((o, i) => {
+          const epTag = element('span', 'task-ep-badge',
+            `${o.label || (o.sourceNode ? `#${o.sourceNode}` : `#${i + 1}`)}${o.outputIndex != null && task.outputs.filter((x) => x.sourceNode === o.sourceNode).length > 1 ? ` #${o.outputIndex + 1}` : ''} · ${text(`status-${o.status}`)}`);
+          epTag.dataset.status = o.status;
+          if (o.error) epTag.title = o.error;
+          epWrap.append(epTag);
+        });
+        card.append(epWrap);
+      }
       const actions = element('div', 'task-actions');
       actions.append(taskAction('locateTask', () => onLocate(task), !task.outputs.length));
+      if (task.executionWorkflow) {
+        actions.append(taskAction('taskSnapshot', () => {
+          const body = byId('task-snapshot-body');
+          body.replaceChildren();
+          const addBlock = (labelKey, obj) => {
+            if (!obj || (Array.isArray(obj) && !obj.length)) return;
+            body.append(element('strong', 'workflow-section-title', text(labelKey)));
+            const pre = element('pre', 'snapshot-code', typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2));
+            body.append(pre);
+          };
+          let snap = null;
+          try { snap = JSON.parse(task.executionWorkflow); } catch { snap = null; }
+          addBlock('snapshotInputs', snap?.slots ?? task.inputs);
+          addBlock('snapshotParams', snap?.parameters ?? (task.settings?.parameters ? JSON.parse(task.settings.parameters) : null));
+          addBlock('snapshotEndpoints', task.outputs.map((o, idx) => ({
+            index: idx + 1, sourceNode: o.sourceNode, label: o.label, outputIndex: o.outputIndex, status: o.status, assetId: o.assetId, error: o.error,
+          })));
+          addBlock('snapshotGraph', snap?.graph ?? snap ?? task.executionWorkflow);
+          openDialog('task-snapshot-dialog');
+        }));
+      }
       if (activeTask(task)) {
         actions.append(taskAction('cancelTask', () => runUpdate('tasks.cancel', { taskId: task.taskId }), busy()));
         if (['queued', 'waiting'].includes(task.status)) {

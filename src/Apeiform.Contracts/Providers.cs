@@ -1,12 +1,17 @@
 namespace Apeiform.Contracts;
 
-public sealed record WorkflowBinding(string Node, string Input, string Source, int Index);
+public sealed record WorkflowBinding(string Node, string Input, string Source, int Index, bool Required = true);
 
-public sealed record ComfyFieldSpec(string Type, string[]? Choices = null, double? Min = null, double? Max = null, double? Step = null);
+public sealed record WorkflowOutputEndpoint(string Node, string? Label = null, int? ExpectedCount = null);
+
+public sealed record ComfyFieldSpec(string Type, string[]? Choices = null, double? Min = null, double? Max = null, double? Step = null,
+    string? RawType = null);
 
 public sealed record ProviderModel(string Id, string Name, string? Workflow = null,
     WorkflowBinding[]? Bindings = null, string[]? Outputs = null, ProviderPrice? Price = null,
-    string[]? Ignored = null, Dictionary<string, Dictionary<string, ComfyFieldSpec>>? Schema = null);
+    string[]? Ignored = null, Dictionary<string, Dictionary<string, ComfyFieldSpec>>? Schema = null,
+    WorkflowOutputEndpoint[]? OutputEndpoints = null, string[]? Pinned = null, string[]? DefaultsOnly = null,
+    int? BindingVersion = null);
 
 public sealed record DetectedComfyInstall(string Endpoint, string? PythonPath = null, string? EntryPoint = null,
     string? PackagesDirectory = null, string? ModelsConfig = null, int IdleSeconds = 300, bool StartOnDemand = true,

@@ -20,10 +20,11 @@ internal sealed class ComfyCloudV2(ProviderHttp http)
         Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token)
     {
         var graph = ComfyWorkflow.Parse(model);
-        string[]? outputs = model.Outputs;
-        if (outputs is not { Length: > 0 } || outputs.Any(node => ProviderHttp.String(graph[node]?["class_type"]) == "PreviewImage"))
+        var endpoints = ComfyWorkflow.ResolveEndpoints(model);
+        string[] outputs = endpoints.Select(ep => ep.Node).ToArray();
+        if (outputs.Length == 0 || outputs.Any(node => ProviderHttp.String(graph[node]?["class_type"]) == "PreviewImage"))
             throw new BackendException("workflow-outputs-required", "Choose the workflow's formal output nodes before submitting to the v2 API.");
-        ComfyWorkflow.ApplyParameters(graph, model.Bindings ?? [], task.Settings.Parameters);
+        ComfyWorkflow.ApplyParameters(graph, model, task.Settings.Parameters);
         await ComfyWorkflow.MapReferences(graph, model, task, open, Upload, token).ConfigureAwait(false);
         return new JsonObject { ["graph"] = graph, ["outputs"] = JsonSerializer.SerializeToNode(outputs) };
     }

@@ -23,13 +23,24 @@ export function sceneFrom(graph, tasks) {
   const nodes = new Map(graph.nodes.filter((node) => !hidden.has(node.id)).map((node) => [node.id, node]));
   const edges = [];
   for (const task of tasks) {
+    const countsBySource = new Map();
+    for (const output of task.outputs) {
+      if (output.sourceNode) countsBySource.set(output.sourceNode, (countsBySource.get(output.sourceNode) ?? 0) + 1);
+    }
     for (const output of task.outputs) {
       if (hidden.has(output.nodeId)) continue;
+      const existing = nodes.get(output.nodeId);
+      const baseName = output.label || (output.sourceNode ? `#${output.sourceNode}` : null);
+      const multiSuffix = output.sourceNode && (countsBySource.get(output.sourceNode) ?? 0) > 1 && output.outputIndex != null
+        ? ` #${output.outputIndex + 1}` : '';
+      const autoTitle = baseName ? `${baseName}${multiSuffix}` : null;
       nodes.set(output.nodeId, {
         id: output.nodeId, kind: 'task-output', x: output.x, y: output.y,
         width: output.width, height: output.height,
-        ...nodes.get(output.nodeId),
+        ...(autoTitle ? { title: autoTitle } : {}),
+        ...existing,
         assetId: output.assetId,
+        sourceNode: output.sourceNode, label: output.label, outputIndex: output.outputIndex,
         outputStatus: output.status, taskStatus: task.status,
         taskId: task.taskId, category: task.settings.category, error: output.error ?? task.error,
       });

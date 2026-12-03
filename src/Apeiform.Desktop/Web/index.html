@@ -79,9 +79,10 @@
                   <label><span data-i18n="model"></span><select data-node-control="model"></select></label>
                 </div>
                 <div class="node-field-pair">
-                  <label><span data-i18n="count"></span><input data-node-control="count" type="number" min="1" max="8" step="1" required></label>
+                  <label data-node-control="count-label"><span data-i18n="count"></span><input data-node-control="count" type="number" min="1" max="8" step="1" required></label>
                   <label data-node-control="scenario-label"><span data-i18n="scenario"></span><select data-node-control="scenario"></select></label>
                 </div>
+                <p data-node-control="workflow-endpoint-summary" class="subtle workflow-endpoint-note" hidden></p>
                 <div data-node-control="image-params" class="node-field-pair image-params-grid" hidden>
                   <label><span data-i18n="aspectRatio"></span><select data-node-control="aspect-ratio">
                     <option value="" data-i18n="paramDefault"></option>
@@ -395,8 +396,16 @@
         </div>
         <label for="provider-workflow-name" data-i18n="workflowName"></label>
         <input id="provider-workflow-name" maxlength="160">
-        <label for="provider-workflow-output" data-i18n="formalOutputs"></label>
-        <select id="provider-workflow-output" multiple size="3"></select>
+        <div id="provider-legacy-binding-bar" class="workflow-warning-banner" hidden>
+          <span data-i18n="wfLegacyBanner"></span>
+          <button id="provider-upgrade-binding" type="button" class="secondary" data-i18n="wfUpgradeBinding"></button>
+        </div>
+        <label data-i18n="wfEndpoints"></label>
+        <div class="folder-field">
+          <select id="provider-workflow-output"></select>
+          <button id="provider-add-endpoint" type="button" class="secondary" data-i18n="wfAddEndpoint"></button>
+        </div>
+        <div id="provider-workflow-endpoints" class="workflow-endpoints-list"></div>
         <p class="subtle" data-i18n="formalOutputHint"></p>
         <div id="provider-workflow-bindings"></div>
         <details id="provider-managed-section">
@@ -689,6 +698,15 @@
         <button type="submit" class="primary" data-i18n="convertApply"></button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="task-snapshot-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="snapshotTitle"></h2>
+      <button type="button" class="icon-button" data-dismiss="task-snapshot-dialog" data-label="close">×</button>
+    </header>
+    <div id="task-snapshot-body" class="snapshot-body"></div>
+    <form method="dialog" class="dialog-actions"><button type="submit" class="secondary" data-i18n="close"></button></form>
   </dialog>
 </body>
 </html>

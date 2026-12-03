@@ -25,7 +25,7 @@ internal sealed class ProviderExecution(string dataDirectory, ProviderRegistry r
         if (ProviderRegistry.IsWorkflow(profile.Kind))
         {
             var graph = ComfyWorkflow.Parse(model);
-            ComfyWorkflow.ApplyParameters(graph, model.Bindings ?? [], settings.Parameters);
+            ComfyWorkflow.ApplyParameters(graph, model, settings.Parameters);
             definition = graph.ToJsonString();
         }
         else if (profile.Api is not null)

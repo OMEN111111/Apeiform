@@ -95,6 +95,8 @@ public sealed partial class ProjectStore
         {
             ValidateTaskUpdate(previous, task);
             database.Execute("UPDATE generation_task SET document=? WHERE id=?", payload, taskId);
+            for (var index = previous.Outputs.Length; index < task.Outputs.Length; index++)
+                database.Execute("INSERT INTO generation_output_node(node_id, task_id) VALUES(?, ?)", Id(task.Outputs[index].NodeId), taskId);
         }
         RecordTaskAssets(task, previous);
     }
@@ -127,7 +129,7 @@ public sealed partial class ProjectStore
         }
         for (var index = 0; index < task.Outputs.Length; index++)
         {
-            if (task.Outputs[index].AssetId is Guid assetId && (previous is null || previous.Outputs[index].AssetId is null))
+            if (task.Outputs[index].AssetId is Guid assetId && (previous is null || index >= previous.Outputs.Length || previous.Outputs[index].AssetId is null))
             {
                 var asset = FindAssetRow(assetId);
                 InsertTaskAsset(task.TaskId, task.Inputs.Length + index, assetId, asset.ImportedSha);
@@ -139,13 +141,16 @@ public sealed partial class ProjectStore
         database.Execute("INSERT INTO history_asset_ref(task_id, position, asset_id, execution_sha) VALUES(?, ?, ?, ?)",
             Id(taskId), position, Id(assetId), hash);
 
+    private static bool IsWorkflowTask(GenerationTask task) => task.Provider?.Kind is "comfyui" or "comfy-v2";
+
     private static void ValidateTaskShape(GenerationTask task)
     {
         if (task.TaskId == Guid.Empty || task.RequestId == Guid.Empty || task.CanvasId == Guid.Empty ||
             task.GeneratorId == Guid.Empty || task.ProjectId == Guid.Empty || task.RetryOf == Guid.Empty ||
             task.Settings is null || task.Settings.Category is not ("image" or "model" or "video") ||
             string.IsNullOrWhiteSpace(task.Settings.Channel) || string.IsNullOrWhiteSpace(task.Settings.Model) ||
-            task.Settings.Count < 1 || task.Inputs is null || task.Outputs is null || task.Outputs.Length != task.Settings.Count ||
+            task.Settings.Count < 1 || task.Inputs is null || task.Outputs is null ||
+            (IsWorkflowTask(task) ? task.Outputs.Length is < 1 or > 8 : task.Outputs.Length != task.Settings.Count) ||
             string.IsNullOrWhiteSpace(task.Status) || task.CreatedAt > task.UpdatedAt ||
             task.EstimatedCost < 0 || task.ActualCost < 0 || task.RemoteTaskId is { Length: > 160 } ||
             task.ExecutionWorkflow is { Length: > 400000 } || task.DispatchProof is { Length: not 64 } ||
@@ -178,7 +183,8 @@ public sealed partial class ProjectStore
             previous.EstimatedCost != next.EstimatedCost || previous.Provider != next.Provider || previous.DispatchProof != next.DispatchProof ||
             (previous.RemoteTaskId is not null && previous.RemoteTaskId != next.RemoteTaskId) ||
             (previous.ExecutionWorkflow is not null && previous.ExecutionWorkflow != next.ExecutionWorkflow) ||
-            previous.Inputs.Length != next.Inputs.Length || previous.Outputs.Length != next.Outputs.Length)
+            previous.Inputs.Length != next.Inputs.Length ||
+            (IsWorkflowTask(previous) ? next.Outputs.Length < previous.Outputs.Length || next.Outputs.Length > 8 : previous.Outputs.Length != next.Outputs.Length))
         {
             throw TaskConflict();
         }
