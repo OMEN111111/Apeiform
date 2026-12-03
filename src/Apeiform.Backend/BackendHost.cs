@@ -104,7 +104,7 @@ public static class BackendHost
             return;
         }
 
-        if (request.Method is "providers.diagnose" or "providers.start" or "providers.stop" or "providers.workflowFiles" or "providers.readWorkflow" or "providers.nodeInfo")
+        if (request.Method is "providers.diagnose" or "providers.discoverModels" or "providers.start" or "providers.stop" or "providers.workflowFiles" or "providers.readWorkflow" or "providers.nodeInfo")
         {
             WireResponse diagnostic = await state.Diagnose(request, stop.Token).ConfigureAwait(false);
             await ReplyAsync(pipe, diagnostic, stop.Token).ConfigureAwait(false);

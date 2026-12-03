@@ -156,6 +156,10 @@ const strings = {
     pricesHint: '可选估价表，每行填写「模型 ID | 币种 | 单份价格 | 版本 | 来源」', invalidPrices: '请填写有效且不重复的模型估价记录。',
     costSummary: '费用统计', costUnavailable: '项未知', allCanvases: '项目全部画布',
     browseRemoteWorkflows: '浏览实例工作流', remoteWorkflows: '实例工作流文件', addSelectedWorkflows: '导入选中文件', noRemoteWorkflows: '该实例没有可读取的工作流 JSON。',
+    modelLoading: '正在加载 3D 视口…',
+    discoverModelsBtn: '识别可用模型', discoverModelsHint: '支持连接前/保存前读取渠道可用模型或官方预设清单',
+    filterModelsPlaceholder: '筛选模型 ID 或名称', selectAll: '全选', selectNone: '取消全选', addSelectedModels: '添加所选模型',
+    modelAlreadyAdded: '已添加', discoverNeedsUrl: '请先填写服务地址，再识别可用模型。',
   },
   en: {
     project: 'Project', assets: 'Assets', preferences: 'Settings', save: 'Save', close: 'Close', cancel: 'Cancel', create: 'Create', browse: 'Browse',
@@ -314,6 +318,10 @@ const strings = {
     pricesHint: 'Optional price table, one model ID | currency | unit price | version | source per line', invalidPrices: 'Enter one valid price record per configured model.',
     costSummary: 'Task costs', costUnavailable: 'unknown', allCanvases: 'All project canvases',
     browseRemoteWorkflows: 'Browse instance workflows', remoteWorkflows: 'Instance workflow files', addSelectedWorkflows: 'Import selected files', noRemoteWorkflows: 'This instance has no readable workflow JSON files.',
+    modelLoading: 'Loading 3D viewport…',
+    discoverModelsBtn: 'Discover models', discoverModelsHint: 'Fetch available models from the endpoint or catalog before or after saving',
+    filterModelsPlaceholder: 'Filter model ID or name', selectAll: 'Select all', selectNone: 'Clear', addSelectedModels: 'Add selected models',
+    modelAlreadyAdded: 'Added', discoverNeedsUrl: 'Enter a base URL before discovering models.',
   },
 };
 

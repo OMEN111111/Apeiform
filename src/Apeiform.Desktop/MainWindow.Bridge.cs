@@ -137,6 +137,8 @@ internal sealed partial class MainWindow
                 return await BackendCall<bool>(call.Method, Payload<ProviderRequest>(call));
             case "providers.diagnose":
                 return await BackendCall<ProviderDiagnostic>(call.Method, Payload<ProviderRequest>(call));
+            case "providers.discoverModels":
+                return await BackendCall<ProviderDiagnostic>(call.Method, Payload<SaveProviderRequest>(call));
             case "providers.start":
             case "providers.stop":
                 return await BackendCall<ManagedComfyStatus>(call.Method, Payload<ProviderRequest>(call));

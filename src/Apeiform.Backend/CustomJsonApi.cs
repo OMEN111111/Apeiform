@@ -57,21 +57,88 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         _ => true
     };
 
+    private static readonly (string HostSuffix, DiscoveredModel[] Models)[] KnownCatalogs =
+    [
+        ("tripo3d.ai", [
+            new("v3.0-20250812", "Tripo v3.0 (H3.0)"),
+            new("v2.5-20250123", "Tripo v2.5"),
+            new("v2.0-20240919", "Tripo v2.0"),
+            new("Turbo-v1.0-20250506", "Tripo Turbo v1.0"),
+        ]),
+        ("meshy.ai", [
+            new("meshy-5", "Meshy 5"),
+            new("meshy-4", "Meshy 4"),
+            new("latest", "Meshy Latest"),
+        ]),
+    ];
+
+    private static DiscoveredModel[] KnownCatalogFor(Uri endpoint)
+    {
+        string host = endpoint.IdnHost;
+        foreach (var (suffix, models) in KnownCatalogs)
+        {
+            if (host.Equals(suffix, StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase))
+                return models;
+        }
+        return [];
+    }
+
+    private static DiscoveredModel[] ExtractModels(JsonNode response, string preferredPointer)
+    {
+        JsonArray? items = At(response, preferredPointer) as JsonArray
+            ?? response as JsonArray
+            ?? At(response, "/data") as JsonArray
+            ?? At(response, "/models") as JsonArray;
+        if (items is null)
+            throw new BackendException("invalid-provider-response", "The model list did not match its configured JSON path.");
+        return items.Select(item =>
+        {
+            if (item is JsonObject obj)
+            {
+                string rawId = ProviderHttp.String(obj["id"])
+                    ?? ProviderHttp.String(obj["model"])
+                    ?? ProviderHttp.String(obj["name"]) ?? "";
+                string cleanId = rawId.StartsWith("models/", StringComparison.Ordinal) ? rawId[7..] : rawId;
+                string label = ProviderHttp.String(obj["display_name"])
+                    ?? ProviderHttp.String(obj["displayName"])
+                    ?? (obj["id"] is not null ? ProviderHttp.String(obj["name"]) : null)
+                    ?? cleanId;
+                return new DiscoveredModel(cleanId, string.IsNullOrWhiteSpace(label) ? cleanId : label);
+            }
+            string scalar = ProviderHttp.String(item) ?? "";
+            string cleanScalar = scalar.StartsWith("models/", StringComparison.Ordinal) ? scalar[7..] : scalar;
+            return new DiscoveredModel(cleanScalar, cleanScalar);
+        })
+        .Where(item => item.Id.Length is > 0 and <= 160 && item.Name.Length <= 160 && !item.Id.Any(char.IsControl))
+        .DistinctBy(item => item.Id).Take(128).ToArray();
+    }
+
     internal async Task<ProviderDiagnostic> Diagnose(CancellationToken token)
     {
-        if (mapping.ModelsPath is null && mapping.BalancePath is null)
+        DiscoveredModel[] catalog = KnownCatalogFor(http.Endpoint);
+        if (mapping.ModelsPath is null && mapping.BalancePath is null && catalog.Length == 0)
+        {
+            foreach (string probe in new[] { "models", "v1/models" })
+            {
+                try
+                {
+                    var probeResp = await http.Json(probe, token: token).ConfigureAwait(false);
+                    var probed = ExtractModels(probeResp, mapping.ModelListPath ?? "/data");
+                    return new(true, null, probed, null);
+                }
+                catch (ProviderHttpError err) when (err.Status is System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.MethodNotAllowed)
+                {
+                }
+            }
             throw new BackendException("diagnostic-unavailable", "Set an official read-only model-list or balance route to test this connection.");
+        }
+
         DiscoveredModel[] models = [];
         if (mapping.ModelsPath is { } modelsPath)
         {
             var response = await http.Json(modelsPath, token: token).ConfigureAwait(false);
-            if (At(response, mapping.ModelListPath!) is not JsonArray items)
-                throw new BackendException("invalid-provider-response", "The model list did not match its configured JSON path.");
-            models = items.Select(item => item is JsonObject obj
-                ? new DiscoveredModel(ProviderHttp.String(obj["id"]) ?? "", ProviderHttp.String(obj["name"]) ?? ProviderHttp.String(obj["id"]) ?? "")
-                : new DiscoveredModel(ProviderHttp.String(item) ?? "", ProviderHttp.String(item) ?? ""))
-                .Where(item => item.Id.Length is > 0 and <= 160 && item.Name.Length <= 160 && !item.Id.Any(char.IsControl))
-                .DistinctBy(item => item.Id).Take(128).ToArray();
+            models = ExtractModels(response, mapping.ModelListPath!);
         }
         ProviderBalance? balance = null;
         if (mapping.BalancePath is { } balancePath)
@@ -81,6 +148,22 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 balance = new(amount, mapping.Currency!, DateTimeOffset.UtcNow, mapping.LowBalanceThreshold is decimal threshold && amount < threshold);
             else throw new BackendException("invalid-provider-response", "The balance response did not match the configured numeric field.");
         }
+        if (models.Length == 0 && mapping.ModelsPath is null && catalog.Length == 0)
+        {
+            try
+            {
+                var probeResp = await http.Json("models", token: token).ConfigureAwait(false);
+                models = ExtractModels(probeResp, mapping.ModelListPath ?? "/data");
+            }
+            catch (ProviderHttpError)
+            {
+            }
+            catch (BackendException ex) when (ex.Code == "invalid-provider-response")
+            {
+            }
+        }
+        if (models.Length == 0 && catalog.Length > 0)
+            models = catalog;
         return new(true, null, models, balance);
     }
 

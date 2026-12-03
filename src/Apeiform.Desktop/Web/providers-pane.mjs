@@ -151,7 +151,7 @@ export const modelApiKeyPresets = {
       texture: '{{texture|true}}',
       face_limit: '{{faceLimit}}',
     }, null, 2),
-    models: 'v2.5-20250123 | Tripo v2.5',
+    models: 'v3.0-20250812 | Tripo v3.0 (H3.0)\nv2.5-20250123 | Tripo v2.5',
   },
   meshy: {
     name: 'Meshy 3D',
@@ -177,7 +177,7 @@ export const modelApiKeyPresets = {
       topology: '{{topology|triangle}}',
       target_polycount: '{{faceLimit|30000}}',
     }, null, 2),
-    models: 'meshy-5 | Meshy 5',
+    models: 'meshy-5 | Meshy 5\nmeshy-4 | Meshy 4',
   },
 };
 
@@ -187,8 +187,8 @@ function defaultApiMapping(category) {
   return {
     header: 'Authorization',
     submitPath: isImage ? 'images/generations' : 'generations',
-    modelsPath: isModel ? '' : 'models',
-    modelListPath: isModel ? '' : '/data',
+    modelsPath: 'models',
+    modelListPath: '/data',
     resultPath: '/data',
     resultExtension: isModel ? '.glb' : category === 'video' ? '.mp4' : '.png',
     resultDataKey: isModel ? 'base64' : 'b64_json',
@@ -367,7 +367,9 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     get('models').value = preset?.models ?? '';
     get('custom').open = false;
     get('auth').open = false;
-    get('model-config').open = false;
+    get('model-config').open = true;
+    discovered = [];
+    get('discovered-panel').hidden = true;
     renderMode();
     if (focusCredential) get('credential').focus();
   }
@@ -400,7 +402,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     get('url').placeholder = method === 'comfy' ? 'http://127.0.0.1:8188/' : 'https://';
     get('auth').open = false;
     get('custom').open = false;
-    get('model-config').open = false;
+    get('model-config').open = keyMode;
     get('header').value = editing?.header ?? (keyMode ? 'Authorization' : '');
     get('managed').checked = !!editing?.managed;
     get('python').value = editing?.managed?.pythonPath ?? '';
@@ -421,6 +423,9 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
       .map(({ id, price }) => `${id} | ${price.currency} | ${price.perOutput} | ${price.version} | ${price.source}`).join('\n');
     if (!editing && keyMode) applyApiDefaults('custom');
     discovered = [];
+    get('discovered-panel').hidden = true;
+    get('discovered-filter').value = '';
+    get('discovered-list').replaceChildren();
     get('use-models').hidden = true;
     workflows = ['comfyui', 'comfy-v2'].includes(editing?.kind) ? structuredClone(editing.models) : [];
     renderWorkflows(workflows[0]?.id);
@@ -987,69 +992,185 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     void syncWorkflowSchema(imported[0], true);
   }));
 
+  let selectedDiscovered = new Set();
+
+  function parseModelIds() {
+    return new Set(val('models').split('\n').map((line) => line.split('|', 1)[0].trim()).filter(Boolean));
+  }
+
+  function renderDiscoveredList() {
+    const list = get('discovered-list');
+    list.replaceChildren();
+    const panel = get('discovered-panel');
+    if (!discovered.length) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    const existing = parseModelIds();
+    const filter = get('discovered-filter').value.trim().toLowerCase();
+    for (const item of discovered) {
+      if (filter && !item.id.toLowerCase().includes(filter) && !item.name.toLowerCase().includes(filter)) continue;
+      const row = document.createElement('div');
+      row.className = 'provider-discovered-item';
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = item.id;
+      box.checked = selectedDiscovered.has(item.id);
+      box.addEventListener('change', () => {
+        if (box.checked) selectedDiscovered.add(item.id);
+        else selectedDiscovered.delete(item.id);
+      });
+      const textSpan = document.createElement('span');
+      textSpan.textContent = item.name && item.name !== item.id ? `${item.id} (${item.name})` : item.id;
+      textSpan.title = textSpan.textContent;
+      label.append(box, textSpan);
+      row.append(label);
+      if (existing.has(item.id)) {
+        const tag = document.createElement('span');
+        tag.className = 'provider-discovered-tag';
+        tag.textContent = text('modelAlreadyAdded');
+        row.append(tag);
+      }
+      list.append(row);
+    }
+  }
+
+  function presentDiagnostic(result, endpoint, submitPath) {
+    discovered = openAiImages(endpoint, submitPath)
+      ? result.models.filter((model) => model.id.startsWith('gpt-image-')) : result.models;
+    const existing = parseModelIds();
+    selectedDiscovered = new Set(discovered.filter((m) => !existing.has(m.id)).map((m) => m.id));
+    get('use-models').hidden = !discovered.length;
+    if (discovered.length) {
+      get('model-config').open = true;
+      renderDiscoveredList();
+      get('discovered-panel').scrollIntoView({ block: 'nearest' });
+    } else {
+      renderDiscoveredList();
+    }
+    const balance = result.balance;
+    const observed = balance ? `${text(balance.low ? 'lowBalance' : 'balance')} ${balance.amount} ${balance.currency} (${new Date(balance.observedAt).toLocaleString()})` : '';
+    const modelStatus = discovered.length ? `${discovered.length} ${text('discoveredModels')}` : text('providerNoDiscoveredModels');
+    return [text('providerReachable'), result.version, modelStatus, observed].filter(Boolean).join(' · ');
+  }
+
+  function applyDiscoveredIds(targetSet) {
+    const all = [...val('models').split('\n').filter(Boolean)];
+    const existing = new Set(all.map((line) => line.split('|', 1)[0].trim()));
+    const previousCount = all.length;
+    for (const { id, name } of discovered) {
+      if ((targetSet && !targetSet.has(id)) || existing.has(id) || all.length >= 128) continue;
+      all.push(name && name !== id ? `${id} | ${name}` : id);
+      existing.add(id);
+    }
+    get('models').value = all.join('\n');
+    get('use-models').hidden = true;
+    get('model-config').open = true;
+    selectedDiscovered.clear();
+    renderDiscoveredList();
+    feedback(text(all.length > previousCount ? 'providerModelsStaged' : 'providerNoNewModels'));
+  }
+
+  function buildSavePayload(allowDraftDefaults = false) {
+    captureWorkflow();
+    const kind = adapter();
+    const apiMode = kind === 'json-api';
+    const models = apiMode ? val('models').split('\n').map((line) => line.trim()).filter(Boolean).map((entry) => {
+      const [id, name] = entry.split('|', 2).map((part) => part.trim());
+      return { id, name: name || id };
+    }) : workflows;
+    const fallbackApi = defaultApiMapping(category);
+    const api = apiMode ? Object.fromEntries(Object.entries(mappingFields).map(([property, id]) => {
+      const raw = val(id).trim();
+      if (['submitPath', 'requestTemplate', 'resultPath', 'resultExtension'].includes(property)) {
+        return [property, raw || (allowDraftDefaults ? fallbackApi[property] : '')];
+      }
+      return [property, raw || null];
+    })) : null;
+    if (apiMode) {
+      if (!api.submitPath || !api.requestTemplate || !api.resultExtension) {
+        get('custom').open = true;
+        throw new Error(text('apiRequestRequired'));
+      }
+      api.lowBalanceThreshold = val('balance-low') === '' ? null : Number(val('balance-low'));
+      const prices = new Map();
+      for (const line of val('prices').split('\n').map((line) => line.trim()).filter(Boolean)) {
+        const [model, currency, amount, version, source] = line.split('|', 5).map((part) => part.trim());
+        if (!models.some((item) => item.id === model) || !currency || !amount || !Number.isFinite(Number(amount)) || !version || !source || prices.has(model))
+          throw new Error(text('invalidPrices'));
+        prices.set(model, { currency, perOutput: Number(amount), version, source });
+      }
+      for (const model of models) if (prices.has(model.id)) model.price = prices.get(model.id);
+    }
+    const managed = kind === 'comfyui' && get('managed').checked ? {
+      pythonPath: val('python').trim(), entryPoint: val('main').trim(), packagesDirectory: val('packages').trim() || null,
+      modelsConfig: val('models-config').trim() || null, idleSeconds: Number(val('idle')),
+      startOnDemand: get('autostart').checked, cpu: get('cpu').checked, offline: get('offline').checked,
+    } : null;
+    const entered = method === 'api' ? val('credential').trim() : val('credential');
+    const header = val('header').trim() || (entered && method === 'api' ? 'Authorization' : null);
+    const profile = { id: editing?.id ?? empty, revision: editing?.revision ?? empty,
+      name: val('name').trim(), kind, category, endpoint: val('url').trim(),
+      header, hasCredential: editing?.hasCredential ?? false, models, api, managed };
+    const bearer = kind === 'comfy-v2' || (method === 'api' && header?.toLowerCase() === 'authorization');
+    const credential = entered && bearer && !/^(Bearer|Basic|Token)\s+/i.test(entered) ? `Bearer ${entered}` : entered || null;
+    return { profile, credential, clearCredential: get('clear-secret').checked };
+  }
+
   get('form').addEventListener('submit', (event) => {
     event.preventDefault();
     void io(async () => {
-      captureWorkflow();
-      const kind = adapter();
-      const apiMode = kind === 'json-api';
-      const models = apiMode ? val('models').split('\n').map((line) => line.trim()).filter(Boolean).map((entry) => {
-        const [id, name] = entry.split('|', 2).map((part) => part.trim());
-        return { id, name: name || id };
-      }) : workflows;
-      const api = apiMode ? Object.fromEntries(Object.entries(mappingFields).map(([property, id]) =>
-        [property, ['submitPath', 'requestTemplate', 'resultPath', 'resultExtension'].includes(property) ? val(id).trim() : val(id).trim() || null])) : null;
-      if (apiMode) {
-        if (!api.submitPath || !api.requestTemplate || !api.resultExtension) {
-          get('custom').open = true;
-          throw new Error(text('apiRequestRequired'));
-        }
-        api.lowBalanceThreshold = val('balance-low') === '' ? null : Number(val('balance-low'));
-        const prices = new Map();
-        for (const line of val('prices').split('\n').map((line) => line.trim()).filter(Boolean)) {
-          const [model, currency, amount, version, source] = line.split('|', 5).map((part) => part.trim());
-          if (!models.some((item) => item.id === model) || !currency || !amount || !Number.isFinite(Number(amount)) || !version || !source || prices.has(model))
-            throw new Error(text('invalidPrices'));
-          prices.set(model, { currency, perOutput: Number(amount), version, source });
-        }
-        for (const model of models) if (prices.has(model.id)) model.price = prices.get(model.id);
-      }
-      const managed = kind === 'comfyui' && get('managed').checked ? {
-        pythonPath: val('python').trim(), entryPoint: val('main').trim(), packagesDirectory: val('packages').trim() || null,
-        modelsConfig: val('models-config').trim() || null, idleSeconds: Number(val('idle')),
-        startOnDemand: get('autostart').checked, cpu: get('cpu').checked, offline: get('offline').checked,
-      } : null;
-      const entered = method === 'api' ? val('credential').trim() : val('credential');
-      const header = val('header').trim() || (entered && method === 'api' ? 'Authorization' : null);
-      const profile = { id: editing?.id ?? empty, revision: editing?.revision ?? empty,
-        name: val('name').trim(), kind, category, endpoint: val('url').trim(),
-        header, hasCredential: editing?.hasCredential ?? false, models, api, managed };
-      const bearer = kind === 'comfy-v2' || (method === 'api' && header?.toLowerCase() === 'authorization');
-      const credential = entered && bearer && !/^(Bearer|Basic|Token)\s+/i.test(entered) ? `Bearer ${entered}` : entered || null;
-      const saved = await call('providers.save', { profile, credential, clearCredential: get('clear-secret').checked });
+      const payload = buildSavePayload(false);
+      const saved = await call('providers.save', payload);
       get('credential').value = '';
       await refresh();
       renderProfiles();
       load(saved.id);
-      feedback(text(saved.kind === 'json-api' && !saved.models.length
-        ? saved.api?.modelsPath ? 'providerSavedCheckModels' : 'providerSavedManualModels'
-        : 'providerSaved'));
+      if (saved.kind === 'json-api' && !saved.models.length) {
+        try {
+          const result = await call('providers.diagnose', { id: saved.id });
+          feedback(presentDiagnostic(result, saved.endpoint, saved.api?.submitPath));
+          return;
+        } catch {
+          feedback(text(saved.api?.modelsPath ? 'providerSavedCheckModels' : 'providerSavedManualModels'));
+          return;
+        }
+      }
+      feedback(text('providerSaved'));
     });
   });
+
+  get('discover-models').addEventListener('click', () => void io(async () => {
+    if (!val('url').trim()) throw new Error(text('discoverNeedsUrl'));
+    feedback(text('checkingProvider'));
+    const payload = buildSavePayload(true);
+    const result = await call('providers.discoverModels', payload);
+    feedback(presentDiagnostic(result, payload.profile.endpoint, payload.profile.api?.submitPath));
+  }));
+
+  get('discovered-filter').addEventListener('input', renderDiscoveredList);
+  get('discovered-all').addEventListener('click', () => {
+    const filter = get('discovered-filter').value.trim().toLowerCase();
+    for (const item of discovered) {
+      if (!filter || item.id.toLowerCase().includes(filter) || item.name.toLowerCase().includes(filter)) {
+        selectedDiscovered.add(item.id);
+      }
+    }
+    renderDiscoveredList();
+  });
+  get('discovered-none').addEventListener('click', () => {
+    selectedDiscovered.clear();
+    renderDiscoveredList();
+  });
+  get('discovered-apply').addEventListener('click', () => applyDiscoveredIds(selectedDiscovered));
 
   get('check').addEventListener('click', () => void io(async () => {
     if (!editing) return;
     feedback(text('checkingProvider'));
     const result = await call('providers.diagnose', { id: editing.id });
-    discovered = openAiImages(editing.endpoint, editing.api?.submitPath)
-      ? result.models.filter((model) => model.id.startsWith('gpt-image-')) : result.models;
-    const discoverable = editing.kind === 'json-api' && !!editing.api?.modelsPath;
-    get('use-models').hidden = !discoverable || !discovered.length;
-    const balance = result.balance;
-    const observed = balance ? `${text(balance.low ? 'lowBalance' : 'balance')} ${balance.amount} ${balance.currency} (${new Date(balance.observedAt).toLocaleString()})` : '';
-    const modelStatus = discovered.length ? `${discovered.length} ${text('discoveredModels')}`
-      : discoverable ? text('providerNoDiscoveredModels') : '';
-    feedback([text('providerReachable'), result.version, modelStatus, observed].filter(Boolean).join(' · '));
+    feedback(presentDiagnostic(result, editing.endpoint, editing.api?.submitPath));
   }));
 
   for (const action of ['start', 'stop']) get(action).addEventListener('click', () => void io(async () => {
@@ -1059,20 +1180,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     feedback(text(status.owned ? 'managedInstanceReady' : status.reachable ? 'externalInstanceReady' : 'managedStopped'));
   }));
 
-  get('use-models').addEventListener('click', () => {
-    const all = [...val('models').split('\n').filter(Boolean)];
-    const existing = new Set(all.map((line) => line.split('|', 1)[0].trim()));
-    const previousCount = all.length;
-    for (const { id, name } of discovered) {
-      if (existing.has(id) || all.length >= 128) continue;
-      all.push(`${id} | ${name}`);
-      existing.add(id);
-    }
-    get('models').value = all.join('\n');
-    get('use-models').hidden = true;
-    get('model-config').open = true;
-    feedback(text(all.length > previousCount ? 'providerModelsStaged' : 'providerNoNewModels'));
-  });
+  get('use-models').addEventListener('click', () => applyDiscoveredIds(null));
 
   get('remove').addEventListener('click', () => void io(async () => {
     if (!editing) return;

@@ -119,6 +119,16 @@ uniform float uRoughness;
 uniform vec3 uEmissive;
 uniform int uHasTex;
 uniform sampler2D uTex;
+uniform int uHasOrmTex;
+uniform sampler2D uOrmTex;
+uniform int uHasNormalTex;
+uniform sampler2D uNormalTex;
+uniform float uNormalScale;
+uniform int uHasAoTex;
+uniform sampler2D uAoTex;
+uniform float uAoStrength;
+uniform int uHasEmissiveTex;
+uniform sampler2D uEmissiveTex;
 uniform int uHasUv;
 uniform int uHasVertexColor;
 uniform int uHdriPreset;
@@ -127,10 +137,39 @@ uniform float uHdriBright;
 
 out vec4 outColor;
 
+vec3 toLinear(vec3 c) {
+  return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+vec3 toSrgb(vec3 c) {
+  return pow(clamp(c, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+}
+
+vec3 acesToneMap(vec3 x) {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+vec3 perturbNormal(vec3 N, vec3 pos, vec2 uv) {
+  vec3 mapN = texture(uNormalTex, uv).xyz * 2.0 - 1.0;
+  mapN.xy *= uNormalScale;
+  vec3 dp1 = dFdx(pos);
+  vec3 dp2 = dFdy(pos);
+  vec2 duv1 = dFdx(uv);
+  vec2 duv2 = dFdy(uv);
+  float det = duv1.x * duv2.y - duv1.y * duv2.x;
+  if (abs(det) < 1e-7) return N;
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+  return normalize(mat3(T * invmax, B * invmax, N) * mapN);
+}
+
 vec3 envIrradiance(vec3 n, int preset, float rot, float bright) {
   float c = cos(rot), s = sin(rot);
   vec3 r = vec3(n.x * c - n.z * s, n.y, n.x * s + n.z * c);
-  vec3 top = preset == 1 ? vec3(0.45, 0.65, 0.95) : preset == 2 ? vec3(0.75, 0.45, 0.35) : vec3(0.68, 0.72, 0.76);
+  vec3 top = preset == 1 ? vec3(0.45, 0.65, 0.95) : preset == 2 ? vec3(0.75, 0.45, 0.35) : vec3(0.72, 0.76, 0.80);
   vec3 bot = preset == 1 ? vec3(0.20, 0.18, 0.15) : vec3(0.18, 0.20, 0.22);
   return mix(bot, top, r.y * 0.5 + 0.5) * bright;
 }
@@ -142,18 +181,26 @@ void main() {
     return;
   }
 
-  vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
+  vec3 geomN = normalize(gl_FrontFacing ? vNormal : -vNormal);
+  vec3 N = (uHasNormalTex == 1 && uHasUv == 1 && uMode != 1) ? perturbNormal(geomN, vWorldPos, vUv) : geomN;
   vec3 V = normalize(uCamPos - vWorldPos);
-  vec4 texCol = uHasTex == 1 ? texture(uTex, vUv) : vec4(1.0);
-  vec3 albedo = uBaseColor.rgb * texCol.rgb;
+  vec4 texCol = (uHasTex == 1 && uHasUv == 1) ? texture(uTex, vUv) : vec4(1.0);
+  vec3 albedo = uBaseColor.rgb * (uHasTex == 1 ? toLinear(texCol.rgb) : vec3(1.0));
   if (uHasVertexColor == 1 && uHasTex == 0) albedo *= vColor;
+
+  vec3 orm = (uHasOrmTex == 1 && uHasUv == 1) ? texture(uOrmTex, vUv).rgb : vec3(1.0);
+  float metal = clamp(uMetallic * (uHasOrmTex == 1 ? orm.b : 1.0), 0.0, 1.0);
+  float rough = clamp(uRoughness * (uHasOrmTex == 1 ? orm.g : 1.0), 0.045, 1.0);
+  float aoSample = (uHasAoTex == 1 && uHasUv == 1) ? texture(uAoTex, vUv).r : (uHasOrmTex == 1 ? orm.r : 1.0);
+  float ao = mix(1.0, aoSample, uAoStrength);
+  vec3 emissiveCol = uEmissive * ((uHasEmissiveTex == 1 && uHasUv == 1) ? toLinear(texture(uEmissiveTex, vUv).rgb) : vec3(1.0));
 
   if (uMode == 1) { // clay
     vec3 l1 = normalize(vec3(0.6, 0.8, 0.5));
     vec3 l2 = normalize(vec3(-0.7, 0.3, -0.4));
     float d = max(dot(N, l1), 0.0) * 0.75 + max(dot(N, l2), 0.0) * 0.25 + 0.22;
     vec3 col = vec3(0.74, 0.72, 0.69) * d * clamp(uHdriBright, 0.4, 2.0);
-    outColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+    outColor = vec4(toSrgb(col), 1.0);
     return;
   }
   if (uMode == 4) { // normal
@@ -171,11 +218,11 @@ void main() {
     return;
   }
   if (uMode == 6) { // channel
-    if (uChannel == 0) outColor = vec4(albedo, 1.0);
-    else if (uChannel == 1) outColor = vec4(vec3(uMetallic), 1.0);
-    else if (uChannel == 2) outColor = vec4(vec3(uRoughness), 1.0);
-    else if (uChannel == 3) outColor = vec4(vec3(clamp(0.45 + 0.55 * (N.y * 0.5 + 0.5), 0.0, 1.0)), 1.0);
-    else outColor = vec4(uEmissive, 1.0);
+    if (uChannel == 0) outColor = vec4(toSrgb(albedo), 1.0);
+    else if (uChannel == 1) outColor = vec4(vec3(metal), 1.0);
+    else if (uChannel == 2) outColor = vec4(vec3(rough), 1.0);
+    else if (uChannel == 3) outColor = vec4(vec3(ao), 1.0);
+    else outColor = vec4(toSrgb(emissiveCol), 1.0);
     return;
   }
   if (uMode == 7) { // vertex-color
@@ -189,19 +236,34 @@ void main() {
     return;
   }
 
-  // PBR & shaded+wireframe
+  // PBR & shaded+wireframe (GGX + Schlick Fresnel + ACES)
   float rot = uHdriRot;
   vec3 L = normalize(vec3(0.65 * cos(rot) - 0.45 * sin(rot), 0.72, 0.65 * sin(rot) + 0.45 * cos(rot)));
+  vec3 L2 = normalize(vec3(-0.65 * cos(rot) + 0.35 * sin(rot), 0.35, -0.55));
   vec3 H = normalize(L + V);
   float ndotl = max(dot(N, L), 0.0);
-  float rough = clamp(uRoughness, 0.06, 1.0);
-  float specPow = mix(128.0, 8.0, rough * rough);
-  float spec = pow(max(dot(N, H), 0.0), specPow) * mix(0.04, 0.9, uMetallic);
-  vec3 diff = mix(albedo, vec3(0.02), uMetallic) * (ndotl * uHdriBright * 1.15);
-  vec3 ambient = envIrradiance(N, uHdriPreset, uHdriRot, uHdriBright) * albedo * 0.48;
-  vec3 specCol = mix(vec3(1.0), albedo, uMetallic) * spec * uHdriBright;
-  vec3 col = diff + ambient + specCol + uEmissive;
-  outColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  float ndotl2 = max(dot(N, L2), 0.0);
+  float ndotv = max(dot(N, V), 0.001);
+  float ndoth = max(dot(N, H), 0.0);
+  float vdoth = max(dot(V, H), 0.0);
+
+  vec3 F0 = mix(vec3(0.04), albedo, metal);
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdoth, 5.0);
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+  float D = a2 / (3.14159265 * denom * denom + 1e-6);
+  float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+  float G = (ndotv / (ndotv * (1.0 - k) + k)) * (ndotl / (ndotl * (1.0 - k) + k + 1e-5));
+  vec3 spec = (D * G * F) / (4.0 * ndotv * ndotl + 1e-4);
+  vec3 kD = (1.0 - F) * (1.0 - metal);
+
+  vec3 direct = (kD * albedo / 3.14159265 + spec) * ndotl * uHdriBright * 2.4;
+  vec3 fill = kD * albedo * (ndotl2 * 0.45 * uHdriBright);
+  vec3 amb = envIrradiance(N, uHdriPreset, uHdriRot, uHdriBright) * albedo * (1.0 - metal * 0.65) * 0.52 * ao;
+  vec3 reflSpec = envIrradiance(reflect(-V, N), uHdriPreset, uHdriRot, uHdriBright) * mix(F0, vec3(1.0), 0.25) * (1.0 - rough * 0.85) * 0.35 * ao;
+  vec3 col = acesToneMap(direct + fill + amb + reflSpec + emissiveCol);
+  outColor = vec4(toSrgb(col), 1.0);
 }`;
 
 function mat4Identity() {
@@ -325,6 +387,12 @@ function parseGlbBuffer(buffer) {
     const norm = !!acc.normalized;
     const stride = bv.byteStride ?? compBytes * comps;
     const start = binBytes.byteOffset + (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+    if (compType === 5126 && stride === comps * 4) {
+      if (start % 4 === 0) return new Float32Array(binBytes.buffer, start, count * comps);
+      const copy = new Uint8Array(count * comps * 4);
+      copy.set(new Uint8Array(binBytes.buffer, start, copy.length));
+      return new Float32Array(copy.buffer);
+    }
     const dv = new DataView(binBytes.buffer, start);
     const out = new Float32Array(count * comps);
     for (let i = 0; i < count; i++) {
@@ -355,6 +423,15 @@ function parseGlbBuffer(buffer) {
     const compBytes = compType === 5125 ? 4 : compType === 5123 ? 2 : 1;
     const stride = bv.byteStride ?? compBytes;
     const start = binBytes.byteOffset + (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+    if (compType === 5125 && stride === 4 && start % 4 === 0) {
+      return new Uint32Array(binBytes.buffer, start, acc.count);
+    }
+    if (compType === 5123 && stride === 2 && start % 2 === 0) {
+      const u16 = new Uint16Array(binBytes.buffer, start, acc.count);
+      const out = new Uint32Array(acc.count);
+      out.set(u16);
+      return out;
+    }
     const dv = new DataView(binBytes.buffer, start);
     const out = new Uint32Array(acc.count);
     for (let i = 0; i < acc.count; i++) {
@@ -364,27 +441,44 @@ function parseGlbBuffer(buffer) {
     return out;
   };
 
-  const texturesRaw = [];
-  for (const img of doc.images ?? []) {
-    if (img.bufferView === undefined) { texturesRaw.push(null); continue; }
-    const bv = views[img.bufferView];
-    const bytes = binBytes.subarray(bv.byteOffset ?? 0, (bv.byteOffset ?? 0) + bv.byteLength);
-    texturesRaw.push({ bytes, mime: img.mimeType || 'image/png' });
-  }
+  const referencedImages = new Set();
+  const resolveImg = (texRef) => {
+    const texIdx = texRef?.index;
+    const imgIdx = texIdx !== undefined ? doc.textures?.[texIdx]?.source : undefined;
+    if (imgIdx !== undefined && imgIdx !== null) referencedImages.add(imgIdx);
+    return imgIdx ?? null;
+  };
 
   const materials = (doc.materials ?? []).map((m) => {
     const pbr = m.pbrMetallicRoughness ?? {};
-    const texIdx = pbr.baseColorTexture?.index;
-    const imgIdx = texIdx !== undefined ? doc.textures?.[texIdx]?.source : undefined;
     return {
       baseColor: pbr.baseColorFactor ?? [1, 1, 1, 1],
       metallic: pbr.metallicFactor ?? 0.1,
       roughness: pbr.roughnessFactor ?? 0.6,
       emissive: m.emissiveFactor ?? [0, 0, 0],
-      imageIndex: imgIdx ?? null,
+      imageIndex: resolveImg(pbr.baseColorTexture),
+      ormImageIndex: resolveImg(pbr.metallicRoughnessTexture),
+      normalImageIndex: resolveImg(m.normalTexture),
+      normalScale: m.normalTexture?.scale ?? 1,
+      aoImageIndex: resolveImg(m.occlusionTexture),
+      aoStrength: m.occlusionTexture?.strength ?? 1,
+      emissiveImageIndex: resolveImg(m.emissiveTexture),
     };
   });
-  if (!materials.length) materials.push({ baseColor: [0.8, 0.8, 0.8, 1], metallic: 0.1, roughness: 0.65, emissive: [0, 0, 0], imageIndex: null });
+  if (!materials.length) {
+    materials.push({
+      baseColor: [0.8, 0.8, 0.8, 1], metallic: 0.1, roughness: 0.65, emissive: [0, 0, 0],
+      imageIndex: null, ormImageIndex: null, normalImageIndex: null, normalScale: 1, aoImageIndex: null, aoStrength: 1, emissiveImageIndex: null,
+    });
+  }
+
+  const texturesRaw = [];
+  (doc.images ?? []).forEach((img, idx) => {
+    if (!referencedImages.has(idx) || img.bufferView === undefined) { texturesRaw.push(null); return; }
+    const bv = views[img.bufferView];
+    const bytes = binBytes.subarray(bv.byteOffset ?? 0, (bv.byteOffset ?? 0) + bv.byteLength);
+    texturesRaw.push({ bytes, mime: img.mimeType || 'image/png' });
+  });
 
   const instances = [];
   const visit = (nodeIdx, parentMat) => {
@@ -451,15 +545,8 @@ function parseGlbBuffer(buffer) {
         if (wx < minX) minX = wx; if (wy < minY) minY = wy; if (wz < minZ) minZ = wz;
         if (wx > maxX) maxX = wx; if (wy > maxY) maxY = wy; if (wz > maxZ) maxZ = wz;
       }
-      const wireIndices = new Uint32Array(indices.length * 2);
-      for (let i = 0; i + 2 < indices.length; i += 3) {
-        const k = i * 2;
-        wireIndices[k] = indices[i]; wireIndices[k + 1] = indices[i + 1];
-        wireIndices[k + 2] = indices[i + 1]; wireIndices[k + 3] = indices[i + 2];
-        wireIndices[k + 4] = indices[i + 2]; wireIndices[k + 5] = indices[i];
-      }
       const mat = materials[prim.material ?? 0] ?? materials[0];
-      primitives.push({ pos, nrm, uvs, cols, indices, wireIndices, hasUv, hasVertexColor, world, mat });
+      primitives.push({ pos, nrm, uvs, cols, indices, hasUv, hasVertexColor, world, mat });
     }
   }
   const center = Number.isFinite(minX) ? [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2] : [0, 0, 0];
@@ -542,6 +629,16 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         locEmissive: gl.getUniformLocation(meshProg, 'uEmissive'),
         locHasTex: gl.getUniformLocation(meshProg, 'uHasTex'),
         locTex: gl.getUniformLocation(meshProg, 'uTex'),
+        locHasOrmTex: gl.getUniformLocation(meshProg, 'uHasOrmTex'),
+        locOrmTex: gl.getUniformLocation(meshProg, 'uOrmTex'),
+        locHasNormalTex: gl.getUniformLocation(meshProg, 'uHasNormalTex'),
+        locNormalTex: gl.getUniformLocation(meshProg, 'uNormalTex'),
+        locNormalScale: gl.getUniformLocation(meshProg, 'uNormalScale'),
+        locHasAoTex: gl.getUniformLocation(meshProg, 'uHasAoTex'),
+        locAoTex: gl.getUniformLocation(meshProg, 'uAoTex'),
+        locAoStrength: gl.getUniformLocation(meshProg, 'uAoStrength'),
+        locHasEmissiveTex: gl.getUniformLocation(meshProg, 'uHasEmissiveTex'),
+        locEmissiveTex: gl.getUniformLocation(meshProg, 'uEmissiveTex'),
         locHasUv: gl.getUniformLocation(meshProg, 'uHasUv'),
         locHasCol: gl.getUniformLocation(meshProg, 'uHasVertexColor'),
         locPreset: gl.getUniformLocation(meshProg, 'uHdriPreset'),
@@ -561,31 +658,54 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     }
   }
 
+  const anisoExt = gl ? gl.getExtension('EXT_texture_filter_anisotropic') : null;
+  const maxAniso = anisoExt ? Math.min(8, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1) : 1;
+
+  function configureTextureParams(tex) {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    if (anisoExt && maxAniso > 1) gl.texParameterf(gl.TEXTURE_2D, anisoExt.TEXTURE_MAX_ANISOTROPY_EXT, maxAniso);
+  }
+
   async function loadAssetEntry(asset) {
     const key = `${asset.assetId}:${asset.sha256}`;
     if (cache.has(key)) return cache.get(key);
     const pending = (async () => {
       const manifestPath = getManifest();
       if (!manifestPath) throw new Error('No open project');
-      const preview = await call('models.preview', { manifestPath, assetId: asset.assetId });
-      if (!preview.inspect.previewSupported) {
-        return { inspect: preview.inspect, gpu: null };
+      const isGlb = (asset.name || '').toLowerCase().endsWith('.glb');
+      let inspect = null;
+      let buffer = null;
+      if (isGlb) {
+        try {
+          const resp = await fetch(`https://media.apeiform.local.invalid/${asset.assetId}?v=${encodeURIComponent(asset.sha256 || '')}`);
+          if (resp.ok) buffer = await resp.arrayBuffer();
+        } catch {}
       }
-      let buffer;
-      if (preview.previewGlbBase64) {
-        const binStr = atob(preview.previewGlbBase64);
-        const bytes = new Uint8Array(binStr.length);
-        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-        buffer = bytes.buffer;
-      } else if (preview.useMediaUrl) {
-        const resp = await fetch(`https://media.apeiform.local.invalid/${asset.assetId}?v=${encodeURIComponent(asset.sha256)}`);
-        if (!resp.ok) throw new Error('Failed to load GLB binary');
-        buffer = await resp.arrayBuffer();
-      } else {
-        return { inspect: preview.inspect, gpu: null };
+      if (!buffer) {
+        const preview = await call('models.preview', { manifestPath, assetId: asset.assetId });
+        inspect = preview.inspect;
+        if (!preview.inspect.previewSupported) {
+          return { inspect: preview.inspect, gpu: null };
+        }
+        if (preview.previewGlbBase64) {
+          const binStr = atob(preview.previewGlbBase64);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          buffer = bytes.buffer;
+        } else if (preview.useMediaUrl) {
+          const resp = await fetch(`https://media.apeiform.local.invalid/${asset.assetId}?v=${encodeURIComponent(asset.sha256 || '')}`);
+          if (!resp.ok) throw new Error('Failed to load GLB binary');
+          buffer = await resp.arrayBuffer();
+        } else {
+          return { inspect: preview.inspect, gpu: null };
+        }
       }
       const parsed = parseGlbBuffer(buffer);
-      if (!gl || !programs) return { inspect: preview.inspect, gpu: null, parsed };
+      if (!gl || !programs) return { inspect, gpu: null, parsed };
 
       const gpuTextures = await Promise.all(parsed.texturesRaw.map(async (item) => {
         if (!item) return null;
@@ -595,8 +715,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
           gl.bindTexture(gl.TEXTURE_2D, t);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
           gl.generateMipmap(gl.TEXTURE_2D);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          configureTextureParams(t);
           bmp.close();
           return t;
         } catch { return null; }
@@ -605,45 +724,73 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       const gpuPrims = parsed.primitives.map((p) => {
         const vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
-        const bindVec = (loc, data, size) => {
+        const makeBuf = (loc, data, size) => {
           const buf = gl.createBuffer();
           gl.bindBuffer(gl.ARRAY_BUFFER, buf);
           gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
           gl.enableVertexAttribArray(loc);
           gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+          return buf;
         };
-        bindVec(0, p.pos, 3);
-        bindVec(1, p.nrm, 3);
-        bindVec(2, p.uvs, 2);
-        bindVec(3, p.cols, 3);
+        const bufPos = makeBuf(0, p.pos, 3);
+        const bufNrm = makeBuf(1, p.nrm, 3);
+        const bufUv = makeBuf(2, p.uvs, 2);
+        const bufCol = makeBuf(3, p.cols, 3);
 
         const ibo = gl.createBuffer();
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, p.indices, gl.STATIC_DRAW);
-
-        const wireVao = gl.createVertexArray();
-        gl.bindVertexArray(wireVao);
-        bindVec(0, p.pos, 3);
-        bindVec(1, p.nrm, 3);
-        bindVec(2, p.uvs, 2);
-        bindVec(3, p.cols, 3);
-        const wireIbo = gl.createBuffer();
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wireIbo);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, p.wireIndices, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
 
         const w = p.world;
         const nMat = new Float32Array([w[0], w[1], w[2], w[4], w[5], w[6], w[8], w[9], w[10]]);
+        const pickTex = (idx) => (idx !== null && idx !== undefined ? gpuTextures[idx] ?? null : null);
         return {
-          vao, wireVao, count: p.indices.length, wireCount: p.wireIndices.length,
+          vao, wireVao: null, bufPos, bufNrm, bufUv, bufCol,
+          rawIndices: p.indices, count: p.indices.length, wireCount: 0,
           hasUv: p.hasUv, hasVertexColor: p.hasVertexColor, world: p.world, normalMat: nMat,
-          mat: p.mat, tex: p.mat.imageIndex !== null ? gpuTextures[p.mat.imageIndex] : null,
+          mat: p.mat,
+          tex: pickTex(p.mat.imageIndex),
+          ormTex: pickTex(p.mat.ormImageIndex),
+          normalTex: pickTex(p.mat.normalImageIndex),
+          aoTex: pickTex(p.mat.aoImageIndex),
+          emissiveTex: pickTex(p.mat.emissiveImageIndex),
         };
       });
-      return { inspect: preview.inspect, gpu: { center: parsed.center, radius: parsed.radius, prims: gpuPrims } };
+      return { inspect, gpu: { center: parsed.center, radius: parsed.radius, prims: gpuPrims } };
     })();
     cache.set(key, pending);
     try { return await pending; } catch (err) { cache.delete(key); throw err; }
+  }
+
+  function ensureWireVao(p) {
+    if (p.wireVao || !gl || !p.rawIndices) return;
+    const indices = p.rawIndices;
+    const wireIndices = new Uint32Array(indices.length * 2);
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const k = i * 2;
+      wireIndices[k] = indices[i]; wireIndices[k + 1] = indices[i + 1];
+      wireIndices[k + 2] = indices[i + 1]; wireIndices[k + 3] = indices[i + 2];
+      wireIndices[k + 4] = indices[i + 2]; wireIndices[k + 5] = indices[i];
+    }
+    const wireVao = gl.createVertexArray();
+    gl.bindVertexArray(wireVao);
+    const bindExisting = (loc, buf, size) => {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    };
+    bindExisting(0, p.bufPos, 3);
+    bindExisting(1, p.bufNrm, 3);
+    bindExisting(2, p.bufUv, 2);
+    bindExisting(3, p.bufCol, 3);
+    const wireIbo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wireIbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, wireIndices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    p.wireVao = wireVao;
+    p.wireCount = wireIndices.length;
+    p.rawIndices = null;
   }
 
   async function getPreviewTexture(assetId) {
@@ -660,8 +807,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
       gl.generateMipmap(gl.TEXTURE_2D);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      configureTextureParams(tex);
       bmp.close();
       return tex;
     })();
@@ -669,11 +815,22 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     return promise;
   }
 
-  async function renderToTarget(targetCanvas, gpu, state, previewTex = null) {
+  function syncCanvasResolution(targetCanvas, maxDim = 1536, minDim = 320) {
+    const rect = targetCanvas.getBoundingClientRect();
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2.5);
+    const cssW = rect.width > 16 ? rect.width : (targetCanvas.clientWidth || 320);
+    const cssH = rect.height > 16 ? rect.height : (targetCanvas.clientHeight || 240);
+    const w = Math.max(minDim, Math.min(maxDim, Math.round(cssW * dpr)));
+    const h = Math.max(Math.round(minDim * 0.75), Math.min(maxDim, Math.round(cssH * dpr)));
+    if (targetCanvas.width !== w) targetCanvas.width = w;
+    if (targetCanvas.height !== h) targetCanvas.height = h;
+    return [w, h];
+  }
+
+  async function renderToTarget(targetCanvas, gpu, state, previewTex = null, maxDim = 1536) {
     const ctx2d = targetCanvas.getContext('2d');
     if (!ctx2d || !gl || !programs || !gpu) return;
-    const w = Math.max(64, Math.min(1024, Math.round(targetCanvas.width || 320)));
-    const h = Math.max(64, Math.min(1024, Math.round(targetCanvas.height || 240)));
+    const [w, h] = syncCanvasResolution(targetCanvas, maxDim);
     if (offscreen.width !== w || offscreen.height !== h) { offscreen.width = w; offscreen.height = h; }
 
     gl.viewport(0, 0, w, h);
@@ -743,6 +900,10 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     gl.uniform1f(programs.locRot, rotRad);
     gl.uniform1f(programs.locBright, bright);
     gl.uniform1i(programs.locTex, 0);
+    gl.uniform1i(programs.locOrmTex, 1);
+    gl.uniform1i(programs.locNormalTex, 2);
+    gl.uniform1i(programs.locAoTex, 3);
+    gl.uniform1i(programs.locEmissiveTex, 4);
 
     for (const p of gpu.prims) {
       gl.uniformMatrix4fv(programs.locModel, false, p.world);
@@ -751,11 +912,26 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       gl.uniform1f(programs.locMetal, p.mat.metallic);
       gl.uniform1f(programs.locRough, p.mat.roughness);
       gl.uniform3fv(programs.locEmissive, p.mat.emissive);
+      gl.uniform1f(programs.locNormalScale, p.mat.normalScale ?? 1);
+      gl.uniform1f(programs.locAoStrength, p.mat.aoStrength ?? 1);
       gl.uniform1i(programs.locHasUv, p.hasUv ? 1 : 0);
       gl.uniform1i(programs.locHasCol, p.hasVertexColor ? 1 : 0);
+
       const tex = previewTex || p.tex;
       gl.uniform1i(programs.locHasTex, tex ? 1 : 0);
       if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); }
+
+      gl.uniform1i(programs.locHasOrmTex, p.ormTex ? 1 : 0);
+      if (p.ormTex) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, p.ormTex); }
+
+      gl.uniform1i(programs.locHasNormalTex, p.normalTex ? 1 : 0);
+      if (p.normalTex) { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, p.normalTex); }
+
+      gl.uniform1i(programs.locHasAoTex, p.aoTex ? 1 : 0);
+      if (p.aoTex) { gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, p.aoTex); }
+
+      gl.uniform1i(programs.locHasEmissiveTex, p.emissiveTex ? 1 : 0);
+      if (p.emissiveTex) { gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, p.emissiveTex); }
 
       if (modeIdx !== 2) {
         gl.uniform1i(programs.locWire, 0);
@@ -765,6 +941,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         if (modeIdx === 3) gl.disable(gl.POLYGON_OFFSET_FILL);
       }
       if (modeIdx === 2 || modeIdx === 3) {
+        ensureWireVao(p);
         gl.uniform1i(programs.locWire, 1);
         gl.bindVertexArray(p.wireVao);
         gl.drawElements(gl.LINES, p.wireCount, gl.UNSIGNED_INT, 0);
@@ -774,13 +951,13 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     ctx2d.drawImage(offscreen, 0, 0, w, h, 0, 0, targetCanvas.width, targetCanvas.height);
   }
 
-  function bindOrbitControls(element, canvas, getGpu, viewState, onStateChange) {
+  function bindOrbitControls(element, canvas, getGpu, viewState, maxDim = 1536) {
     let drag = null;
     const render = async () => {
       const gpu = getGpu();
       if (!gpu) return;
       const tex = viewState.previewTextureAssetId ? await getPreviewTexture(viewState.previewTextureAssetId) : null;
-      await renderToTarget(canvas, gpu, viewState, tex);
+      await renderToTarget(canvas, gpu, viewState, tex, maxDim);
     };
     const actionFor = (e) => {
       const km = getKeymap?.() || 'maya';
@@ -911,11 +1088,21 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     fallback.className = 'model-viewport-fallback';
     fallback.hidden = true;
 
-    container.append(canvas, badge, toolbar, fallback);
+    const loading = document.createElement('div');
+    loading.className = 'model-viewport-loading';
+    loading.textContent = text?.('modelLoading') || 'Loading 3D…';
+
+    container.append(canvas, badge, toolbar, fallback, loading);
 
     let gpu = null;
     let alive = true;
-    const ctrl = bindOrbitControls(container, canvas, () => gpu, viewState);
+    let resizeRaf = 0;
+    const ctrl = bindOrbitControls(container, canvas, () => gpu, viewState, 1536);
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      if (!alive || !gpu || resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; if (alive && gpu) void ctrl.render(); });
+    }) : null;
+    ro?.observe(container);
 
     shadeSelect.addEventListener('change', () => {
       viewState.shading = shadeSelect.value;
@@ -938,18 +1125,20 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
 
     void loadAssetEntry(asset).then(async (entry) => {
       if (!alive) return;
+      loading.hidden = true;
       if (!entry.gpu) {
         canvas.hidden = true;
         fallback.hidden = false;
-        fallback.textContent = entry.inspect.previewSupported
+        fallback.textContent = entry.inspect?.previewSupported
           ? (text?.('modelWebglUnavailable') || 'WebGL2 unavailable')
-          : `${entry.inspect.format.toUpperCase()} · ${text?.('modelNoLocalPreview') || 'External format (no local 3D preview)'}`;
+          : `${(entry.inspect?.format || '3D').toUpperCase()} · ${text?.('modelNoLocalPreview') || 'External format (no local 3D preview)'}`;
         return;
       }
       gpu = entry.gpu;
       await ctrl.render();
     }).catch((err) => {
       if (!alive) return;
+      loading.hidden = true;
       canvas.hidden = true;
       fallback.hidden = false;
       fallback.textContent = err?.message || '3D preview error';
@@ -960,6 +1149,8 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       render: ctrl.render,
       destroy() {
         alive = false;
+        if (resizeRaf) cancelAnimationFrame(resizeRaf);
+        ro?.disconnect();
         ctrl.destroy();
         container.removeEventListener('pointerenter', onEnter);
         container.removeEventListener('pointerleave', onLeave);
@@ -970,7 +1161,13 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
   function mountDialogViewport(canvasEl, asset, viewState) {
     let gpu = null;
     let alive = true;
-    const ctrl = bindOrbitControls(canvasEl, canvasEl, () => gpu, viewState);
+    let resizeRaf = 0;
+    const ctrl = bindOrbitControls(canvasEl, canvasEl, () => gpu, viewState, 2048);
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      if (!alive || !gpu || resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; if (alive && gpu) void ctrl.render(); });
+    }) : null;
+    ro?.observe(canvasEl);
     const loaded = loadAssetEntry(asset).then(async (entry) => {
       if (!alive) return entry;
       gpu = entry.gpu;
@@ -980,7 +1177,12 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     return {
       loaded,
       render: ctrl.render,
-      destroy() { alive = false; ctrl.destroy(); },
+      destroy() {
+        alive = false;
+        if (resizeRaf) cancelAnimationFrame(resizeRaf);
+        ro?.disconnect();
+        ctrl.destroy();
+      },
     };
   }
 

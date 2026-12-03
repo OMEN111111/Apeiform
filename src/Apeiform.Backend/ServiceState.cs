@@ -128,7 +128,9 @@ internal sealed class ServiceState
                 }
             }
             var workflowFile = request.Method == "providers.readWorkflow" ? RequirePayload<ProviderWorkflowFileRequest>(request) : null;
-            ProviderAccount account = _providers.Require(workflowFile?.Id ?? RequirePayload<ProviderRequest>(request).Id);
+            ProviderAccount account = request.Method == "providers.discoverModels"
+                ? _providers.BuildTransient(RequirePayload<SaveProviderRequest>(request))
+                : _providers.Require(workflowFile?.Id ?? RequirePayload<ProviderRequest>(request).Id);
             if (request.Method == "providers.start") return WireResponse.Success(request.RequestId, await _managed.Start(account, token).ConfigureAwait(false));
             if (request.Method == "providers.stop") return WireResponse.Success(request.RequestId, await _managed.Stop(account, token).ConfigureAwait(false));
             bool autoStartComfy = account.Profile.Kind == "comfyui" && account.Profile.Managed?.StartOnDemand == true &&
@@ -139,7 +141,7 @@ internal sealed class ServiceState
                 if (autoStartComfy) await _managed.Start(account, token).ConfigureAwait(false);
                 var http = new ProviderHttp(account);
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-                deadline.CancelAfter(TimeSpan.FromSeconds(7));
+                deadline.CancelAfter(TimeSpan.FromSeconds(12));
                 if (request.Method is "providers.workflowFiles" or "providers.readWorkflow")
                 {
                     if (account.Profile.Kind != "comfyui") throw new BackendException("workflow-library-unavailable", "Use a connected ComfyUI instance to browse its workflow files.");

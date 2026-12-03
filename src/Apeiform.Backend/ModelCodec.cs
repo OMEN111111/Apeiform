@@ -85,11 +85,7 @@ internal static partial class ModelCodec
         if (!scene.PreviewSupported)
             return new ModelPreviewResult(inspect);
         if (isOriginalGlb)
-        {
-            if (bytes.Length > PreviewInlineLimit)
-                return new ModelPreviewResult(inspect, UseMediaUrl: true);
-            return new ModelPreviewResult(inspect, PreviewGlbBase64: Convert.ToBase64String(bytes));
-        }
+            return new ModelPreviewResult(inspect, UseMediaUrl: true);
         byte[] glb = WriteGlb(scene);
         if (glb.Length > PreviewInlineLimit)
             throw new BackendException("model-preview-too-large", "The converted preview geometry exceeds 10 MiB.");

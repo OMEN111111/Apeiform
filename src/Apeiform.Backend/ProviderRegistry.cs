@@ -48,6 +48,23 @@ internal sealed class ProviderRegistry(string dataDirectory)
         return next;
     }
 
+    internal ProviderAccount BuildTransient(SaveProviderRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Profile is null) throw Invalid("Provider settings are required.");
+        if (request.ClearCredential && request.Credential is not null)
+            throw Invalid("Choose whether to replace or clear the credential.");
+        ProviderAccount? existing = request.Profile.Id == Guid.Empty ? null : Read().SingleOrDefault(entry => entry.Profile.Id == request.Profile.Id);
+        string? entered = string.IsNullOrEmpty(request.Credential) ? null : request.Credential;
+        string? credential = request.ClearCredential ? null : entered ?? existing?.Credential;
+        if (credential is not null && (credential.Length is < 1 or > 4096 || credential.Any(char.IsControl)))
+            throw Invalid("The authentication header requires a single value.");
+        ProviderProfile draft = string.IsNullOrWhiteSpace(request.Profile.Name)
+            ? request.Profile with { Name = "Draft" }
+            : request.Profile;
+        return new ProviderAccount(Validate(draft, credential), credential);
+    }
+
     internal bool Delete(Guid id)
     {
         var profiles = Read();

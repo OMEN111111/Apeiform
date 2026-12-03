@@ -470,6 +470,19 @@
       <details id="provider-model-config" class="provider-settings" hidden>
         <summary data-i18n="apiModelList"></summary>
         <div class="provider-fields">
+          <div class="provider-discover-bar">
+            <button id="provider-discover-models" type="button" class="secondary" data-i18n="discoverModelsBtn"></button>
+            <span id="provider-discover-hint" class="subtle" data-i18n="discoverModelsHint"></span>
+          </div>
+          <div id="provider-discovered-panel" class="provider-discovered-panel" hidden>
+            <div class="provider-discover-actions">
+              <input id="provider-discovered-filter" data-placeholder="filterModelsPlaceholder" spellcheck="false">
+              <button id="provider-discovered-all" type="button" class="quiet" data-i18n="selectAll"></button>
+              <button id="provider-discovered-none" type="button" class="quiet" data-i18n="selectNone"></button>
+              <button id="provider-discovered-apply" type="button" class="primary" data-i18n="addSelectedModels"></button>
+            </div>
+            <div id="provider-discovered-list" class="provider-discovered-list"></div>
+          </div>
           <label for="provider-models" data-i18n="modelsPerLine"></label>
           <textarea id="provider-models" rows="3" spellcheck="false"></textarea>
         </div>

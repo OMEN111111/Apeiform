@@ -18,6 +18,7 @@ internal sealed class ProviderHttp(ProviderAccount account)
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
     }) { Timeout = Timeout.InfiniteTimeSpan };
     private readonly Uri endpoint = new(account.Profile.Endpoint);
+    internal Uri Endpoint => endpoint;
 
     internal async Task<JsonNode> Json(string path, HttpMethod? method = null, JsonNode? body = null, CancellationToken token = default,
         string? idempotencyKey = null) =>

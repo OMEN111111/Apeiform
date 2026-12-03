@@ -138,9 +138,10 @@ export function createModelTools({
     byId('mi-title').textContent = `${text('modelInspector')} · ${asset.name}`;
     openDialog('model-inspector-dialog');
 
-    void ctrl.loaded.then((entry) => {
+    void ctrl.loaded.then(async (entry) => {
       if (activeInspector !== ctrl) return;
-      const ins = entry.inspect;
+      const ins = entry.inspect ?? (entry.inspect = await call('models.inspect', { manifestPath: activeManifest(), assetId: asset.assetId }));
+      if (activeInspector !== ctrl) return;
       const bMin = ins.boundsMin.map((n) => n.toFixed(3)).join(', ');
       const bMax = ins.boundsMax.map((n) => n.toFixed(3)).join(', ');
       const infoRows = [
