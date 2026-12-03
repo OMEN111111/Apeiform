@@ -174,13 +174,16 @@
                   <label><span data-i18n="modelTaskType"></span><select data-node-control="model-task-type">
                     <option value="text_to_model" data-i18n="modelOp_text_to_model"></option>
                     <option value="image_to_model" data-i18n="modelOp_image_to_model"></option>
-                    <option value="highpoly" data-i18n="modelOp_highpoly"></option>
+                    <option value="texture" data-i18n="modelOp_texture"></option>
                     <option value="retopo" data-i18n="modelOp_retopo"></option>
                     <option value="rig" data-i18n="modelOp_rig"></option>
-                    <option value="texture" data-i18n="modelOp_texture"></option>
+                    <option value="animate" data-i18n="modelOp_animate"></option>
+                    <option value="segment" data-i18n="modelOp_segment"></option>
+                    <option value="smart_uv" data-i18n="modelOp_smart_uv"></option>
+                    <option value="highpoly" data-i18n="modelOp_highpoly"></option>
                     <option value="convert" data-i18n="modelOp_convert"></option>
                   </select></label>
-                  <label><span data-i18n="outputFormat"></span><select data-node-control="model-format">
+                  <label data-node-control="model-format-wrap"><span data-i18n="outputFormat"></span><select data-node-control="model-format">
                     <option value="" data-i18n="paramDefault"></option>
                     <option value="glb">GLB</option>
                     <option value="obj">OBJ</option>
@@ -189,13 +192,26 @@
                     <option value="stl">STL</option>
                   </select></label>
                   <label class="check-label" data-node-control="model-multiview-wrap" hidden><input data-node-control="model-multiview" type="checkbox"><span data-i18n="modelMultiViewGen"></span></label>
-                  <label><span data-i18n="modelTopology"></span><select data-node-control="model-topology">
+                  <label data-node-control="model-topology-wrap"><span data-i18n="modelTopology"></span><select data-node-control="model-topology">
                     <option value="" data-i18n="paramDefault"></option>
                     <option value="triangle" data-i18n="modelTopoTri"></option>
                     <option value="quad" data-i18n="modelTopoQuad"></option>
                   </select></label>
-                  <label><span data-i18n="modelFaceLimit"></span><input data-node-control="model-face-limit" type="number" min="100" max="2000000" step="1000" data-placeholder="paramDefault"></label>
-                  <label class="check-label"><input data-node-control="model-texture" type="checkbox" checked><span data-i18n="modelWithTexture"></span></label>
+                  <label data-node-control="model-face-limit-wrap"><span data-i18n="modelFaceLimit"></span><input data-node-control="model-face-limit" type="number" min="100" max="2000000" step="1000" data-placeholder="paramDefault"></label>
+                  <label class="check-label" data-node-control="model-texture-wrap"><input data-node-control="model-texture" type="checkbox" checked><span data-i18n="modelWithTexture"></span></label>
+                  <label data-node-control="model-texture-size-wrap" hidden><span data-i18n="modelTextureSize"></span><select data-node-control="model-texture-size">
+                    <option value="" data-i18n="paramDefault"></option>
+                    <option value="1024">1024</option>
+                    <option value="2048">2048</option>
+                    <option value="4096">4096</option>
+                  </select></label>
+                  <label class="check-label" data-node-control="model-hd-texture-wrap" hidden><input data-node-control="model-hd-texture" type="checkbox"><span data-i18n="modelHdTexture"></span></label>
+                  <label data-node-control="model-rig-type-wrap" hidden><span data-i18n="modelRigType"></span><select data-node-control="model-rig-type"></select></label>
+                  <label data-node-control="model-rig-spec-wrap" hidden><span data-i18n="modelRigSpec"></span><select data-node-control="model-rig-spec"></select></label>
+                  <label data-node-control="model-animation-wrap" hidden><span data-i18n="modelAnimation"></span><select data-node-control="model-animation"></select></label>
+                  <label class="check-label" data-node-control="model-uv-bake-wrap" hidden><input data-node-control="model-uv-bake" type="checkbox" checked><span data-i18n="modelBakeUv"></span></label>
+                  <label class="check-label" data-node-control="model-part-staged-wrap" hidden><input data-node-control="model-part-staged" type="checkbox"><span data-i18n="modelStagedGen"></span></label>
+                  <label class="check-label" data-node-control="model-part-post-wrap" hidden><input data-node-control="model-part-post" type="checkbox" checked><span data-i18n="modelPartPostProcess"></span></label>
                   <span data-node-control="model-cost-hint" class="subtle"></span>
                 </div>
                 <div data-node-control="workflow" class="node-fields" hidden></div>
@@ -237,9 +253,13 @@
           <div class="image-menu-divider" data-model-menu-divider hidden></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="model-inspect" data-i18n="modelInspector" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="model-convert" data-i18n="modelConvert" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-texture" data-i18n="modelOp_texture" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="model-highpoly" data-i18n="modelOp_highpoly" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="model-retopo" data-i18n="modelOp_retopo" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="model-rig" data-i18n="modelOp_rig" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-animate" data-i18n="modelOp_animate" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-segment" data-i18n="modelOp_segment" hidden></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="model-smart-uv" data-i18n="modelOp_smart_uv" hidden></button>
           <div class="image-menu-divider"></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="delete" data-i18n="removeNodes"></button>
         </div>
@@ -459,6 +479,7 @@
             <input id="provider-credential" type="password" maxlength="4096" autocomplete="off" spellcheck="false">
             <label id="provider-clear-label" class="check-label"><input id="provider-clear-secret" type="checkbox"><span id="provider-clear-text"></span></label>
             <p id="provider-openai-help" class="subtle" data-i18n="openAiKeySteps" hidden></p>
+            <p id="provider-tencent-help" class="subtle" data-i18n="tencentHyKeySteps" hidden></p>
           </div>
           <label for="provider-header" data-i18n="authHeader"></label>
           <input id="provider-header" maxlength="64" spellcheck="false" placeholder="Authorization">

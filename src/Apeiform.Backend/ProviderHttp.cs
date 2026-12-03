@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -62,6 +64,92 @@ internal sealed class ProviderHttp(ProviderAccount account)
 
     internal Task<byte[]> CloudAsset(string path, CancellationToken token) => Read(path, HttpMethod.Get, null, AssetLimit, token, allowSignedRedirect: true);
 
+    internal static bool IsTencentAi3dEndpoint(Uri endpoint)
+    {
+        string host = endpoint.IdnHost;
+        return host.Equals("ai3d.tencentcloudapi.com", StringComparison.OrdinalIgnoreCase) ||
+            (host.StartsWith("ai3d.", StringComparison.OrdinalIgnoreCase) &&
+             host.EndsWith(".tencentcloudapi.com", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static (string SecretId, string SecretKey) ParseTencentCredential(string? credential)
+    {
+        string raw = (credential ?? "").Trim();
+        if (raw.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            raw = raw[7..].Trim();
+        if (raw.Length > 0)
+        {
+            string[] parts = raw.Contains(':')
+                ? raw.Split(':', 2, StringSplitOptions.TrimEntries)
+                : raw.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0)
+                return (parts[0], parts[1]);
+        }
+        throw new BackendException("provider-authentication", "Tencent Cloud AI3D requires credentials in SecretId:SecretKey format.");
+    }
+
+    internal void ValidateTencentCredentialIfPresent()
+    {
+        if (!string.IsNullOrWhiteSpace(account.Credential))
+            _ = ParseTencentCredential(account.Credential);
+    }
+
+    internal async Task<JsonNode> TencentAction(string action, JsonObject body, CancellationToken token,
+        string version = "2025-05-13", string region = "ap-guangzhou")
+    {
+        const string service = "ai3d";
+        const string contentType = "application/json; charset=utf-8";
+        byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(body);
+        using var content = new ByteArrayContent(payloadBytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+
+        long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string date = DateTimeOffset.FromUnixTimeSeconds(timestamp).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        Uri target = Resolve("/");
+        using var request = new HttpRequestMessage(HttpMethod.Post, target) { Content = content };
+        request.Headers.TryAddWithoutValidation("X-TC-Action", action);
+        request.Headers.TryAddWithoutValidation("X-TC-Version", version);
+        request.Headers.TryAddWithoutValidation("X-TC-Timestamp", timestamp.ToString(CultureInfo.InvariantCulture));
+        if (!string.IsNullOrWhiteSpace(region))
+            request.Headers.TryAddWithoutValidation("X-TC-Region", region);
+
+        if (!endpoint.IsLoopback || !string.IsNullOrWhiteSpace(account.Credential))
+        {
+            var (secretId, secretKey) = ParseTencentCredential(account.Credential);
+            string host = endpoint.Authority;
+            string hashedPayload = Convert.ToHexString(SHA256.HashData(payloadBytes)).ToLowerInvariant();
+            string canonicalRequest = $"POST\n/\n\ncontent-type:{contentType}\nhost:{host}\nx-tc-action:{action.ToLowerInvariant()}\n\ncontent-type;host;x-tc-action\n{hashedPayload}";
+            string credentialScope = $"{date}/{service}/tc3_request";
+            string hashedCanonical = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonicalRequest))).ToLowerInvariant();
+            string stringToSign = $"TC3-HMAC-SHA256\n{timestamp}\n{credentialScope}\n{hashedCanonical}";
+            byte[] kDate = HMACSHA256.HashData(Encoding.UTF8.GetBytes("TC3" + secretKey), Encoding.UTF8.GetBytes(date));
+            byte[] kService = HMACSHA256.HashData(kDate, Encoding.UTF8.GetBytes(service));
+            byte[] kSigning = HMACSHA256.HashData(kService, Encoding.UTF8.GetBytes("tc3_request"));
+            string signature = Convert.ToHexString(HMACSHA256.HashData(kSigning, Encoding.UTF8.GetBytes(stringToSign))).ToLowerInvariant();
+            string auth = $"TC3-HMAC-SHA256 Credential={secretId}/{credentialScope}, SignedHeaders=content-type;host;x-tc-action, Signature={signature}";
+            request.Headers.TryAddWithoutValidation("Authorization", auth);
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+        byte[] bytes = await ReadResponse(response, JsonLimit, deadline.Token, account.Credential).ConfigureAwait(false);
+        JsonNode parsed;
+        try { parsed = JsonNode.Parse(bytes) ?? throw new JsonException(); }
+        catch (JsonException) { throw new BackendException("invalid-provider-response", "The endpoint did not return a usable JSON object."); }
+
+        if (parsed["Response"]?["Error"] is JsonObject errObj)
+        {
+            string? code = String(errObj["Code"]);
+            string? message = String(errObj["Message"]);
+            string detail = !string.IsNullOrWhiteSpace(code) && !string.IsNullOrWhiteSpace(message)
+                ? $"{code}: {message}"
+                : message ?? code ?? "Tencent AI3D rejected the request.";
+            throw new BackendException("provider-validation", detail);
+        }
+        return parsed;
+    }
+
     internal async Task Command(string path, JsonNode body, CancellationToken token)
     {
         using var content = CreateJsonContent(body);
@@ -101,8 +189,11 @@ internal sealed class ProviderHttp(ProviderAccount account)
         host.EndsWith(".byteimg.com", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".blob.core.windows.net", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".tripo3d.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".tripo3d.cn", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".tripo3d.ai", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".meshy.ai", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".myqcloud.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".tencentcos.cn", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".bcebos.com", StringComparison.OrdinalIgnoreCase);
 
     private static async Task<byte[]> ReadResponse(HttpResponseMessage response, int limit, CancellationToken token, string? redactCredential = null)
@@ -188,11 +279,18 @@ internal sealed class ProviderHttp(ProviderAccount account)
         if (!string.IsNullOrEmpty(redactCredential))
         {
             rawDetail = rawDetail.Replace(redactCredential, "[redacted]", StringComparison.Ordinal);
-            if (redactCredential.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && redactCredential.Length > 7)
+            string bare = redactCredential.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && redactCredential.Length > 7
+                ? redactCredential[7..].Trim()
+                : redactCredential;
+            if (bare.Length > 0)
+                rawDetail = rawDetail.Replace(bare, "[redacted]", StringComparison.Ordinal);
+            if (bare.Contains(':'))
             {
-                string bareToken = redactCredential[7..].Trim();
-                if (bareToken.Length > 0)
-                    rawDetail = rawDetail.Replace(bareToken, "[redacted]", StringComparison.Ordinal);
+                foreach (string part in bare.Split(':', StringSplitOptions.TrimEntries))
+                {
+                    if (part.Length >= 6)
+                        rawDetail = rawDetail.Replace(part, "[redacted]", StringComparison.Ordinal);
+                }
             }
         }
 

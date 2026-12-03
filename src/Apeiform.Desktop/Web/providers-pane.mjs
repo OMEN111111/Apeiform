@@ -16,6 +16,8 @@ const nodeValues = (workflow) => Object.entries(JSON.parse(workflow ?? '{}'));
 const option = (value, label) => new Option(label, value);
 const openAiEndpoint = /^https:\/\/api\.openai\.com\/?$/i;
 const openAiImages = (endpoint, submitPath) => openAiEndpoint.test(endpoint) && submitPath === 'v1/images/generations';
+const tencentAi3dEndpoint = /^https:\/\/ai3d(?:\.[a-z0-9-]+)?\.tencentcloudapi\.com\/?$/i;
+const tencentAi3d = (endpoint, submitPath) => tencentAi3dEndpoint.test(endpoint) || (submitPath || '').startsWith('SubmitHunyuan');
 
 export const apiKeyPresets = {
   aliyun: {
@@ -145,7 +147,7 @@ export const modelApiKeyPresets = {
     resultPath: '/data/output',
     resultExtension: '.glb',
     resultDataKey: '',
-    resultUrlKey: 'pbr_model,model,base_model',
+    resultUrlKey: 'pbr_model,model,base_model,rigged_model',
     balancePath: 'user/balance',
     balanceValuePath: '/data/balance',
     currency: 'USD',
@@ -156,7 +158,61 @@ export const modelApiKeyPresets = {
       texture: '{{texture|true}}',
       face_limit: '{{faceLimit}}',
     }, null, 2),
-    models: 'v3.0-20250812 | Tripo v3.0 (H3.0)\nv2.5-20250123 | Tripo v2.5',
+    models: 'v3.0-20250812 | Tripo v3.0 (H3.0)\nv2.5-20250123 | Tripo v2.5\nv2.0-20240919 | Tripo v2.0\nTurbo-v1.0-20250506 | Tripo Turbo v1.0',
+  },
+  tripo_cn: {
+    name: 'Tripo3D 国内版',
+    url: 'https://api.tripo3d.com/v2/openapi/',
+    header: 'Authorization',
+    submitPath: 'task',
+    modelsPath: null,
+    modelListPath: null,
+    jobIdPath: '/data/task_id',
+    statusPath: 'task/{jobId}',
+    statePath: '/data/status',
+    successState: 'success',
+    failureState: 'failed',
+    resultPath: '/data/output',
+    resultExtension: '.glb',
+    resultDataKey: '',
+    resultUrlKey: 'pbr_model,model,base_model,rigged_model',
+    balancePath: 'user/balance',
+    balanceValuePath: '/data/balance',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      type: '{{taskType|text_to_model}}',
+      prompt: '{{prompt}}',
+      model_version: '{{model}}',
+      texture: '{{texture|true}}',
+      face_limit: '{{faceLimit}}',
+    }, null, 2),
+    models: 'v3.0-20250812 | Tripo v3.0 (H3.0)\nv2.5-20250123 | Tripo v2.5\nv2.0-20240919 | Tripo v2.0\nTurbo-v1.0-20250506 | Tripo Turbo v1.0',
+  },
+  tencent_hy: {
+    name: '腾讯 HY（混元 3D）',
+    url: 'https://ai3d.tencentcloudapi.com/',
+    header: 'X-TC-Credential',
+    submitPath: 'SubmitHunyuanTo3DProJob',
+    modelsPath: null,
+    modelListPath: null,
+    jobIdPath: '/Response/JobId',
+    statusPath: 'QueryHunyuanTo3DProJob/{jobId}',
+    statePath: '/Response/Status',
+    successState: 'DONE',
+    failureState: 'FAIL',
+    resultPath: '/Response/ResultFile3Ds',
+    resultExtension: '.glb',
+    resultDataKey: '',
+    resultUrlKey: 'Url',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      Model: '{{model}}',
+      Prompt: '{{prompt}}',
+      EnablePBR: '{{texture|true}}',
+      FaceCount: '{{faceLimit}}',
+      ResultFormat: '{{targetFormat|GLB}}',
+    }, null, 2),
+    models: 'hunyuan-3d-pro-3.1 | 混元 3D Pro 3.1\nhunyuan-3d-pro-3.0 | 混元 3D Pro 3.0\nhunyuan-3d-rapid | 混元 3D 极速版 (Rapid)',
   },
   meshy: {
     name: 'Meshy 3D',
@@ -445,7 +501,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
     if (!get('preset-field').hidden) {
       const sel = get('preset');
       const items = category === 'model'
-        ? [['custom', text('presetCustom')], ['tripo', 'Tripo3D'], ['meshy', 'Meshy 3D']]
+        ? [['custom', text('presetCustom')], ['tripo', 'Tripo3D'], ['tripo_cn', text('presetTripoCn')], ['tencent_hy', text('presetTencentHy')], ['meshy', 'Meshy 3D']]
         : [['custom', text('presetCustom')], ['aliyun', text('presetAliyun')], ['qwen', text('presetQwen')],
            ['bytedance', text('presetBytedance')], ['openai', text('presetOpenai')], ['google', text('presetGoogle')]];
       if (sel.options.length !== items.length || items.some(([id], idx) => sel.options[idx].value !== id)) {
@@ -463,7 +519,11 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
   }
 
   function updateOpenAiHelp() {
-    get('openai-help').hidden = adapter() !== 'json-api' || !openAiImages(val('url').trim(), val('submit-path').trim());
+    const isApi = adapter() === 'json-api';
+    const ep = val('url').trim();
+    const sp = val('submit-path').trim();
+    get('openai-help').hidden = !isApi || !openAiImages(ep, sp);
+    get('tencent-help').hidden = !isApi || !tencentAi3d(ep, sp);
   }
 
   function renderWorkflowEndpoints(current, analysis) {

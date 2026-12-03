@@ -611,7 +611,7 @@ export function createModelTools({
         model: null,
         count: 1,
         scenario: 'success',
-        parameters: JSON.stringify({ taskType, texture: true }),
+        parameters: JSON.stringify({ taskType }),
       },
     }]);
     if (created?.[0]) selectNodes?.([sourceNode.id, created[0].id]);

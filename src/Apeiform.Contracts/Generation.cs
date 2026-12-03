@@ -5,7 +5,7 @@ public sealed record GeneratorSettings(string Category, string Channel, string? 
 
 public sealed record FrozenInput(Guid NodeId, string Kind, string? Text = null, Guid? AssetId = null,
     string? AssetHash = null, Guid? DependencyTaskId = null, string? TextRole = null, string? AssetKind = null,
-    string? Slot = null);
+    string? Slot = null, string? RemoteTaskId = null, Guid? RemoteProviderId = null);
 
 public sealed record GenerationOutput(Guid NodeId, double X, double Y, double Width, double Height,
     string Status, Guid? AssetId = null, string? Error = null,
@@ -21,7 +21,8 @@ public sealed record GenerationTask(Guid TaskId, Guid RequestId, Guid ProjectId,
 
 public sealed record CanvasTaskQueue(GenerationTask[] Tasks, bool Paused, TaskProgress[]? Progress = null);
 
-public sealed record TaskProgress(Guid TaskId, string? Node, long? Value, long? Maximum, string? Preview);
+public sealed record TaskProgress(Guid TaskId, string? Node, long? Value, long? Maximum, string? Preview,
+    int? Percent = null, long? ElapsedSeconds = null, long? EstimatedRemainingSeconds = null, string? Stage = null);
 
 public sealed record SubmitGenerationRequest(string ManifestPath, Guid CanvasId, Guid RequestId, Guid[] SelectedNodeIds,
     Guid? TargetMultiViewNodeId = null, string? TargetView = null, string? ViewPrompt = null);

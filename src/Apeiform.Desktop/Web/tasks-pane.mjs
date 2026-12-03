@@ -56,6 +56,31 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
     openDialog('task-cost-dialog');
   }));
 
+  function formatDuration(seconds) {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    if (m < 60) return rem ? `${m}m ${rem}s` : `${m}m`;
+    return `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+
+  function taskTitleText(task) {
+    const base = text(`generator-${task.settings.category}`);
+    if (task.settings.category === 'model' && task.settings.parameters) {
+      try {
+        const p = JSON.parse(task.settings.parameters);
+        const op = p?.multiView && (!p?.taskType || p.taskType === 'image_to_model')
+          ? 'multiview_to_model'
+          : (p?.taskType || 'text_to_model');
+        const opKey = `modelOp_${op}`;
+        const opLabel = text(opKey);
+        if (opLabel && opLabel !== opKey) return `${base} · ${opLabel}`;
+      } catch {}
+    }
+    return base;
+  }
+
   function render() {
     const pending = queue.tasks.filter(activeTask).length;
     const badge = byId('task-count');
@@ -67,7 +92,7 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
     byId('queue-active').setAttribute('aria-pressed', String(!history));
     byId('queue-history').setAttribute('aria-pressed', String(history));
     byId('queue-empty').textContent = text(history ? 'historyEmpty' : 'queueEmpty');
-    const tasks = queue.tasks.filter((task) => history ? !activeTask(task) : true).sort(
+    const tasks = queue.tasks.filter((task) => history ? !activeTask(task) : activeTask(task)).sort(
       (a, b) => Number(activeTask(b)) - Number(activeTask(a)) ||
         (activeTask(a) && activeTask(b) ? b.priority - a.priority : 0) ||
         (activeTask(a) ? a.createdAt.localeCompare(b.createdAt) : b.createdAt.localeCompare(a.createdAt)),
@@ -75,7 +100,7 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
     const nodes = tasks.map((task) => {
       const card = element('li', 'task-card');
       card.dataset.taskId = task.taskId;
-      const title = element('p', 'task-title', text(`generator-${task.settings.category}`));
+      const title = element('p', 'task-title', taskTitleText(task));
       const state = element('span', 'task-state', text(`status-${task.status}`));
       state.dataset.error = failedTask(task);
       const result = task.outputs.filter((output) => output.assetId).length;
@@ -88,16 +113,26 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
       } else tags.append(element('span', '', `${text('simulationCost')} ${task.actualCost ?? '—'}`));
       card.append(title, tags);
       const progress = queue.progress?.find((item) => item.taskId === task.taskId);
-      if (progress) {
-        if (progress.node) card.append(element('p', 'subtle', `${text('runningNode')} #${progress.node}`));
-        if (progress.maximum > 0 && progress.value != null) {
+      if (activeTask(task)) {
+        if (progress?.node) card.append(element('p', 'subtle', `${text('runningNode')} #${progress.node}`));
+        if (progress && progress.maximum > 0 && progress.value != null) {
           const gauge = document.createElement('progress');
           gauge.max = progress.maximum;
           gauge.value = progress.value;
           gauge.setAttribute('aria-label', text('taskProgress'));
           card.append(gauge);
+        } else if (task.status === 'running') {
+          const gauge = document.createElement('progress');
+          gauge.setAttribute('aria-label', text('taskProgress'));
+          card.append(gauge);
         }
-        if (progress.preview && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(progress.preview)) {
+        const metaParts = [];
+        if (progress?.percent != null) metaParts.push(`${progress.percent}%`);
+        else if (progress?.stage) metaParts.push(progress.stage);
+        if (progress?.elapsedSeconds != null) metaParts.push(`${text('taskElapsed')} ${formatDuration(progress.elapsedSeconds)}`);
+        if (progress?.estimatedRemainingSeconds != null) metaParts.push(`${text('taskEta')} ~${formatDuration(progress.estimatedRemainingSeconds)}`);
+        if (metaParts.length) card.append(element('p', 'task-progress-meta subtle', metaParts.join(' · ')));
+        if (progress?.preview && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(progress.preview)) {
           const preview = document.createElement('img');
           preview.className = 'task-preview';
           preview.alt = text('livePreview');

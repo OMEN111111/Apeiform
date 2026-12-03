@@ -125,7 +125,7 @@ internal sealed class ProviderExecution(string dataDirectory, ProviderRegistry r
                     var result = comfy is not null
                         ? await comfy.Poll(task.RemoteTaskId!, JsonNode.Parse(task.ExecutionWorkflow!)!, task.Settings.Count, lifetime).ConfigureAwait(false)
                         : cloud is not null ? await cloud.Poll(task, lifetime).ConfigureAwait(false)
-                        : await api!.Poll(task.RemoteTaskId!, lifetime, CustomJsonApi.ResolveOutputExtension(task.Settings.Parameters, account.Profile.Api!.ResultExtension)).ConfigureAwait(false);
+                        : await api!.Poll(task.RemoteTaskId!, lifetime, CustomJsonApi.ResolveOutputExtension(task.Settings.Parameters, account.Profile.Api!.ResultExtension), task.TaskId).ConfigureAwait(false);
                     return new(Result: result);
                 case ProviderOperation.Cancel when cloud is not null:
                     var status = await cloud.Cancel(task.RemoteTaskId!, lifetime).ConfigureAwait(false);

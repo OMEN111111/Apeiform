@@ -1,5 +1,6 @@
 import { cardBounds, intersection } from './canvas-model.mjs';
 import { applyLanguage } from './locale.mjs';
+import { formatsForModelTask, getModelCapabilities, getVisibleModelFields } from './model-capabilities.mjs';
 import {
   defaultMultiViewData, defaultMultiViewGenData, filledMultiViewSlots,
   layoutForMode, normalizeMultiViewData, viewsForMode,
@@ -79,8 +80,21 @@ export function createNodeEditor({
     const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
     const sizeSelect = field('size'), sizeCustom = field('size-custom'), outputFormat = field('output-format');
     const quality = field('quality'), seedInput = field('seed'), watermarkSelect = field('watermark');
-    const modelParams = field('model-params'), modelTaskType = field('model-task-type'), modelMultiViewWrap = field('model-multiview-wrap'), modelMultiView = field('model-multiview'), modelFormat = field('model-format');
-    const modelTopology = field('model-topology'), modelFaceLimit = field('model-face-limit'), modelTexture = field('model-texture'), modelCostHint = field('model-cost-hint');
+    const modelParams = field('model-params'), modelTaskType = field('model-task-type');
+    const modelMultiViewWrap = field('model-multiview-wrap'), modelMultiView = field('model-multiview');
+    const modelFormatWrap = field('model-format-wrap'), modelFormat = field('model-format');
+    const modelTopologyWrap = field('model-topology-wrap'), modelTopology = field('model-topology');
+    const modelFaceLimitWrap = field('model-face-limit-wrap'), modelFaceLimit = field('model-face-limit');
+    const modelTextureWrap = field('model-texture-wrap'), modelTexture = field('model-texture');
+    const modelTextureSizeWrap = field('model-texture-size-wrap'), modelTextureSize = field('model-texture-size');
+    const modelHdTextureWrap = field('model-hd-texture-wrap'), modelHdTexture = field('model-hd-texture');
+    const modelRigTypeWrap = field('model-rig-type-wrap'), modelRigType = field('model-rig-type');
+    const modelRigSpecWrap = field('model-rig-spec-wrap'), modelRigSpec = field('model-rig-spec');
+    const modelAnimationWrap = field('model-animation-wrap'), modelAnimation = field('model-animation');
+    const modelUvBakeWrap = field('model-uv-bake-wrap'), modelUvBake = field('model-uv-bake');
+    const modelPartStagedWrap = field('model-part-staged-wrap'), modelPartStaged = field('model-part-staged');
+    const modelPartPostWrap = field('model-part-post-wrap'), modelPartPost = field('model-part-post');
+    const modelCostHint = field('model-cost-hint');
     const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport'), videoEl = field('video'), audioEl = field('audio'), details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
     const textNode = initialNode.kind === 'text';
@@ -135,6 +149,55 @@ export function createNodeEditor({
         else if (control.classList.contains('workflow-reset-btn')) control.disabled = !enabled || control.dataset.clean === 'true';
         else control.disabled = !enabled;
       }
+    }
+
+    function currentModelCaps(settings) {
+      if (!settings || settings.category !== 'model') return getModelCapabilities(null, null);
+      const simulated = !settings.providerId || settings.channel === 'local-simulation';
+      const profile = simulated ? null : profiles(settings.category).find((entry) => entry.id === settings.providerId);
+      return getModelCapabilities(profile, settings.model);
+    }
+
+    function syncModelOptionControls(caps, uiTask, parsed = {}) {
+      const fmts = formatsForModelTask(caps, uiTask);
+      const fmtOpts = [['', text('paramDefault')], ...fmts.map((f) => [f, f.toUpperCase()])];
+      const nextFmt = typeof parsed.targetFormat === 'string' && fmts.includes(parsed.targetFormat) ? parsed.targetFormat : '';
+      setOptions(modelFormat, fmtOpts, nextFmt);
+
+      const texSizes = caps.textureSizes ?? [];
+      const texOpts = [['', text('paramDefault')], ...texSizes.map((s) => [s, `${s}px`])];
+      const savedTexSize = parsed.textureSize != null ? String(parsed.textureSize) : '';
+      setOptions(modelTextureSize, texOpts, texSizes.includes(savedTexSize) ? savedTexSize : '');
+
+      const rigTypes = caps.rigTypes ?? [];
+      setOptions(modelRigType, [['', text('paramDefault')], ...rigTypes.map((r) => [r, text(`rigType_${r}`)])],
+        typeof parsed.rigType === 'string' && rigTypes.includes(parsed.rigType) ? parsed.rigType : '');
+
+      const rigSpecs = caps.rigSpecs ?? [];
+      setOptions(modelRigSpec, [['', text('paramDefault')], ...rigSpecs.map((s) => [s, text(`rigSpec_${s}`)])],
+        typeof parsed.rigSpec === 'string' && rigSpecs.includes(parsed.rigSpec) ? parsed.rigSpec : '');
+
+      const anims = caps.animations ?? [];
+      setOptions(modelAnimation, [['', text('paramDefault')], ...anims.map((a) => [a, text(`anim_${a}`)])],
+        typeof parsed.animation === 'string' && anims.includes(parsed.animation) ? parsed.animation : '');
+    }
+
+    function syncModelFieldVisibility(caps, uiTask, textureChecked) {
+      const vis = getVisibleModelFields(caps, uiTask, textureChecked);
+      modelMultiViewWrap.hidden = !vis.multiView;
+      modelFormatWrap.hidden = !vis.targetFormat;
+      modelTopologyWrap.hidden = !vis.topology;
+      modelFaceLimitWrap.hidden = !vis.faceLimit;
+      modelTextureWrap.hidden = !vis.texture;
+      modelTextureSizeWrap.hidden = !vis.textureSize;
+      modelHdTextureWrap.hidden = !vis.hdTexture;
+      modelRigTypeWrap.hidden = !vis.rigType;
+      modelRigSpecWrap.hidden = !vis.rigSpec;
+      modelAnimationWrap.hidden = !vis.animation;
+      modelUvBakeWrap.hidden = !vis.bakeUv;
+      modelPartStagedWrap.hidden = !vis.stagedGeneration;
+      modelPartPostWrap.hidden = !vis.postProcess;
+      return vis;
     }
 
     function syncGenerator(settings) {
@@ -200,20 +263,25 @@ export function createNodeEditor({
       const showModelParams = settings.category === 'model' && !selected?.workflow;
       modelParams.hidden = !showModelParams;
       if (showModelParams) {
+        const caps = currentModelCaps(settings);
         let parsed = {};
         try { parsed = JSON.parse(settings.parameters ?? '{}') || {}; } catch { parsed = {}; }
         const rawTask = typeof parsed.taskType === 'string' && parsed.taskType ? parsed.taskType : 'text_to_model';
-        const uiTask = rawTask === 'generate' ? 'text_to_model' : rawTask === 'multiview_to_model' ? 'image_to_model' : rawTask;
-        modelTaskType.value = uiTask;
-        const isImg3d = uiTask === 'image_to_model';
-        modelMultiViewWrap.hidden = !isImg3d;
-        modelMultiView.checked = isImg3d && (parsed.multiView === true || rawTask === 'multiview_to_model');
-        modelFormat.value = typeof parsed.targetFormat === 'string' ? parsed.targetFormat : '';
+        const candTask = rawTask === 'generate' ? 'text_to_model' : rawTask === 'multiview_to_model' ? 'image_to_model' : rawTask;
+        const uiTask = caps.tasks.includes(candTask) ? candTask : (caps.tasks[0] ?? 'text_to_model');
+        setOptions(modelTaskType, caps.tasks.map((t) => [t, text(`modelOp_${t}`)]), uiTask);
+        syncModelOptionControls(caps, uiTask, parsed);
+        modelMultiView.checked = uiTask === 'image_to_model' && !!caps.multiView && (parsed.multiView === true || rawTask === 'multiview_to_model');
         modelTopology.value = typeof parsed.topology === 'string' ? parsed.topology : '';
         if (document.activeElement !== modelFaceLimit) {
           modelFaceLimit.value = Number.isInteger(parsed.faceLimit) ? String(parsed.faceLimit) : '';
         }
         modelTexture.checked = parsed.texture !== false;
+        modelHdTexture.checked = parsed.hdTexture === true;
+        modelUvBake.checked = parsed.bakeUv !== false;
+        modelPartStaged.checked = parsed.stagedGeneration === true;
+        modelPartPost.checked = parsed.postProcess !== false;
+        syncModelFieldVisibility(caps, uiTask, modelTexture.checked);
         const unit = selected?.price;
         modelCostHint.textContent = unit
           ? `${text('estimatedCost')}: ${(unit.perOutput * (settings.count || 1)).toFixed(2)} ${unit.currency} (${unit.version})`
@@ -545,24 +613,42 @@ export function createNodeEditor({
 
     function applyModelParameters(control) {
       if (!canEdit()) return;
-      const next = {};
-      const isImg3d = modelTaskType.value === 'image_to_model';
-      modelMultiViewWrap.hidden = !isImg3d;
-      if (!isImg3d) modelMultiView.checked = false;
-      if (modelTaskType.value && modelTaskType.value !== 'text_to_model') next.taskType = modelTaskType.value;
-      if (isImg3d && modelMultiView.checked) next.multiView = true;
-      if (modelFormat.value) next.targetFormat = modelFormat.value;
-      if (modelTopology.value) next.topology = modelTopology.value;
-      const faces = modelFaceLimit.value.trim();
-      if (faces !== '') {
-        const n = Number(faces);
-        if (!Number.isInteger(n) || n < 100 || n > 2000000) {
-          setError(text('invalidModelFaceLimit'));
-          return;
-        }
-        next.faceLimit = n;
+      const latestSettings = getNode(id)?.generator;
+      const caps = currentModelCaps(latestSettings);
+      const uiTask = caps.tasks.includes(modelTaskType.value) ? modelTaskType.value : (caps.tasks[0] ?? 'text_to_model');
+      if (control === modelTaskType) {
+        syncModelOptionControls(caps, uiTask, { targetFormat: modelFormat.value, textureSize: modelTextureSize.value,
+          rigType: modelRigType.value, rigSpec: modelRigSpec.value, animation: modelAnimation.value });
       }
-      if (!modelTexture.checked) next.texture = false;
+      const vis = syncModelFieldVisibility(caps, uiTask, modelTexture.checked);
+      if (!vis.multiView) modelMultiView.checked = false;
+
+      const next = {};
+      if (uiTask && uiTask !== 'text_to_model') next.taskType = uiTask;
+      if (vis.multiView && modelMultiView.checked) next.multiView = true;
+      if (vis.targetFormat && modelFormat.value) next.targetFormat = modelFormat.value;
+      if (vis.topology && modelTopology.value) next.topology = modelTopology.value;
+      if (vis.faceLimit) {
+        const faces = modelFaceLimit.value.trim();
+        if (faces !== '') {
+          const n = Number(faces);
+          if (!Number.isInteger(n) || n < 100 || n > 2000000) {
+            setError(text('invalidModelFaceLimit'));
+            return;
+          }
+          next.faceLimit = n;
+        }
+      }
+      if (vis.texture && !modelTexture.checked) next.texture = false;
+      if (vis.textureSize && modelTextureSize.value) next.textureSize = Number(modelTextureSize.value);
+      if (vis.hdTexture && modelHdTexture.checked) next.hdTexture = true;
+      if (vis.rigType && modelRigType.value) next.rigType = modelRigType.value;
+      if (vis.rigSpec && modelRigSpec.value) next.rigSpec = modelRigSpec.value;
+      if (vis.animation && modelAnimation.value) next.animation = modelAnimation.value;
+      if (vis.bakeUv && !modelUvBake.checked) next.bakeUv = false;
+      if (vis.stagedGeneration && modelPartStaged.checked) next.stagedGeneration = true;
+      if (vis.postProcess && !modelPartPost.checked) next.postProcess = false;
+
       setError();
       updateGenerator({ parameters: Object.keys(next).length ? JSON.stringify(next) : null }, control);
     }
@@ -650,7 +736,11 @@ export function createNodeEditor({
           applyImageParameters(seedInput);
         }
       });
-      for (const ctrl of [modelTaskType, modelMultiView, modelFormat, modelTopology, modelTexture]) {
+      for (const ctrl of [
+        modelTaskType, modelMultiView, modelFormat, modelTopology, modelTexture,
+        modelTextureSize, modelHdTexture, modelRigType, modelRigSpec, modelAnimation,
+        modelUvBake, modelPartStaged, modelPartPost,
+      ]) {
         ctrl.addEventListener('change', () => applyModelParameters(ctrl));
       }
       modelFaceLimit.addEventListener('input', () => applyModelParameters(modelFaceLimit));
@@ -670,7 +760,19 @@ export function createNodeEditor({
       const prevModel = models.find((entry) => entry.id === settings?.model);
       const nextModel = models.find((entry) => entry.id === model.value);
       const patch = { model: model.value || null };
-      if (prevModel?.workflow || nextModel?.workflow) patch.parameters = null;
+      if (prevModel?.workflow || nextModel?.workflow) {
+        patch.parameters = null;
+      } else if (settings?.category === 'model' && settings?.parameters) {
+        try {
+          const parsed = JSON.parse(settings.parameters) || {};
+          const caps = getModelCapabilities(settings.channel === 'local-simulation' ? null : profile, model.value);
+          if (parsed.taskType && !caps.tasks.includes(parsed.taskType)) {
+            delete parsed.taskType;
+            delete parsed.multiView;
+            patch.parameters = Object.keys(parsed).length ? JSON.stringify(parsed) : null;
+          }
+        } catch { }
+      }
       updateGenerator(patch, model);
     });
     count.addEventListener('input', () => {

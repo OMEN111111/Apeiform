@@ -417,7 +417,8 @@ internal sealed partial class GenerationScheduler
                 GenerationOutput output = reservation.output;
                 AssetSnapshot? asset = output.AssetId is Guid assetId ? RequireAsset(assets, assetId) : null;
                 inputs.Add(new FrozenInput(id, "task-output", AssetId: asset?.AssetId, AssetHash: asset?.Sha256,
-                    DependencyTaskId: reservation.task.TaskId, AssetKind: asset?.Kind ?? reservation.task.Settings.Category));
+                    DependencyTaskId: reservation.task.TaskId, AssetKind: asset?.Kind ?? reservation.task.Settings.Category,
+                    RemoteTaskId: reservation.task.RemoteTaskId, RemoteProviderId: reservation.task.Provider?.Id));
                 continue;
             }
             switch (node?.Kind)
@@ -427,7 +428,12 @@ internal sealed partial class GenerationScheduler
                     break;
                 case "asset" when node.AssetId is Guid assetId:
                     AssetSnapshot asset = RequireAsset(assets, assetId);
-                    inputs.Add(new FrozenInput(id, "asset", AssetId: assetId, AssetHash: asset.Sha256, AssetKind: asset.Kind));
+                    GenerationTask? sourceTask = tasks
+                        .Where(t => t.RemoteTaskId is not null && t.Outputs.Any(o => o.AssetId == assetId))
+                        .OrderByDescending(t => t.UpdatedAt)
+                        .FirstOrDefault();
+                    inputs.Add(new FrozenInput(id, "asset", AssetId: assetId, AssetHash: asset.Sha256, AssetKind: asset.Kind,
+                        RemoteTaskId: sourceTask?.RemoteTaskId, RemoteProviderId: sourceTask?.Provider?.Id));
                     break;
                 case "multiview" when node.MultiView is { } mv:
                     var byView = mv.Slots.ToDictionary(s => s.View, StringComparer.Ordinal);
@@ -468,9 +474,10 @@ internal sealed partial class GenerationScheduler
         {
             FrozenInput input = inputs[i];
             Guid? assetId = input.AssetId;
+            GenerationTask? source = null;
             if (input.DependencyTaskId is Guid upstream)
             {
-                GenerationOutput? output = tasks.TryGetValue(upstream, out GenerationTask? source)
+                GenerationOutput? output = tasks.TryGetValue(upstream, out source)
                     ? source.Outputs.FirstOrDefault(item => item.NodeId == input.NodeId) : null;
                 if (output?.Status is "queued" or "waiting" or "running")
                 {
@@ -492,8 +499,16 @@ internal sealed partial class GenerationScheduler
                 reason = "An input file is missing or its contents changed since submission.";
                 return false;
             }
-            if (input.AssetId is null)
-                inputs[i] = input with { AssetId = id, AssetHash = file.Sha256 };
+            if (input.AssetId is null || (input.RemoteTaskId is null && source?.RemoteTaskId is not null))
+            {
+                inputs[i] = input with
+                {
+                    AssetId = id,
+                    AssetHash = file.Sha256,
+                    RemoteTaskId = input.RemoteTaskId ?? source?.RemoteTaskId,
+                    RemoteProviderId = input.RemoteProviderId ?? source?.Provider?.Id,
+                };
+            }
         }
         return !pending;
     }
@@ -566,10 +581,84 @@ internal sealed partial class GenerationScheduler
     private CanvasTaskQueue ReadQueue(ProjectStore store, Guid canvasId)
     {
         var tasks = store.GetGenerationTasks(canvasId);
-        var progress = tasks.Where(task => task.Status == "running" && task.RemoteTaskId is not null)
-            .Select(task => providerJobs.TryGetValue(new Job(store.ManifestPath, task.TaskId), out var run)
-                ? run.Monitor?.Snapshot(task.RemoteTaskId!) ?? run.Progress : null).OfType<TaskProgress>().ToArray();
-        return new(tasks, store.IsCanvasQueuePaused(canvasId), progress);
+        var durationStats = BuildDurationBaselines(store.GetGenerationTasks());
+        var now = _clock.GetUtcNow();
+        var progress = new List<TaskProgress>();
+        foreach (var task in tasks)
+        {
+            if (task.Status != "running") continue;
+            var job = new Job(store.ManifestPath, task.TaskId);
+            if (task.Provider is not null && providerJobs.TryGetValue(job, out var run))
+            {
+                long elapsed = (long)Math.Max(0, (now - run.Started).TotalSeconds);
+                TaskProgress? baseProg = task.RemoteTaskId is not null
+                    ? run.Monitor?.Snapshot(task.RemoteTaskId) ?? run.Progress
+                    : run.Progress;
+                int? pct = baseProg?.Percent;
+                if (!pct.HasValue && baseProg is { Maximum: > 0, Value: not null })
+                    pct = (int)Math.Clamp(Math.Round(baseProg.Value.Value * 100.0 / baseProg.Maximum.Value), 0, 99);
+                long baseline = LookupBaselineSeconds(durationStats, task.Settings);
+                long? eta = baseProg?.EstimatedRemainingSeconds is > 0
+                    ? baseProg.EstimatedRemainingSeconds
+                    : pct is >= 1 and <= 99 && elapsed >= 2
+                        ? (long)Math.Max(1, Math.Round(elapsed * (100.0 - pct.Value) / pct.Value))
+                        : (long)Math.Max(1, baseline - elapsed);
+                string stage = baseProg?.Stage ?? (task.RemoteTaskId is null ? "preparing" : "running");
+                progress.Add(new TaskProgress(
+                    task.TaskId,
+                    baseProg?.Node,
+                    baseProg?.Value ?? pct,
+                    baseProg?.Maximum ?? (pct.HasValue ? 100 : null),
+                    baseProg?.Preview,
+                    pct,
+                    elapsed,
+                    eta,
+                    stage));
+            }
+            else if (_running.TryGetValue(job, out var sim))
+            {
+                var elapsedSpan = _clock.GetElapsedTime(sim.Started);
+                long elapsed = (long)Math.Max(0, Math.Floor(elapsedSpan.TotalSeconds));
+                double totalSec = Math.Max(0.1, sim.Delay.TotalSeconds);
+                int pct = (int)Math.Clamp(Math.Round(elapsedSpan.TotalSeconds * 100.0 / totalSec), 0, 99);
+                long eta = (long)Math.Max(1, Math.Ceiling((sim.Delay - elapsedSpan).TotalSeconds));
+                progress.Add(new TaskProgress(task.TaskId, null, pct, 100, null, pct, elapsed, eta, "running"));
+            }
+        }
+        return new(tasks, store.IsCanvasQueuePaused(canvasId), [.. progress]);
+    }
+
+    private static Dictionary<(string Category, string Model, string TaskType), long> BuildDurationBaselines(GenerationTask[] allTasks)
+    {
+        var map = new Dictionary<(string Category, string Model, string TaskType), (long Sum, int Count)>();
+        foreach (var t in allTasks)
+        {
+            if (t.Status != "succeeded") continue;
+            double secs = (t.UpdatedAt - t.CreatedAt).TotalSeconds;
+            if (secs is <= 0 or > 7200) continue;
+            var key = TaskDurationKey(t.Settings);
+            long rounded = (long)Math.Max(1, Math.Round(secs));
+            map[key] = map.TryGetValue(key, out var prev) ? (prev.Sum + rounded, prev.Count + 1) : (rounded, 1);
+        }
+        return map.ToDictionary(kv => kv.Key, kv => (long)Math.Max(1, Math.Round((double)kv.Value.Sum / kv.Value.Count)));
+    }
+
+    private static (string Category, string Model, string TaskType) TaskDurationKey(GeneratorSettings settings) =>
+        (settings.Category, settings.Model ?? "",
+            string.Equals(settings.Category, "model", StringComparison.Ordinal) ? CustomJsonApi.ResolveModelTaskType(settings.Parameters) : "");
+
+    private static long LookupBaselineSeconds(Dictionary<(string Category, string Model, string TaskType), long> stats, GeneratorSettings settings)
+    {
+        var exact = TaskDurationKey(settings);
+        if (stats.TryGetValue(exact, out long exactAvg)) return exactAvg;
+        var byCategory = stats.Where(kv => kv.Key.Category == settings.Category).Select(kv => kv.Value).ToArray();
+        if (byCategory.Length > 0) return (long)Math.Round(byCategory.Average());
+        if (string.Equals(settings.Category, "model", StringComparison.Ordinal))
+        {
+            string mode = CustomJsonApi.ResolveModelTaskType(settings.Parameters);
+            return mode is "text_to_model" or "image_to_model" or "multiview_to_model" ? 60 : 35;
+        }
+        return settings.Category == "video" ? 90 : 18;
     }
 
     private DateTimeOffset UpdateTime(GenerationTask task)

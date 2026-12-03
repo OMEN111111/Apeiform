@@ -1289,6 +1289,22 @@ function openNodeHistory(node, task, asset) {
         addRow(paramDl, t('modelTaskType'), labelVal !== key ? labelVal : v);
       } else if (k === 'multiView' && typeof v === 'boolean') {
         addRow(paramDl, t('modelMultiViewGen'), t(v ? 'paramOn' : 'paramOff'));
+      } else if (k === 'textureSize') {
+        addRow(paramDl, t('modelTextureSize'), `${v}px`);
+      } else if (k === 'hdTexture' && typeof v === 'boolean') {
+        addRow(paramDl, t('modelHdTexture'), t(v ? 'paramOn' : 'paramOff'));
+      } else if (k === 'rigType' && typeof v === 'string') {
+        addRow(paramDl, t('modelRigType'), t(`rigType_${v}`));
+      } else if (k === 'rigSpec' && typeof v === 'string') {
+        addRow(paramDl, t('modelRigSpec'), t(`rigSpec_${v}`));
+      } else if (k === 'animation' && typeof v === 'string') {
+        addRow(paramDl, t('modelAnimation'), t(`anim_${v}`));
+      } else if (k === 'bakeUv' && typeof v === 'boolean') {
+        addRow(paramDl, t('modelBakeUv'), t(v ? 'paramOn' : 'paramOff'));
+      } else if (k === 'stagedGeneration' && typeof v === 'boolean') {
+        addRow(paramDl, t('modelStagedGen'), t(v ? 'paramOn' : 'paramOff'));
+      } else if (k === 'postProcess' && typeof v === 'boolean') {
+        addRow(paramDl, t('modelPartPostProcess'), t(v ? 'paramOn' : 'paramOff'));
       } else {
         addRow(paramDl, k, typeof v === 'object' ? JSON.stringify(v) : String(v));
       }
@@ -1543,12 +1559,20 @@ contextMenu.addEventListener('click', (event) => {
     modelTools.openInspector(node);
   } else if (action === 'model-convert') {
     modelTools.openConvert(node);
+  } else if (action === 'model-texture') {
+    modelTools.createModelOperationNode(node, 'texture');
   } else if (action === 'model-highpoly') {
     modelTools.createModelOperationNode(node, 'highpoly');
   } else if (action === 'model-retopo') {
     modelTools.createModelOperationNode(node, 'retopo');
   } else if (action === 'model-rig') {
     modelTools.createModelOperationNode(node, 'rig');
+  } else if (action === 'model-animate') {
+    modelTools.createModelOperationNode(node, 'animate');
+  } else if (action === 'model-segment') {
+    modelTools.createModelOperationNode(node, 'segment');
+  } else if (action === 'model-smart-uv') {
+    modelTools.createModelOperationNode(node, 'smart_uv');
   }
 });
 panel.addEventListener('scroll', hideAssetTooltip);
