@@ -11,7 +11,7 @@ const rounded = (value) => Math.round(value * 10) / 10;
 const editableTarget = (target) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable=true]');
 const canvasControl = (target) => target instanceof Element && target.closest('[data-canvas-control]');
 const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
-const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"], .node-history-fab');
+const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"], .node-history-fab, .mv-slot-clear, .mv-gen-panel');
 const resizeHandle = (target) => target instanceof Element && !!target.closest('[data-node-control="resize"]');
 
 function isCardScrollbar(event) {
@@ -26,9 +26,9 @@ function isCardScrollbar(event) {
   const localY = (event.clientY - rect.top) / (scaleY || 1);
   return (hasVertical && localX >= el.clientWidth) || (hasHorizontal && localY >= el.clientHeight);
 }
-const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], group: [180, 90] };
+const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], group: [180, 90] };
 
-export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles }) {
+export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles, onAssignMultiViewSlot }) {
   const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
   const undoStack = [], redoStack = [];
   let graph = canvasGraph();
@@ -50,7 +50,16 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     renderer.invalidate(frame);
   }
 
+  function clearSlotDropHover() {
+    if (gesture?.hoverEl) {
+      delete gesture.hoverEl.dataset.dropHover;
+      gesture.hoverEl = null;
+    }
+    if (gesture) gesture.dropSlot = null;
+  }
+
   function clearGesture() {
+    clearSlotDropHover();
     gesture = transientView = preview = box = null;
     delete surface.dataset.mode;
   }
@@ -130,8 +139,12 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   function addNode(data, point = worldPoint(center(), graph.viewport)) {
     if (!canEdit()) return;
-    const width = data.kind === 'generator' ? (data.generator?.category === 'image' ? 316 : 296) : data.kind === 'text' ? 256 : 224;
-    const height = data.kind === 'generator' ? (data.generator?.category === 'image' ? 252 : 204) : data.kind === 'text' ? 156 : 164;
+    const width = data.kind === 'multiview' ? 340
+      : data.kind === 'generator' ? (data.multiViewGen ? 348 : data.generator?.category === 'image' ? 316 : 296)
+      : data.kind === 'text' ? 256 : 224;
+    const height = data.kind === 'multiview' ? 372
+      : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 252 : 204)
+      : data.kind === 'text' ? 156 : 164;
     const origin = { x: rounded(point.x - width / 2), y: rounded(point.y - height / 2), width, height };
     let placement = origin;
     const obstacles = scene.visible.filter((node) => node.kind !== 'group');
@@ -181,6 +194,8 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       ...(node.groupId && validGroupIds.has(node.groupId) ? { groupId: node.groupId } : {}),
       ...(node.collapsed ? { collapsed: true } : {}),
       ...(node.generator ? { generator: JSON.parse(JSON.stringify(node.generator)) } : {}),
+      ...(node.multiView ? { multiView: JSON.parse(JSON.stringify(node.multiView)) } : {}),
+      ...(node.multiViewGen ? { multiViewGen: JSON.parse(JSON.stringify(node.multiViewGen)) } : {}),
     };
     return copy;
   }
@@ -227,14 +242,23 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       dy = 32 * clipboard.pasteCount;
     }
     const idMap = new Map(clipboard.nodes.map((n) => [n.sourceId, ownId()]));
-    const created = clipboard.nodes.map(({ sourceId, groupId, ...rest }) => ({
-      ...rest,
-      ...(rest.generator ? { generator: JSON.parse(JSON.stringify(rest.generator)) } : {}),
-      id: idMap.get(sourceId),
-      x: rounded(rest.x + dx),
-      y: rounded(rest.y + dy),
-      ...(groupId && idMap.has(groupId) ? { groupId: idMap.get(groupId) } : {}),
-    }));
+    const created = clipboard.nodes.map(({ sourceId, groupId, multiViewGen, ...rest }) => {
+      const clonedMvGen = multiViewGen ? JSON.parse(JSON.stringify(multiViewGen)) : null;
+      if (clonedMvGen?.targetNodeId) {
+        if (idMap.has(clonedMvGen.targetNodeId)) clonedMvGen.targetNodeId = idMap.get(clonedMvGen.targetNodeId);
+        else delete clonedMvGen.targetNodeId;
+      }
+      return {
+        ...rest,
+        ...(rest.generator ? { generator: JSON.parse(JSON.stringify(rest.generator)) } : {}),
+        ...(rest.multiView ? { multiView: JSON.parse(JSON.stringify(rest.multiView)) } : {}),
+        ...(clonedMvGen ? { multiViewGen: clonedMvGen } : {}),
+        id: idMap.get(sourceId),
+        x: rounded(rest.x + dx),
+        y: rounded(rest.y + dy),
+        ...(groupId && idMap.has(groupId) ? { groupId: idMap.get(groupId) } : {}),
+      };
+    });
     addNodes(created, created.map((n) => n.id));
     return created;
   }
@@ -353,12 +377,29 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       case 'box':
         box = rectangle(gesture.start, end);
         break;
-      case 'move':
+      case 'move': {
         preview = new Map([...gesture.ids].map((id) => {
           const node = scene.nodes.get(id);
           return [id, { x: rounded(node.x + dx), y: rounded(node.y + dy) }];
         }));
+        clearSlotDropHover();
+        if (gesture.ids.size === 1) {
+          const movedId = [...gesture.ids][0];
+          const movedNode = scene.nodes.get(movedId);
+          const movedAsset = movedNode?.assetId ? assetMap.get(movedNode.assetId) : null;
+          if (movedNode && (movedNode.kind === 'asset' || movedNode.kind === 'task-output') &&
+              movedAsset && ['image', 'mask'].includes(movedAsset.kind)) {
+            const under = document.elementsFromPoint(event.clientX, event.clientY);
+            const slotEl = under.find((el) => el instanceof Element && el.classList.contains('mv-net-slot') && el.dataset.mvNodeId !== movedId);
+            if (slotEl) {
+              slotEl.dataset.dropHover = 'true';
+              gesture.hoverEl = slotEl;
+              gesture.dropSlot = { nodeId: slotEl.dataset.mvNodeId, view: slotEl.dataset.mvView, assetId: movedAsset.assetId };
+            }
+          }
+        }
         break;
+      }
       case 'resize': {
         const node = gesture.node;
         const [minW, minH] = minSizes[node.kind] ?? [140, 100];
@@ -373,6 +414,13 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   window.addEventListener('pointerup', (event) => {
     if (!gesture || gesture.pointer !== event.pointerId) return;
+    const dropSlot = gesture.dropSlot;
+    if (canEdit() && dropSlot) {
+      clearGesture();
+      draw();
+      onAssignMultiViewSlot?.(dropSlot.nodeId, dropSlot.view, dropSlot.assetId);
+      return;
+    }
     if (canEdit()) {
       if (transientView) commit({ ...graph, viewport: transientView }, false);
       else if (preview) commit(editNodes(graph, scene, preview));

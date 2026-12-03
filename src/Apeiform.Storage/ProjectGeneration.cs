@@ -162,7 +162,7 @@ public sealed partial class ProjectStore
         if (task.Inputs.Any(input => input is null || input.NodeId == Guid.Empty || string.IsNullOrWhiteSpace(input.Kind) ||
                 input.AssetId == Guid.Empty || input.DependencyTaskId == Guid.Empty ||
                 (input.AssetId is Guid ? !IsContentHash(input.AssetHash) : input.AssetHash is not null)) ||
-            task.Inputs.Select(input => input.NodeId).Distinct().Count() != task.Inputs.Length ||
+            task.Inputs.Select(input => (input.NodeId, Slot: input.Slot ?? string.Empty)).Distinct().Count() != task.Inputs.Length ||
             task.Outputs.Any(output => output is null || output.NodeId == Guid.Empty || output.AssetId == Guid.Empty ||
                 !BoundedCoordinate(output.X) || !BoundedCoordinate(output.Y) ||
                 !BoundedCoordinate(output.Width) || output.Width <= 0 || !BoundedCoordinate(output.Height) || output.Height <= 0 ||

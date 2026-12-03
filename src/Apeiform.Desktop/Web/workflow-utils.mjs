@@ -1,3 +1,5 @@
+import { viewsForMode } from './multiview-config.mjs';
+
 function isDigitsOnly(str) {
   return /^-?(?:0|[1-9]\d{0,30})$/.test(str);
 }
@@ -268,10 +270,26 @@ export function resolveWorkflowSlots(model, selectedNodes, assetsById, schemaOve
         label: node.title || asset?.name || node.assetId.slice(0, 8),
         missing: !asset || !!asset.missing,
       });
+    } else if (node.kind === 'multiview') {
+      const byView = new Map((node.multiView?.slots ?? []).map((s) => [s.view, s]));
+      for (const view of viewsForMode(node.multiView?.mode)) {
+        const slot = byView.get(view);
+        if (!slot?.assetId) continue;
+        const asset = assetsById?.get(slot.assetId);
+        inputs.push({
+          nodeId: node.id,
+          inputKey: `${node.id}:${view}`,
+          kind: 'asset',
+          assetKind: asset?.kind ?? 'image',
+          label: `${node.title || 'MV'} · ${view}`,
+          missing: !asset || !!asset.missing,
+        });
+      }
     } else if (node.kind === 'task-output') {
       const asset = node.assetId ? assetsById?.get(node.assetId) : null;
       inputs.push({
         nodeId: node.id,
+        inputKey: node.id,
         kind: 'task-output',
         assetKind: asset?.kind ?? node.category ?? 'image',
         label: node.title || asset?.name || node.id.slice(0, 8),
@@ -301,7 +319,7 @@ export function resolveWorkflowSlots(model, selectedNodes, assetsById, schemaOve
     const defaultValue = graph[binding.node]?.inputs?.[binding.input];
     if (!chosen) {
       const mismatched = categorized && !['text', 'positive', 'negative'].includes(binding.source) &&
-        inputs.some((i) => !consumed.has(i.nodeId) && i.kind !== 'text' && i.assetKind !== binding.source &&
+        inputs.some((i) => !consumed.has(i.inputKey ?? i.nodeId) && i.kind !== 'text' && i.assetKind !== binding.source &&
           !bindings.some((other) => other.source === i.assetKind));
       let status = required ? (mismatched ? 'type-mismatch' : 'missing') : 'default';
       if (status === 'missing' || status === 'type-mismatch') {
@@ -315,10 +333,10 @@ export function resolveWorkflowSlots(model, selectedNodes, assetsById, schemaOve
       slots.push({ ...binding, required, chosen, status: 'type-mismatch', defaultValue });
       continue;
     }
-    consumed.add(chosen.nodeId);
+    consumed.add(chosen.inputKey ?? chosen.nodeId);
     slots.push({ ...binding, required, chosen, status: 'matched', defaultValue });
   }
-  const unmapped = inputs.filter((i) => !consumed.has(i.nodeId));
+  const unmapped = inputs.filter((i) => !consumed.has(i.inputKey ?? i.nodeId));
   for (const extra of unmapped) {
     errors.push({ status: 'unmapped', inputNode: extra });
   }

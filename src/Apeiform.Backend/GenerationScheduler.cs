@@ -62,8 +62,35 @@ internal sealed partial class GenerationScheduler
         ProjectSnapshot project = store.GetSnapshot();
         CanvasGraph graph = RequireCanvas(project, request.CanvasId).Graph
             ?? throw Error("invalid-selection", "Save the canvas with its generators and references before submitting.");
+        bool targetedMultiView = request.TargetMultiViewNodeId is not null || !string.IsNullOrWhiteSpace(request.TargetView);
+        if (targetedMultiView)
+        {
+            if (request.TargetMultiViewNodeId is not Guid mvId || mvId == Guid.Empty ||
+                !MultiViewCatalog.IsValidView(request.TargetView) ||
+                graph.Nodes.FirstOrDefault(n => n.Id == mvId)?.Kind != "multiview")
+            {
+                throw Error("invalid-selection", "Target multi-view node or slot is invalid.");
+            }
+        }
         GenerationTask[] canvasesTasks = all.Where(task => task.CanvasId == request.CanvasId).ToArray();
         var (generators, inputs) = FreezeSelection(project, graph, request.SelectedNodeIds, canvasesTasks);
+        if (targetedMultiView)
+        {
+            generators = generators.Select(g => g with { Generator = g.Generator! with { Count = 1 } }).ToArray();
+            if (!string.IsNullOrWhiteSpace(request.ViewPrompt))
+            {
+                string vp = request.ViewPrompt.Trim();
+                int posIdx = Array.FindIndex(inputs, i => i.Text is not null && i.TextRole != "negative");
+                if (posIdx >= 0)
+                {
+                    inputs[posIdx] = inputs[posIdx] with { Text = $"{inputs[posIdx].Text}, {vp}" };
+                }
+                else
+                {
+                    inputs = [new FrozenInput(generators[0].Id, "text", vp, TextRole: "positive", Slot: "view-prompt"), .. inputs];
+                }
+            }
+        }
         var bindings = generators.Select(generator => ValidateSettings(generator.Generator, inputs, requireAnyInput: true)).ToArray();
         if (generators.Select(node => node.Generator!.Category).Distinct().Count() != 1)
             throw Error("mixed-generators", "Select generators of one category for a submission.");
@@ -74,6 +101,15 @@ internal sealed partial class GenerationScheduler
         var tasks = generators.Select((node, order) =>
         {
             var reserved = ReserveForNode(node, status, occupied);
+            if (targetedMultiView && reserved.Length > 0)
+            {
+                reserved[0] = reserved[0] with
+                {
+                    TargetNodeId = request.TargetMultiViewNodeId,
+                    TargetSlot = request.TargetView,
+                    Label = reserved[0].Label ?? request.TargetView,
+                };
+            }
             var settings = bindings[order] is { } b && ProviderRegistry.IsWorkflow(b.Kind)
                 ? node.Generator! with { Count = reserved.Length } : node.Generator!;
             return new GenerationTask(Guid.NewGuid(), request.RequestId, project.ProjectId, request.CanvasId, node.Id,
@@ -381,6 +417,19 @@ internal sealed partial class GenerationScheduler
                 case "asset" when node.AssetId is Guid assetId:
                     AssetSnapshot asset = RequireAsset(assets, assetId);
                     inputs.Add(new FrozenInput(id, "asset", AssetId: assetId, AssetHash: asset.Sha256, AssetKind: asset.Kind));
+                    break;
+                case "multiview" when node.MultiView is { } mv:
+                    var byView = mv.Slots.ToDictionary(s => s.View, StringComparer.Ordinal);
+                    int mvAdded = 0;
+                    foreach (string viewKey in MultiViewCatalog.ViewsForMode(mv.Mode))
+                    {
+                        if (!byView.TryGetValue(viewKey, out var mvSlot) || mvSlot.AssetId is not Guid mvAssetId) continue;
+                        AssetSnapshot mvAsset = RequireAsset(assets, mvAssetId);
+                        inputs.Add(new FrozenInput(id, "asset", AssetId: mvAssetId, AssetHash: mvAsset.Sha256, AssetKind: mvAsset.Kind, Slot: viewKey));
+                        mvAdded++;
+                    }
+                    if (mvAdded == 0)
+                        throw Error("invalid-selection", "The selected multi-view node has no images in its slots.");
                     break;
                 case "group":
                     break;

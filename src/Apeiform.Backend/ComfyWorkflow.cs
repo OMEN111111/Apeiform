@@ -177,35 +177,36 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
         path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && !path.Contains(':') && Path.GetFileNameWithoutExtension(path).Length <= 160;
 
     internal sealed record SlotResolution(string Node, string Input, string Source, int Index, bool Required, bool UsedDefault,
-        Guid? InputNodeId, string? InputLabel);
+        Guid? InputNodeId, string? InputLabel, int? InputIndex = null);
 
     internal static SlotResolution[] PlanBindings(ProviderModel model, FrozenInput[] inputs)
     {
         var bindings = model.Bindings ?? [];
         bool categorized = (model.BindingVersion ?? 1) >= 2;
         bool hasNegativeBinding = bindings.Any(b => b.Source == "negative");
-        var consumed = new HashSet<Guid>();
+        var indexed = inputs.Select((input, idx) => (Input: input, Index: idx)).ToArray();
+        var consumed = new HashSet<int>();
         var planned = new List<SlotResolution>(bindings.Length);
         foreach (var binding in bindings)
         {
-            FrozenInput[] pool = binding.Source switch
+            var pool = binding.Source switch
             {
-                "positive" => inputs.Where(input => input.Text is not null && input.TextRole != "negative").ToArray(),
-                "negative" => inputs.Where(input => input.Text is not null && input.TextRole == "negative").ToArray(),
-                "text" => inputs.Where(input => input.Text is not null && (!hasNegativeBinding || input.TextRole != "negative")).ToArray(),
-                _ when categorized => inputs.Where(input => input.Text is null && (input.AssetKind ?? "image") == binding.Source).ToArray(),
-                _ => inputs.Where(input => input.Text is null).ToArray(),
+                "positive" => indexed.Where(item => item.Input.Text is not null && item.Input.TextRole != "negative").ToArray(),
+                "negative" => indexed.Where(item => item.Input.Text is not null && item.Input.TextRole == "negative").ToArray(),
+                "text" => indexed.Where(item => item.Input.Text is not null && (!hasNegativeBinding || item.Input.TextRole != "negative")).ToArray(),
+                _ when categorized => indexed.Where(item => item.Input.Text is null && (item.Input.AssetKind ?? "image") == binding.Source).ToArray(),
+                _ => indexed.Where(item => item.Input.Text is null).ToArray(),
             };
             if (binding.Index >= pool.Length)
             {
                 if (!binding.Required)
                 {
-                    planned.Add(new(binding.Node, binding.Input, binding.Source, binding.Index, false, UsedDefault: true, null, null));
+                    planned.Add(new(binding.Node, binding.Input, binding.Source, binding.Index, false, UsedDefault: true, null, null, null));
                     continue;
                 }
                 if (categorized && binding.Source is not ("text" or "positive" or "negative") &&
-                    inputs.Any(i => !consumed.Contains(i.NodeId) && i.Text is null && (i.AssetKind ?? "image") != binding.Source &&
-                        !bindings.Any(other => other.Source == (i.AssetKind ?? "image"))))
+                    indexed.Any(item => !consumed.Contains(item.Index) && item.Input.Text is null && (item.Input.AssetKind ?? "image") != binding.Source &&
+                        !bindings.Any(other => other.Source == (item.Input.AssetKind ?? "image"))))
                 {
                     throw new BackendException("workflow-input-type",
                         $"Workflow slot #{binding.Node}.{binding.Input} expects {binding.Source} #{binding.Index + 1}, which does not match the selected reference type.");
@@ -213,16 +214,16 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
                 throw new BackendException("workflow-input-missing",
                     $"Workflow slot #{binding.Node}.{binding.Input} requires {binding.Source} reference #{binding.Index + 1}.");
             }
-            var chosen = pool[binding.Index];
+            var (chosen, chosenIndex) = pool[binding.Index];
             if (binding.Source is not ("text" or "positive" or "negative") && chosen.AssetKind is { } ak && ak != binding.Source)
                 throw new BackendException("workflow-input-type",
                     $"Workflow slot #{binding.Node}.{binding.Input} expects {binding.Source}, got {ak}.");
-            consumed.Add(chosen.NodeId);
+            consumed.Add(chosenIndex);
             planned.Add(new(binding.Node, binding.Input, binding.Source, binding.Index, binding.Required, UsedDefault: false,
-                chosen.NodeId, chosen.Text is not null ? (chosen.TextRole ?? "normal") : chosen.AssetKind));
+                chosen.NodeId, chosen.Text is not null ? (chosen.TextRole ?? "normal") : chosen.AssetKind, chosenIndex));
         }
-        var extra = inputs.FirstOrDefault(input => !consumed.Contains(input.NodeId));
-        if (extra is not null)
+        var extraItem = indexed.FirstOrDefault(item => !consumed.Contains(item.Index));
+        if (extraItem.Input is { } extra)
         {
             string kindDesc = extra.Text is not null ? $"text ({extra.TextRole ?? "normal"})" : (extra.AssetKind ?? extra.Kind);
             throw new BackendException("workflow-input-unmapped",
@@ -270,12 +271,11 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
         Func<ProviderSource, string, Guid, int, CancellationToken, Task<JsonNode?>> upload, CancellationToken token)
     {
         var planned = PlanBindings(model, task.Inputs);
-        var inputMap = task.Inputs.ToDictionary(input => input.NodeId);
-        var uploaded = new Dictionary<(Guid, string), JsonNode?>();
+        var uploaded = new Dictionary<(int, string), JsonNode?>();
         var slotTrace = new JsonArray();
         foreach (var slot in planned)
         {
-            if (slot.UsedDefault || slot.InputNodeId is not Guid inputId)
+            if (slot.UsedDefault || slot.InputIndex is not int inputIdx)
             {
                 slotTrace.Add(new JsonObject
                 {
@@ -289,13 +289,13 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
                 });
                 continue;
             }
-            var input = inputMap[inputId];
+            var input = task.Inputs[inputIdx];
             JsonNode? value;
             if (input.Text is { } prompt) value = JsonValue.Create(prompt);
-            else if (!uploaded.TryGetValue((input.NodeId, slot.Source), out value))
+            else if (!uploaded.TryGetValue((inputIdx, slot.Source), out value))
             {
                 value = await upload(open(input, token), slot.Source, task.TaskId, slot.Index, token).ConfigureAwait(false);
-                uploaded.Add((input.NodeId, slot.Source), value);
+                uploaded.Add((inputIdx, slot.Source), value);
             }
             graph[slot.Node]!["inputs"]![slot.Input] = value?.DeepClone();
             slotTrace.Add(new JsonObject

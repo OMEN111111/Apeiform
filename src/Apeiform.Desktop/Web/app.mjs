@@ -2,6 +2,10 @@ import { desktopEvents, request, requestWithFiles } from './bridge.mjs';
 import { createCanvasEditor } from './canvas-editor.mjs';
 import { canvasGraph } from './canvas-model.mjs';
 import { applyLanguage, translate } from './locale.mjs';
+import {
+  clearMultiViewSlotData, defaultMultiViewData, filledMultiViewSlots,
+  MODE1_VIEWS, setMultiViewSlot, viewPromptFor, viewsForMode,
+} from './multiview-config.mjs';
 import { createProvidersPane } from './providers-pane.mjs';
 import { createNodeEditor, newCanvasNode, nodeControlZoom } from './node-editor.mjs';
 import { createTasksPane } from './tasks-pane.mjs';
@@ -32,6 +36,8 @@ let contextWorldPoint = null;
 let hoveredAssetId = null;
 let refreshNodeControls = false;
 let chosenNodes = [], canUndo = false, canRedo = false;
+const syncedMultiViewOutputs = new Set();
+let syncingMvQueue = false;
 const canEdit = () => !!state.draft && !state.working && !state.conflict;
 const taskScope = () => state.project && state.selectedCanvas ? {
   manifestPath: state.project.manifestPath, canvasId: state.selectedCanvas,
@@ -48,6 +54,7 @@ const editor = createCanvasEditor({
       if (ok && firstNode) editor.reveal(firstNode, nodeControlZoom);
     });
   },
+  onAssignMultiViewSlot: assignMultiViewSlot,
   onChange: syncGraph, onFrame: (frame) => {
     const controls = nodeEditor.draw(frame, refreshNodeControls);
     refreshNodeControls = false;
@@ -65,7 +72,11 @@ const editor = createCanvasEditor({
 });
 const tasks = createTasksPane({
   byId, text: t, element, call, run, scope: taskScope, busy: () => state.working,
-  onTasks: (next) => { editor.setTasks(next); renderCanvasState(); },
+  onTasks: (next) => {
+    editor.setTasks(next);
+    renderCanvasState();
+    void syncMultiViewOutputs(next);
+  },
   onShow: () => setAssetsVisible(false),
   onLocate: locateTask, onRestore: restoreTaskInputs, canRun: (task) => providers.canRun(task.provider), openDialog,
 });
@@ -81,7 +92,13 @@ const modelViewport = createModelViewportEngine({
 const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
   getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode,
   getSelection: () => chosenNodes, getAssets: () => state.assetsById,
-  getTasks: () => tasks.tasks(), modelViewport, onOpenNodeHistory: openNodeHistory });
+  getTasks: () => tasks.tasks(), modelViewport, onOpenNodeHistory: openNodeHistory,
+  onAssignMultiViewSlot: assignMultiViewSlot,
+  onDropFileToMultiViewSlot: (mvNodeId, viewKey, files) => {
+    if (!canEdit()) return;
+    void run(() => handleDropFilesToMultiViewSlot(mvNodeId, viewKey, files));
+  },
+  onClearMultiViewSlot: clearMultiViewSlot });
 
 function mergeImportedProject(project) {
   state.project = project;
@@ -269,6 +286,7 @@ async function run(action) {
 }
 
 function selectCanvas(id) {
+  syncedMultiViewOutputs.clear();
   state.selectedCanvas = id;
   const canvas = current();
   const graph = canvasGraph(canvas);
@@ -375,7 +393,16 @@ function hideAssetTooltip() {
 }
 
 function linkedAssets(graph) {
-  return new Set(graph.nodes.filter((node) => node.kind === 'asset' && node.assetId).map(({ assetId }) => assetId));
+  const ids = new Set();
+  for (const node of graph.nodes) {
+    if (node.kind === 'asset' && node.assetId) ids.add(node.assetId);
+    if (node.kind === 'multiview') {
+      for (const slot of node.multiView?.slots ?? []) {
+        if (slot?.assetId) ids.add(slot.assetId);
+      }
+    }
+  }
+  return ids;
 }
 
 function syncGraph(graph) {
@@ -800,11 +827,13 @@ function chooseDropImportMode(externalItems) {
   });
 }
 
-async function handleDropFiles(files, world) {
-  if (!state.project || !state.draft || state.conflict) return null;
+async function resolveAndImportFiles(files, kindFilter = null) {
+  if (!state.project || !state.draft || state.conflict) return [];
   const resolved = await requestWithFiles('desktop.resolveDroppedFiles', null, files);
-  const supported = (resolved ?? []).filter((item) => item?.supported && item?.kind);
-  if (!supported.length) throw new Error(t('dropUnsupported'));
+  const supported = (resolved ?? []).filter((item) => item?.supported && item?.kind && (!kindFilter || kindFilter(item.kind)));
+  if (!supported.length) {
+    throw new Error(kindFilter ? t('mvNeedImageOnly') : t('dropUnsupported'));
+  }
 
   const projectRoot = state.project.manifestPath.replace(/[\\/][^\\/]+$/, '').toLowerCase();
   const findExisting = (item) => {
@@ -822,15 +851,15 @@ async function handleDropFiles(files, world) {
   const externalItems = pending.filter((item) => !item.insideProject);
   if (externalItems.length) {
     externalMode = await chooseDropImportMode(externalItems);
-    if (!externalMode) return;
+    if (!externalMode) return null;
   }
 
   await save();
-  const assetsToPlace = [];
+  const resultAssets = [];
   for (const item of supported) {
     const existing = findExisting(item);
     if (existing) {
-      assetsToPlace.push(existing);
+      resultAssets.push(existing);
       continue;
     }
     const mode = item.insideProject ? 'reference' : externalMode;
@@ -841,9 +870,14 @@ async function handleDropFiles(files, world) {
       mode,
     });
     mergeImportedProject(imported.project);
-    assetsToPlace.push(imported.asset);
+    resultAssets.push(imported.asset);
   }
+  return resultAssets;
+}
 
+async function handleDropFiles(files, world) {
+  const assetsToPlace = await resolveAndImportFiles(files);
+  if (!assetsToPlace?.length) return null;
   const created = assetsToPlace.map((asset, idx) => ({
     id: crypto.randomUUID(),
     kind: 'asset',
@@ -857,7 +891,188 @@ async function handleDropFiles(files, world) {
   return created[0] ?? null;
 }
 
+function assignMultiViewSlot(mvNodeId, viewKey, assetId, taskId = null) {
+  if (!canEdit()) return false;
+  const node = editor.nodes().get(mvNodeId);
+  const asset = state.assetsById.get(assetId);
+  if (!node || node.kind !== 'multiview' || !asset || asset.missing) return false;
+  if (!['image', 'mask'].includes(asset.kind)) {
+    showError(new Error(t('mvNeedImageOnly')));
+    return false;
+  }
+  const nextMv = setMultiViewSlot(node.multiView, viewKey, assetId, taskId);
+  const patch = { multiView: nextMv };
+  if (nextMv.mode === 'mode2') {
+    if (node.width < 480) patch.width = 480;
+    if (node.height < 360) patch.height = 360;
+  }
+  editor.updateNode(mvNodeId, patch);
+  return true;
+}
+
+function clearMultiViewSlot(mvNodeId, viewKey) {
+  if (!canEdit()) return;
+  const node = editor.nodes().get(mvNodeId);
+  if (!node || node.kind !== 'multiview') return;
+  editor.updateNode(mvNodeId, { multiView: clearMultiViewSlotData(node.multiView, viewKey) });
+}
+
+async function handleDropFilesToMultiViewSlot(mvNodeId, viewKey, files) {
+  const assetsToAssign = await resolveAndImportFiles(files, (kind) => ['image', 'mask'].includes(kind));
+  if (!assetsToAssign?.length) return;
+  const node = editor.nodes().get(mvNodeId);
+  if (!node || node.kind !== 'multiview') return;
+  const nextMv = setMultiViewSlot(node.multiView, viewKey, assetsToAssign[0].assetId, null);
+  const patch = { multiView: nextMv };
+  if (nextMv.mode === 'mode2') {
+    if (node.width < 480) patch.width = 480;
+    if (node.height < 360) patch.height = 360;
+  }
+  const latest = editor.nodes().get(mvNodeId);
+  if (latest) {
+    // Update via commit if run() lock is active during import
+    const { nodes } = state.draft.graph;
+    const idx = nodes.findIndex((n) => n.id === mvNodeId);
+    if (idx >= 0) {
+      const updatedNodes = nodes.map((n) => (n.id === mvNodeId ? { ...n, ...patch } : n));
+      const nextGraph = { ...state.draft.graph, nodes: updatedNodes };
+      state.draft.graph = nextGraph;
+      state.draft.assetIds = linkedAssets(nextGraph);
+      editor.bind(`${state.project.manifestPath}\n${current().canvasId}`, nextGraph, state.project.assets ?? []);
+      renderCanvasState();
+      draftChanged();
+    }
+  }
+}
+
+async function syncMultiViewOutputs(taskList) {
+  if (!state.project || !state.draft || syncingMvQueue) return;
+  const pendingAssigns = [];
+  for (const task of taskList ?? []) {
+    if (task.status !== 'succeeded' && task.status !== 'partial') continue;
+    for (const out of task.outputs ?? []) {
+      if (!out.targetNodeId || !out.targetSlot || !out.assetId) continue;
+      const sig = `${task.taskId}:${out.targetSlot}`;
+      if (syncedMultiViewOutputs.has(sig)) continue;
+      const target = editor.nodes().get(out.targetNodeId);
+      if (!target || target.kind !== 'multiview') continue;
+      pendingAssigns.push({ sig, targetNodeId: out.targetNodeId, targetSlot: out.targetSlot, assetId: out.assetId, taskId: task.taskId });
+    }
+  }
+  if (!pendingAssigns.length) return;
+  syncingMvQueue = true;
+  try {
+    const needsRefresh = pendingAssigns.some((p) => !state.assetsById.has(p.assetId));
+    if (needsRefresh) {
+      const refreshed = await call('projects.open', { manifestPath: state.project.manifestPath });
+      mergeImportedProject(refreshed);
+    }
+    if (!canEdit()) return;
+    for (const item of pendingAssigns) {
+      if (assignMultiViewSlot(item.targetNodeId, item.targetSlot, item.assetId, item.taskId)) {
+        syncedMultiViewOutputs.add(item.sig);
+      }
+    }
+  } finally {
+    syncingMvQueue = false;
+  }
+}
+
+function openMultiViewNodeHistory(node) {
+  const body = byId('node-history-body');
+  const filled = filledMultiViewSlots(node.multiView);
+  const taskById = new Map((tasks.tasks() ?? []).map((task) => [task.taskId, task]));
+  const expSec = element('section', 'history-section');
+  expSec.append(element('h3', '', `${t('mvHistoryViews')} (${filled.length})`));
+  const expList = element('div', 'history-export-list');
+  const exportables = [];
+
+  const exportImagesToCanvas = (items) => {
+    if (!canEdit() || !items.length) return;
+    const baseX = Math.round(node.x + node.width + 32);
+    let cursorY = Math.round(node.y);
+    const created = [];
+    for (const payload of items) {
+      created.push({ id: crypto.randomUUID(), x: baseX, y: cursorY, width: 224, height: 164, ...payload });
+      cursorY += 186;
+    }
+    editor.addNodes(created, created.map((n) => n.id));
+    if (created[0]) editor.reveal(created[0], nodeControlZoom);
+    byId('notice').dataset.kind = 'info';
+    byId('notice-message').textContent = `${t('historyExportedCount')} (${created.length})`;
+    byId('notice').hidden = false;
+  };
+
+  for (const slot of filled) {
+    const asset = state.assetsById.get(slot.assetId);
+    const available = !!asset && !asset.missing;
+    const slotTask = slot.taskId ? taskById.get(slot.taskId) : null;
+    const viewLabel = t(`mvSlot_${slot.view}`);
+    const payload = { kind: 'asset', assetId: slot.assetId, title: `${viewLabel}${asset ? ` · ${asset.name}` : ''}` };
+
+    const row = element('div', 'history-export-item');
+    const cb = element('input');
+    cb.type = 'checkbox';
+    cb.checked = available;
+    cb.disabled = !available;
+
+    const main = element('div', 'history-export-main');
+    const head = element('div', 'history-export-head');
+    if (available) {
+      const thumb = element('img', 'history-export-thumb');
+      thumb.alt = viewLabel;
+      thumb.crossOrigin = 'anonymous';
+      thumb.src = `https://media.apeiform.local.invalid/${asset.assetId}${asset.sha256 ? `?v=${encodeURIComponent(asset.sha256)}` : ''}`;
+      head.append(thumb);
+    }
+    head.append(element('strong', '', `${viewLabel} · ${asset?.name ?? t('historyAssetUnavailable')}`));
+    main.append(head);
+
+    if (asset || slotTask) {
+      const infoParts = [];
+      if (asset) {
+        if (assetDimensions.has(asset.assetId)) infoParts.push(assetDimensions.get(asset.assetId));
+        infoParts.push(formatFileSize(asset.sizeBytes));
+        infoParts.push(asset.storageMode === 'reference' ? t('storageReferenceFull') : t('storageCloneFull'));
+      }
+      if (slotTask) {
+        const s = slotTask.settings ?? {};
+        const ch = s.channel === 'local-simulation' ? t('simulation') : (s.providerId || s.channel || '');
+        if (ch || s.model) infoParts.push(`${ch}${s.model ? ` / ${s.model}` : ''}`);
+      }
+      if (infoParts.length) main.append(element('div', 'history-export-snippet', infoParts.join(' · ')));
+    }
+
+    const singleBtn = element('button', 'secondary', t('mvExtractImage'));
+    singleBtn.type = 'button';
+    singleBtn.disabled = !canEdit() || !available;
+    singleBtn.addEventListener('click', () => exportImagesToCanvas([payload]));
+
+    row.append(cb, main, singleBtn);
+    expList.append(row);
+    exportables.push({ cb, payload });
+  }
+
+  expSec.append(expList);
+  body.replaceChildren(expSec);
+  byId('history-select-all').onclick = () => { for (const item of exportables) { if (!item.cb.disabled) item.cb.checked = true; } };
+  byId('history-select-none').onclick = () => { for (const item of exportables) item.cb.checked = false; };
+  const exportBtn = byId('history-export-selected');
+  exportBtn.disabled = !canEdit();
+  exportBtn.onclick = () => {
+    const chosen = exportables.filter((item) => item.cb.checked && !item.cb.disabled).map((item) => item.payload);
+    if (!chosen.length) return;
+    exportImagesToCanvas(chosen);
+    byId('node-history-dialog').close();
+  };
+  openDialog('node-history-dialog');
+}
+
 function openNodeHistory(node, task, asset) {
+  if (node?.kind === 'multiview') {
+    openMultiViewNodeHistory(node);
+    return;
+  }
   if (!task) return;
   const body = byId('node-history-body');
   const sections = [];
@@ -1133,6 +1348,83 @@ async function submitSelection() {
   if (new Set(generators.map((node) => node.generator?.category)).size > 1) throw new Error(t('mismatchGenerators'));
   if (generators.some((node) => !node.generator?.model)) throw new Error(t('modelNeeded'));
   if (nodes.some((node) => node?.kind === 'asset' && !node.assetId)) throw new Error(t('chooseProjectAsset'));
+  for (const mv of nodes.filter((node) => node?.kind === 'multiview')) {
+    if (!filledMultiViewSlots(mv.multiView).length) throw new Error(t('mvNoFilledSlots'));
+  }
+
+  const mvGen = generators.length === 1 && generators[0].multiViewGen ? generators[0] : null;
+  if (mvGen) {
+    const chosenViews = viewsForMode(mvGen.multiViewGen.mode).filter((v) => mvGen.multiViewGen.views?.includes(v));
+    if (!chosenViews.length) throw new Error(t('mvNeedViews'));
+    if (mvGen.generator.channel === 'provider' && mvGen.generator.providerId) {
+      const prof = providers.available('image').find((p) => p.id === mvGen.generator.providerId);
+      const model = prof?.models?.find((m) => m.id === mvGen.generator.model);
+      if (model?.workflow) {
+        const previewNodes = nodes.some((n) => n?.kind === 'text' && n.textRole !== 'negative')
+          ? nodes
+          : [...nodes, { id: 'mv-view-prompt', kind: 'text', text: 'orthographic view', textRole: 'positive' }];
+        const plan = resolveWorkflowSlots(model, previewNodes, state.assetsById);
+        if (plan.errors.length) {
+          const first = plan.errors[0];
+          if (first.status === 'unmapped') throw new Error(`${t('wfUnmappedInput')}: ${first.inputNode.label}`);
+          const kk = first.status === 'type-mismatch' ? 'wfSlotMismatch' : 'wfSlotMissing';
+          throw new Error(`${t(kk)}: #${first.node}.${first.input} (${first.source} #${first.index + 1})`);
+        }
+      }
+    }
+    let targetMv = nodes.find((node) => node?.kind === 'multiview')
+      ?? (mvGen.multiViewGen.targetNodeId ? editor.nodes().get(mvGen.multiViewGen.targetNodeId) : null);
+    const neededMode = chosenViews.some((v) => !MODE1_VIEWS.includes(v)) || mvGen.multiViewGen.mode === 'mode2' ? 'mode2' : 'mode1';
+    if (!targetMv || targetMv.kind !== 'multiview') {
+      const mvW = neededMode === 'mode2' ? 480 : 340;
+      const mvH = 372;
+      targetMv = {
+        id: crypto.randomUUID(),
+        kind: 'multiview',
+        x: Math.round(mvGen.x + mvGen.width + 48),
+        y: Math.round(mvGen.y),
+        width: mvW,
+        height: mvH,
+        multiView: defaultMultiViewData(neededMode),
+      };
+      const updatedGen = { ...mvGen, multiViewGen: { ...mvGen.multiViewGen, targetNodeId: targetMv.id } };
+      const nextNodes = state.draft.graph.nodes.map((n) => (n.id === mvGen.id ? updatedGen : n)).concat(targetMv);
+      const nextGraph = { ...state.draft.graph, nodes: nextNodes };
+      state.draft.graph = nextGraph;
+      state.draft.assetIds = linkedAssets(nextGraph);
+      editor.bind(`${state.project.manifestPath}\n${current().canvasId}`, nextGraph, state.project.assets ?? []);
+      renderCanvasState();
+    } else if (neededMode === 'mode2' && targetMv.multiView?.mode !== 'mode2') {
+      const upgraded = {
+        ...targetMv,
+        width: Math.max(targetMv.width, 480),
+        height: Math.max(targetMv.height, 360),
+        multiView: { mode: 'mode2', slots: viewsForMode('mode2').map((view) => targetMv.multiView?.slots?.find((s) => s.view === view) ?? { view, assetId: null, taskId: null }) },
+      };
+      const nextNodes = state.draft.graph.nodes.map((n) => (n.id === targetMv.id ? upgraded : n));
+      const nextGraph = { ...state.draft.graph, nodes: nextNodes };
+      state.draft.graph = nextGraph;
+      editor.bind(`${state.project.manifestPath}\n${current().canvasId}`, nextGraph, state.project.assets ?? []);
+    }
+    const submitIds = ids.filter((id) => id !== targetMv.id);
+    await save();
+    const allIssued = [];
+    for (const viewKey of chosenViews) {
+      const issued = await call('tasks.submit', {
+        ...taskScope(),
+        requestId: crypto.randomUUID(),
+        selectedNodeIds: submitIds,
+        targetMultiViewNodeId: targetMv.id,
+        targetView: viewKey,
+        viewPrompt: viewPromptFor(viewKey),
+      });
+      allIssued.push(...issued);
+    }
+    tasks.ingest(allIssued);
+    tasks.show(true);
+    return;
+  }
+
   for (const gen of generators) {
     if (gen.generator.channel !== 'provider' || !gen.generator.providerId) continue;
     const prof = providers.available(gen.generator.category).find((p) => p.id === gen.generator.providerId);

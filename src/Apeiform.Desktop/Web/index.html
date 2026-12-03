@@ -75,6 +75,16 @@
                 <select data-node-control="asset" data-label="projectAsset"></select>
                 <p data-node-control="asset-hint" class="subtle" data-i18n="importThroughAssets" hidden></p>
               </div>
+              <div data-node-control="multiview-fields" class="mv-node-body" hidden>
+                <div class="mv-node-bar">
+                  <select data-node-control="mv-mode" data-label="mvModeSelect">
+                    <option value="mode1" data-i18n="mvMode1"></option>
+                    <option value="mode2" data-i18n="mvMode2"></option>
+                  </select>
+                  <span data-node-control="mv-count" class="subtle mv-count-badge"></span>
+                </div>
+                <div data-node-control="mv-net" class="mv-net-grid" data-mode="mode1"></div>
+              </div>
               <div data-node-control="generator-fields" class="node-fields">
                 <div class="node-field-pair">
                   <label><span data-i18n="channel"></span><select data-node-control="channel"></select></label>
@@ -83,6 +93,17 @@
                 <div class="node-field-pair">
                   <label data-node-control="count-label"><span data-i18n="count"></span><input data-node-control="count" type="number" min="1" max="8" step="1" required></label>
                   <label data-node-control="scenario-label"><span data-i18n="scenario"></span><select data-node-control="scenario"></select></label>
+                </div>
+                <div data-node-control="mv-gen-panel" class="mv-gen-panel" hidden>
+                  <div class="mv-gen-bar">
+                    <select data-node-control="mv-gen-mode" data-label="mvModeSelect">
+                      <option value="mode1" data-i18n="mvMode1"></option>
+                      <option value="mode2" data-i18n="mvMode2"></option>
+                    </select>
+                    <button type="button" class="quiet" data-node-control="mv-gen-all" data-i18n="selectAll"></button>
+                    <button type="button" class="quiet" data-node-control="mv-gen-none" data-i18n="selectNone"></button>
+                  </div>
+                  <div data-node-control="mv-gen-views" class="mv-gen-views"></div>
                 </div>
                 <p data-node-control="workflow-endpoint-summary" class="subtle workflow-endpoint-note" hidden></p>
                 <div data-node-control="image-params" class="node-field-pair image-params-grid" hidden>
@@ -173,7 +194,9 @@
         <div id="node-picker" class="node-choices" data-canvas-control role="group" data-label="addNode" hidden>
           <button type="button" class="quiet" data-add-kind="text" data-i18n="node-text"></button>
           <button type="button" class="quiet" data-add-kind="asset" data-i18n="node-asset"></button>
+          <button type="button" class="quiet" data-add-kind="multiview" data-i18n="node-multiview"></button>
           <button type="button" class="quiet" data-add-kind="image" data-i18n="generator-image"></button>
+          <button type="button" class="quiet" data-add-kind="multiview-gen" data-i18n="generator-multiview"></button>
           <button type="button" class="quiet" data-add-kind="model" data-i18n="generator-model"></button>
           <button type="button" class="quiet" data-add-kind="video" data-i18n="generator-video"></button>
           <section id="registered-workflows" class="registered-workflows" hidden>

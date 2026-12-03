@@ -198,7 +198,7 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
         ? text(state ? `status-${state}` : 'node-task-output')
         : node.kind === 'asset' && kind ? text(`kind${kind[0].toUpperCase() + kind.slice(1)}`)
           : text(node.kind === 'generator' ? (node.generator?.providerId ? 'channel' : 'simulation') : `node-${node.kind}`);
-      const title = node.title || asset?.name || (node.kind === 'generator' ? text(`generator-${kind}`)
+      const title = node.title || asset?.name || (node.kind === 'generator' ? text(node.multiViewGen ? 'generator-multiview' : `generator-${kind}`)
         : node.kind === 'task-output' ? text(`kind${kind ? kind[0].toUpperCase() + kind.slice(1) : 'Image'}`)
           : text(`node-${node.kind}`));
       const inset = Math.min(12, w * .12);

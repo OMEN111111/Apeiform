@@ -29,6 +29,20 @@ export function sceneFrom(graph, tasks) {
     }
     for (const output of task.outputs) {
       if (hidden.has(output.nodeId)) continue;
+      if (output.targetNodeId && output.targetSlot) {
+        if (nodes.has(output.targetNodeId)) {
+          const inputIds = new Set();
+          for (const input of task.inputs) {
+            if (input.nodeId === output.targetNodeId) continue;
+            inputIds.add(input.nodeId);
+            edges.push({ from: input.nodeId, to: output.targetNodeId, kind: input.kind === 'text' ? 'text' : 'reference' });
+          }
+          if (task.generatorId && !inputIds.has(task.generatorId)) {
+            edges.push({ from: task.generatorId, to: output.targetNodeId, kind: 'generator' });
+          }
+        }
+        continue;
+      }
       const existing = nodes.get(output.nodeId);
       const baseName = output.label || (output.sourceNode ? `#${output.sourceNode}` : null);
       const multiSuffix = output.sourceNode && (countsBySource.get(output.sourceNode) ?? 0) > 1 && output.outputIndex != null
