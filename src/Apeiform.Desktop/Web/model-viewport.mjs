@@ -596,6 +596,8 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
   const gl = offscreen.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true, alpha: false });
   const cache = new Map();
   const textureOverrides = new Map();
+  const thumbCache = new Map();
+  let thumbQueue = Promise.resolve();
   let programs = null;
   let gridVao = null;
 
@@ -948,16 +950,35 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       }
     }
     gl.bindVertexArray(null);
+    gl.flush();
+    ctx2d.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
     ctx2d.drawImage(offscreen, 0, 0, w, h, 0, 0, targetCanvas.width, targetCanvas.height);
   }
 
-  function bindOrbitControls(element, canvas, getGpu, viewState, maxDim = 1536) {
-    let drag = null;
+  function bindOrbitControls(element, canvas, getGpu, viewState, maxDim = 1536, onStateChange = null) {
+    let drag = null, rafId = 0, rendering = false, dirty = false;
     const render = async () => {
       const gpu = getGpu();
       if (!gpu) return;
-      const tex = viewState.previewTextureAssetId ? await getPreviewTexture(viewState.previewTextureAssetId) : null;
-      await renderToTarget(canvas, gpu, viewState, tex, maxDim);
+      if (rendering) { dirty = true; return; }
+      rendering = true;
+      try {
+        const tex = viewState.previewTextureAssetId ? await getPreviewTexture(viewState.previewTextureAssetId) : null;
+        await renderToTarget(canvas, gpu, viewState, tex, maxDim);
+      } finally {
+        rendering = false;
+        if (dirty) {
+          dirty = false;
+          scheduleRender();
+        }
+      }
+    };
+    const scheduleRender = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        void render();
+      });
     };
     const actionFor = (e) => {
       const km = getKeymap?.() || 'maya';
@@ -980,6 +1001,11 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       return null;
     };
 
+    const detachWindowDrag = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
     const onDown = (e) => {
       if (e.target instanceof Element && e.target.closest('.model-viewport-toolbar')) return;
       const action = actionFor(e);
@@ -987,12 +1013,17 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
       e.preventDefault();
       e.stopPropagation();
       drag = { pointerId: e.pointerId, action, x: e.clientX, y: e.clientY };
-      element.setPointerCapture?.(e.pointerId);
+      try { element.setPointerCapture?.(e.pointerId); } catch {}
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
       element.focus?.({ preventScroll: true });
     };
     const onMove = (e) => {
       if (!drag || drag.pointerId !== e.pointerId) return;
+      e.stopPropagation();
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (dx === 0 && dy === 0) return;
       drag.x = e.clientX; drag.y = e.clientY;
       const gpu = getGpu();
       const rad = gpu?.radius || 1;
@@ -1011,40 +1042,40 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         viewState.distanceFactor = Math.max(0.5, Math.min(10, viewState.distanceFactor * Math.exp(dy * 0.008)));
       }
       onStateChange?.();
-      void render();
+      scheduleRender();
     };
     const onUp = (e) => {
-      if (drag?.pointerId === e.pointerId) drag = null;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      try { element.releasePointerCapture?.(e.pointerId); } catch {}
+      drag = null;
+      detachWindowDrag();
     };
     const onWheel = (e) => {
       e.preventDefault();
       e.stopPropagation();
       viewState.distanceFactor = Math.max(0.5, Math.min(10, viewState.distanceFactor * Math.exp(e.deltaY * 0.0012)));
       onStateChange?.();
-      void render();
+      scheduleRender();
     };
     const onKeyDown = (e) => {
       if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         Object.assign(viewState, { yaw: 0.55, pitch: 0.32, distanceFactor: 2.75, pan: [0, 0, 0] });
         onStateChange?.();
-        void render();
+        scheduleRender();
       }
     };
 
     element.addEventListener('pointerdown', onDown);
-    element.addEventListener('pointermove', onMove);
-    element.addEventListener('pointerup', onUp);
-    element.addEventListener('pointercancel', onUp);
     element.addEventListener('wheel', onWheel, { passive: false });
     element.addEventListener('keydown', onKeyDown);
     return {
       render,
       destroy() {
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        drag = null;
+        detachWindowDrag();
         element.removeEventListener('pointerdown', onDown);
-        element.removeEventListener('pointermove', onMove);
-        element.removeEventListener('pointerup', onUp);
-        element.removeEventListener('pointercancel', onUp);
         element.removeEventListener('wheel', onWheel);
         element.removeEventListener('keydown', onKeyDown);
       },
@@ -1186,5 +1217,28 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     };
   }
 
-  return { mountCardViewport, mountDialogViewport, loadAssetEntry };
+  function renderThumbnail(asset, size = 192) {
+    if (!asset?.assetId || !gl || !programs) return Promise.resolve(null);
+    const key = `${asset.assetId}:${asset.sha256 ?? asset.sizeBytes ?? ''}:${asset.missing ? 1 : 0}:${asset.changedOnDisk ? 1 : 0}`;
+    if (thumbCache.has(key)) return thumbCache.get(key);
+    const task = thumbQueue.then(async () => {
+      try {
+        const entry = await loadAssetEntry(asset);
+        if (!entry?.gpu || !gl || !programs) return null;
+        const scratch = document.createElement('canvas');
+        scratch.width = size;
+        scratch.height = size;
+        const thumbState = { ...defaultModelViewState(), yaw: 0.62, pitch: 0.34, distanceFactor: 2.55, bgMode: 'solid' };
+        await renderToTarget(scratch, entry.gpu, thumbState, null, size);
+        return scratch.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    });
+    thumbQueue = task.catch(() => null);
+    thumbCache.set(key, task);
+    return task;
+  }
+
+  return { mountCardViewport, mountDialogViewport, loadAssetEntry, renderThumbnail };
 }

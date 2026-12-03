@@ -22,6 +22,7 @@ internal sealed partial class MainWindow : Form
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim connectGate = new(1);
     private readonly HashSet<string> openable = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> authorizedDropPaths = new(StringComparer.OrdinalIgnoreCase);
     private BackendClient? backend;
     private string? pickedDirectory;
     private string? pickedAsset;
@@ -134,7 +135,7 @@ internal sealed partial class MainWindow : Form
         {
             if (call.Version != BridgeVersion)
                 throw new BridgeException("protocol_version", "Unsupported desktop bridge version.");
-            var result = await DispatchAsync(call);
+            var result = await DispatchAsync(call, args.AdditionalObjects);
             Post(new { version = BridgeVersion, call.Id, ok = true, result });
         }
         catch (BridgeException error)

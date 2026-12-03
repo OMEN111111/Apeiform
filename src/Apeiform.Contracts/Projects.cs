@@ -6,7 +6,8 @@ public sealed record ProjectSnapshot(Guid ProjectId, string Name, string Manifes
 public sealed record CanvasSnapshot(Guid CanvasId, string Name, long Revision, Guid[] AssetIds, CanvasGraph? Graph = null);
 
 public sealed record AssetSnapshot(Guid AssetId, string Kind, string Name, string RelativePath,
-    string Sha256, long SizeBytes, bool ChangedOnDisk = false, bool Missing = false);
+    string Sha256, long SizeBytes, bool ChangedOnDisk = false, bool Missing = false,
+    string StorageMode = "clone", string? ExternalPath = null);
 
 public sealed record CreateProjectRequest(string Directory, string Name);
 
@@ -17,7 +18,7 @@ public sealed record CreateCanvasRequest(string ManifestPath, string Name);
 public sealed record SaveCanvasRequest(string ManifestPath, Guid CanvasId, long ExpectedRevision,
     string Name, Guid[] AssetIds, CanvasGraph? Graph = null);
 
-public sealed record ImportAssetRequest(string ManifestPath, string SourcePath, string Kind);
+public sealed record ImportAssetRequest(string ManifestPath, string SourcePath, string Kind, string Mode = "clone");
 
 public sealed record ImportAssetBytesRequest(string ManifestPath, string Kind, string FileName, string DataBase64);
 

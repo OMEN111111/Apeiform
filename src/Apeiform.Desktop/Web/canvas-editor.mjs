@@ -11,7 +11,7 @@ const rounded = (value) => Math.round(value * 10) / 10;
 const editableTarget = (target) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable=true]');
 const canvasControl = (target) => target instanceof Element && target.closest('[data-canvas-control]');
 const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
-const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"]');
+const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"], .node-history-fab');
 const resizeHandle = (target) => target instanceof Element && !!target.closest('[data-node-control="resize"]');
 
 function isCardScrollbar(event) {
@@ -28,7 +28,7 @@ function isCardScrollbar(event) {
 }
 const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], group: [180, 90] };
 
-export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu }) {
+export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles }) {
   const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
   const undoStack = [], redoStack = [];
   let graph = canvasGraph();
@@ -37,6 +37,8 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   let gesture, transientView, preview, box;
   let space = false, lastEdit = null;
   let cursor = null, hovering = false;
+  let clipboard = null;
+  let dragDepth = 0;
 
   function announce() {
     onSelection(selected.map((id) => scene.nodes.get(id)).filter(Boolean), undoStack.length > 0, redoStack.length > 0);
@@ -156,6 +158,87 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     commit(removeNodes(graph, scene, ids));
   }
 
+  function cloneNodeForClipboard(node, validGroupIds) {
+    if (node.kind === 'task-output') {
+      if (!node.assetId) return null;
+      return {
+        sourceId: node.id,
+        kind: 'asset',
+        x: node.x, y: node.y, width: node.width, height: node.height,
+        assetId: node.assetId,
+        ...(node.title ? { title: node.title } : {}),
+        ...(node.groupId && validGroupIds.has(node.groupId) ? { groupId: node.groupId } : {}),
+      };
+    }
+    const copy = {
+      sourceId: node.id,
+      kind: node.kind,
+      x: node.x, y: node.y, width: node.width, height: node.height,
+      ...(node.title ? { title: node.title } : {}),
+      ...(node.text !== undefined && node.text !== null ? { text: node.text } : {}),
+      ...(node.textRole ? { textRole: node.textRole } : {}),
+      ...(node.assetId ? { assetId: node.assetId } : {}),
+      ...(node.groupId && validGroupIds.has(node.groupId) ? { groupId: node.groupId } : {}),
+      ...(node.collapsed ? { collapsed: true } : {}),
+      ...(node.generator ? { generator: JSON.parse(JSON.stringify(node.generator)) } : {}),
+    };
+    return copy;
+  }
+
+  function copySelection(ids = selected) {
+    if (!ids.length) return 0;
+    const allIds = descendants(scene, ids);
+    const items = [];
+    for (const id of allIds) {
+      const node = scene.nodes.get(id);
+      if (!node) continue;
+      if (node.kind === 'task-output' && !node.assetId) continue;
+      items.push(node);
+    }
+    if (!items.length) return 0;
+    const validIds = new Set(items.map((n) => n.id));
+    const cloned = items.map((n) => cloneNodeForClipboard(n, validIds)).filter(Boolean);
+    if (!cloned.length) return 0;
+    let minX = Infinity, minY = Infinity;
+    for (const item of cloned) {
+      minX = Math.min(minX, item.x);
+      minY = Math.min(minY, item.y);
+    }
+    clipboard = { nodes: cloned, origin: { x: minX, y: minY }, pasteCount: 0 };
+    return cloned.length;
+  }
+
+  function cutSelection(ids = selected) {
+    if (!canEdit()) return 0;
+    const count = copySelection(ids);
+    if (count > 0) erase(ids);
+    return count;
+  }
+
+  function pasteSelection(targetWorld = null) {
+    if (!canEdit() || !clipboard?.nodes?.length) return [];
+    let dx, dy;
+    if (targetWorld) {
+      dx = rounded(targetWorld.x - clipboard.origin.x);
+      dy = rounded(targetWorld.y - clipboard.origin.y);
+    } else {
+      clipboard.pasteCount += 1;
+      dx = 32 * clipboard.pasteCount;
+      dy = 32 * clipboard.pasteCount;
+    }
+    const idMap = new Map(clipboard.nodes.map((n) => [n.sourceId, ownId()]));
+    const created = clipboard.nodes.map(({ sourceId, groupId, ...rest }) => ({
+      ...rest,
+      ...(rest.generator ? { generator: JSON.parse(JSON.stringify(rest.generator)) } : {}),
+      id: idMap.get(sourceId),
+      x: rounded(rest.x + dx),
+      y: rounded(rest.y + dy),
+      ...(groupId && idMap.has(groupId) ? { groupId: idMap.get(groupId) } : {}),
+    }));
+    addNodes(created, created.map((n) => n.id));
+    return created;
+  }
+
   function group(ids, title) {
     if (!canEdit() || ids.length < 2) return;
     const members = new Set(ids);
@@ -184,6 +267,17 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     if (canvasControl(event.target)) return;
     const cardId = cardTarget(event.target);
     const append = event.ctrlKey || event.metaKey;
+    if (cardId && event.button === 0 && !append && !space &&
+        event.target instanceof Element && event.target.closest('[data-node-control="model-viewport"]')) {
+      if (!selected.includes(cardId)) choose([cardId]);
+    }
+  }, true);
+
+  surface.addEventListener('pointerdown', (event) => {
+    if (!context || !canEdit() || (event.button !== 0 && event.button !== 1)) return;
+    if (canvasControl(event.target)) return;
+    const cardId = cardTarget(event.target);
+    const append = event.ctrlKey || event.metaKey;
     if (event.button === 0 && !space && !append && cardId && resizeHandle(event.target)) {
       const node = scene.nodes.get(cardId);
       if (node && !(node.kind === 'group' && node.collapsed)) {
@@ -195,7 +289,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
           mode: 'resize', axes: 'se', pointer: event.pointerId, start,
           world: worldPoint(start, graph.viewport), node, append: false, ids: new Set([node.id]), button: 1,
         };
-        surface.setPointerCapture(event.pointerId);
+        try { surface.setPointerCapture(event.pointerId); } catch {}
         surface.dataset.mode = gesture.mode;
         return;
       }
@@ -232,7 +326,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       }
     }
     gesture.button = event.button === 1 ? 4 : 1;
-    surface.setPointerCapture(event.pointerId);
+    try { surface.setPointerCapture(event.pointerId); } catch {}
     surface.dataset.mode = gesture.mode;
   });
 
@@ -310,10 +404,48 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     const point = local(event);
     const world = worldPoint(point, graph.viewport);
     const node = scene.nodes.get(cardTarget(event.target)) ?? hitTest(scene, world);
-    if (!node) return;
+    if (!node && !clipboard?.nodes?.length) return;
     event.preventDefault();
-    if (!selected.includes(node.id)) choose([node.id]);
-    onContextMenu?.(node, point);
+    if (node && !selected.includes(node.id)) choose([node.id]);
+    onContextMenu?.(node ?? null, point, world);
+  });
+  surface.addEventListener('dragenter', (event) => {
+    if (!context || !canEdit()) return;
+    const types = [...(event.dataTransfer?.types ?? [])];
+    if (!types.includes('application/x-apeiform-asset') && !types.includes('Files')) return;
+    event.preventDefault();
+    dragDepth += 1;
+    surface.classList.add('drop-active');
+  });
+  surface.addEventListener('dragover', (event) => {
+    if (!context || !canEdit()) return;
+    const types = [...(event.dataTransfer?.types ?? [])];
+    if (!types.includes('application/x-apeiform-asset') && !types.includes('Files')) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    surface.classList.add('drop-active');
+  });
+  surface.addEventListener('dragleave', (event) => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 || (event.relatedTarget && !surface.contains(event.relatedTarget))) {
+      dragDepth = 0;
+      surface.classList.remove('drop-active');
+    }
+  });
+  surface.addEventListener('drop', (event) => {
+    dragDepth = 0;
+    surface.classList.remove('drop-active');
+    if (!context || !canEdit()) return;
+    const assetId = event.dataTransfer?.getData('application/x-apeiform-asset');
+    const files = [...(event.dataTransfer?.files ?? [])];
+    if (!assetId && !files.length) return;
+    event.preventDefault();
+    const world = worldPoint(local(event), graph.viewport);
+    if (assetId) {
+      onDropAsset?.(assetId, world);
+    } else if (files.length) {
+      onDropFiles?.(files, world);
+    }
   });
   surface.addEventListener('dblclick', (event) => {
     if (!canEdit() || canvasControl(event.target) || cardField(event.target)) return;
@@ -323,12 +455,27 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     else if (target.kind === 'group') updateNode(target.id, { collapsed: !target.collapsed });
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
-        !context || !canEdit() || gesture || (!hovering && event.target !== surface) ||
-        editableTarget(event.target) || canvasControl(event.target) || cardField(event.target) && cardTarget(event.target) ||
-        document.querySelector('dialog[open]')) return;
-    event.preventDefault();
-    onAdd(worldPoint(cursor ?? center(), graph.viewport));
+    if (event.defaultPrevented || !context || !canEdit() || gesture || document.querySelector('dialog[open]')) return;
+    if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        (hovering || event.target === surface) && !editableTarget(event.target) && !canvasControl(event.target) &&
+        !(cardField(event.target) && cardTarget(event.target))) {
+      event.preventDefault();
+      onAdd(worldPoint(cursor ?? center(), graph.viewport));
+      return;
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || editableTarget(event.target)) return;
+    if (window.getSelection()?.toString()) return;
+    const key = event.key.toLowerCase();
+    if (key === 'c') {
+      if (copySelection() > 0) event.preventDefault();
+    } else if (key === 'x') {
+      if (cutSelection() > 0) event.preventDefault();
+    } else if (key === 'v') {
+      if (clipboard?.nodes?.length) {
+        event.preventDefault();
+        pasteSelection();
+      }
+    }
   });
   surface.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || !context || canvasControl(event.target) || cardField(event.target) || document.querySelector('dialog[open]')) return;
@@ -384,6 +531,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   return {
     bind, draw, addNode, addNodes, updateNode, erase, choose, fit, group, reveal,
+    copySelection, cutSelection, pasteSelection, hasClipboard: () => Boolean(clipboard?.nodes?.length),
     selection: () => [...selected],
     nodes: () => scene.nodes,
     center: () => worldPoint(center(), graph.viewport),

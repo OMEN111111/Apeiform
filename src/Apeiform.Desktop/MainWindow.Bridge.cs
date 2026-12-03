@@ -1,11 +1,13 @@
 using System.Text.Json;
 using Apeiform.Contracts;
+using Apeiform.Storage;
+using Microsoft.Web.WebView2.Core;
 
 namespace Apeiform.Desktop;
 
 internal sealed partial class MainWindow
 {
-    private async Task<object?> DispatchAsync(BridgeMessage call)
+    private async Task<object?> DispatchAsync(BridgeMessage call, IReadOnlyList<object>? additionalObjects = null)
     {
         switch (call.Method)
         {
@@ -70,6 +72,8 @@ internal sealed partial class MainWindow
                     pickedAsset = dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.FileName) : null;
                     return pickedAsset;
                 }
+            case "desktop.resolveDroppedFiles":
+                return ResolveDroppedFiles(additionalObjects);
             case "desktop.savePreferences":
                 var settings = preferences.Save(Payload<Settings>(call));
                 UpdateFrameColor();
@@ -113,8 +117,13 @@ internal sealed partial class MainWindow
             case "assets.import":
                 var import = Payload<ImportAssetRequest>(call);
                 RequireAuthorizedPath(import.ManifestPath, activeManifest);
-                RequireAuthorizedPath(import.SourcePath, pickedAsset);
+                RequireAuthorizedAssetSource(import.SourcePath);
                 return await BackendCall<ProjectSnapshot>(call.Method, import);
+            case "assets.importFile":
+                var importFile = Payload<ImportAssetRequest>(call);
+                RequireAuthorizedPath(importFile.ManifestPath, activeManifest);
+                RequireAuthorizedAssetSource(importFile.SourcePath);
+                return await BackendCall<ImportAssetBytesResult>(call.Method, importFile);
             case "assets.importBytes":
                 return await CanvasCommand<ImportAssetBytesRequest, ImportAssetBytesResult>(call, request => request.ManifestPath);
             case "images.encodeRgba":
@@ -194,6 +203,44 @@ internal sealed partial class MainWindow
         if (authorized is null || !Path.GetFullPath(proposed).Equals(authorized, StringComparison.OrdinalIgnoreCase))
             throw new BridgeException("access_denied", "Use the project or file selected in Apeiform.");
     }
+
+    private void RequireAuthorizedAssetSource(string proposed)
+    {
+        var full = Path.GetFullPath(proposed);
+        if ((pickedAsset is not null && full.Equals(pickedAsset, StringComparison.OrdinalIgnoreCase)) ||
+            authorizedDropPaths.Contains(full))
+        {
+            return;
+        }
+        throw new BridgeException("access_denied", "Use a file picked or dropped into Apeiform.");
+    }
+
+    private ResolvedDropFile[] ResolveDroppedFiles(IReadOnlyList<object>? additionalObjects)
+    {
+        if (additionalObjects is null || additionalObjects.Count == 0)
+            return [];
+        var projectDir = activeManifest is not null ? Path.GetDirectoryName(activeManifest) : null;
+        var projectPrefix = projectDir is not null ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDir)) + Path.DirectorySeparatorChar : null;
+        var results = new List<ResolvedDropFile>();
+        foreach (var item in additionalObjects)
+        {
+            if (item is not CoreWebView2File file || string.IsNullOrWhiteSpace(file.Path))
+                continue;
+            var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(file.Path));
+            if (!File.Exists(fullPath))
+                continue;
+            var name = Path.GetFileName(fullPath);
+            var ext = Path.GetExtension(fullPath).ToLowerInvariant();
+            var kind = AssetFormats.InferKind(ext);
+            var insideProject = projectPrefix is not null && fullPath.StartsWith(projectPrefix, StringComparison.OrdinalIgnoreCase);
+            if (kind is not null)
+                authorizedDropPaths.Add(fullPath);
+            results.Add(new ResolvedDropFile(fullPath, name, ext, kind, insideProject, kind is not null));
+        }
+        return [.. results];
+    }
+
+    private sealed record ResolvedDropFile(string Path, string Name, string Extension, string? Kind, bool InsideProject, bool Supported);
 
     private string FilterFor(string kind)
     {

@@ -18,6 +18,7 @@ internal sealed partial class MainWindow
 
         var manifest = activeManifest;
         bool validContext = args.ResourceContext is CoreWebView2WebResourceContext.Image or
+            CoreWebView2WebResourceContext.Media or
             CoreWebView2WebResourceContext.Fetch or CoreWebView2WebResourceContext.XmlHttpRequest;
         if (manifest is null || args.Request.Method != "GET" || !validContext ||
             !Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
@@ -96,6 +97,41 @@ internal sealed partial class MainWindow
                 var modelBytes = new byte[(int)source.Length];
                 source.ReadExactly(modelBytes);
                 return (modelBytes, modelMime);
+            }
+            if (kind == "video")
+            {
+                var videoMime = extension.ToLowerInvariant() switch
+                {
+                    ".mp4" or ".m4v" => "video/mp4",
+                    ".webm" => "video/webm",
+                    ".mov" => "video/quicktime",
+                    ".mkv" => "video/x-matroska",
+                    ".avi" => "video/x-msvideo",
+                    _ => null,
+                };
+                if (videoMime is null || source.Length is <= 0 or > ModelByteLimit)
+                    return null;
+                var videoBytes = new byte[(int)source.Length];
+                source.ReadExactly(videoBytes);
+                return (videoBytes, videoMime);
+            }
+            if (kind == "audio")
+            {
+                var audioMime = extension.ToLowerInvariant() switch
+                {
+                    ".wav" => "audio/wav",
+                    ".mp3" => "audio/mpeg",
+                    ".ogg" or ".opus" => "audio/ogg",
+                    ".m4a" => "audio/mp4",
+                    ".flac" => "audio/flac",
+                    ".aac" => "audio/aac",
+                    _ => null,
+                };
+                if (audioMime is null || source.Length is <= 0 or > ModelByteLimit)
+                    return null;
+                var audioBytes = new byte[(int)source.Length];
+                source.ReadExactly(audioBytes);
+                return (audioBytes, audioMime);
             }
             var contentType = extension.ToLowerInvariant() switch
             {

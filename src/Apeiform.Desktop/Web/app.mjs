@@ -1,4 +1,4 @@
-import { desktopEvents, request } from './bridge.mjs';
+import { desktopEvents, request, requestWithFiles } from './bridge.mjs';
 import { createCanvasEditor } from './canvas-editor.mjs';
 import { canvasGraph } from './canvas-model.mjs';
 import { applyLanguage, translate } from './locale.mjs';
@@ -28,6 +28,7 @@ const workflowList = byId('registered-workflow-list');
 const assetDimensions = new Map();
 let newNodePosition = null;
 let contextNodeId = null;
+let contextWorldPoint = null;
 let hoveredAssetId = null;
 let refreshNodeControls = false;
 let chosenNodes = [], canUndo = false, canRedo = false;
@@ -39,6 +40,14 @@ const taskScope = () => state.project && state.selectedCanvas ? {
 const editor = createCanvasEditor({
   surface: stage, gpuLayer: byId('canvas-gpu'), lineLayer: byId('canvas-lines'), textLayer: byId('canvas-labels'),
   text: t, canEdit, onAdd: chooseNodeType, onContextMenu: openNodeContextMenu,
+  onDropAsset: handleDropAsset,
+  onDropFiles: (files, world) => {
+    if (!canEdit()) return;
+    let firstNode = null;
+    void run(async () => { firstNode = await handleDropFiles(files, world); }).then((ok) => {
+      if (ok && firstNode) editor.reveal(firstNode, nodeControlZoom);
+    });
+  },
   onChange: syncGraph, onFrame: (frame) => {
     const controls = nodeEditor.draw(frame, refreshNodeControls);
     refreshNodeControls = false;
@@ -71,7 +80,8 @@ const modelViewport = createModelViewportEngine({
 });
 const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
   getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode,
-  getSelection: () => chosenNodes, getAssets: () => state.assetsById, modelViewport });
+  getSelection: () => chosenNodes, getAssets: () => state.assetsById,
+  getTasks: () => tasks.tasks(), modelViewport, onOpenNodeHistory: openNodeHistory });
 
 function mergeImportedProject(project) {
   state.project = project;
@@ -189,7 +199,6 @@ function updateStatus() {
   nodeEditor.setEditable();
   if (panel.dataset.working !== String(!canEdit())) {
     panel.dataset.working = String(!canEdit());
-    for (const input of byId('asset-list').querySelectorAll('input[type=checkbox]')) input.disabled = !canEdit();
   }
   renderSelection();
 }
@@ -285,7 +294,7 @@ function renderProject() {
   byId('canvas-view').hidden = !project;
   byId('tabs').hidden = !project;
   byId('assets-button').disabled = !project;
-  for (const id of ['add-node', 'queue-button', 'generate']) byId(id).hidden = !project;
+  for (const id of ['assets-button', 'add-node', 'queue-button', 'generate']) byId(id).hidden = !project;
   const projectPath = byId('project-path');
   projectPath.textContent = project ? `${project.name} · ${project.manifestPath}` : '';
   projectPath.title = project?.manifestPath ?? '';
@@ -335,7 +344,8 @@ function showAssetTooltip(asset, anchor) {
     [t('kind'), t(kindKey[asset.kind] ?? asset.kind)],
     ...(assetDimensions.has(asset.assetId) ? [[t('assetDimensions'), assetDimensions.get(asset.assetId)]] : []),
     [t('assetFileSize'), formatFileSize(asset.sizeBytes)],
-    [t('assetPath'), asset.relativePath],
+    [t('historyStorage'), asset.storageMode === 'reference' ? t('storageReferenceFull') : t('storageCloneFull')],
+    [t('assetPath'), asset.externalPath || asset.relativePath],
     [t('assetStatus'), [
       asset.missing ? t('missing') : asset.changedOnDisk ? t('changed') : t('assetNormal'),
       state.draft?.assetIds.has(asset.assetId) ? t('assetInCanvas') : '',
@@ -412,30 +422,22 @@ function renderSelection() {
 function renderLibrary() {
   hideAssetTooltip();
   const search = byId('asset-search').value.trim().toLocaleLowerCase(state.settings.language);
-  const assets = (state.project?.assets ?? []).filter(({ name, relativePath }) =>
-    `${name} ${relativePath}`.toLocaleLowerCase(state.settings.language).includes(search));
+  const assets = (state.project?.assets ?? []).filter(({ name, relativePath, externalPath }) =>
+    `${name} ${externalPath ?? ''} ${relativePath}`.toLocaleLowerCase(state.settings.language).includes(search));
   const entries = assets.map((asset) => {
     const entry = element('li', 'asset-entry');
+    entry.draggable = canEdit();
+    entry.title = t('assetDragHint');
+    entry.dataset.assetId = asset.assetId;
     const thumbBox = element('div', 'asset-thumb-box');
     thumbBox.tabIndex = 0;
 
-    const checkbox = element('input', 'asset-check');
-    checkbox.type = 'checkbox';
-    checkbox.id = `asset-${asset.assetId}`;
-    checkbox.checked = state.draft?.assetIds.has(asset.assetId) ?? false;
-    checkbox.disabled = !canEdit();
-    checkbox.setAttribute('aria-label', asset.name);
-    checkbox.addEventListener('change', () => {
-      if (!canEdit()) return;
-      if (checkbox.checked) editor.addNode({ kind: 'asset', assetId: asset.assetId });
-      else editor.erase(state.draft.graph.nodes.filter((node) => node.kind === 'asset' && node.assetId === asset.assetId).map(({ id }) => id));
-    });
-
-    const fallback = () => {
-      const badge = element('div', 'asset-thumb-fallback');
-      badge.append(element('span', 'asset-kind', t(kindKey[asset.kind] ?? asset.kind)));
-      if (asset.missing) badge.append(element('span', 'issue', t('missing')));
-      return badge;
+    const fallback = (badgeLabel = '') => {
+      const box = element('div', 'asset-thumb-fallback');
+      if (badgeLabel) box.append(element('span', 'asset-thumb-badge', badgeLabel));
+      box.append(element('span', 'asset-kind', t(kindKey[asset.kind] ?? asset.kind)));
+      if (asset.missing) box.append(element('span', 'issue', t('missing')));
+      return box;
     };
 
     let preview;
@@ -453,14 +455,41 @@ function renderLibrary() {
         }
       }, { once: true });
       preview.addEventListener('error', () => preview.replaceWith(fallback()), { once: true });
+    } else if (asset.kind === 'model' && !asset.missing) {
+      const ext = (asset.name.split('.').pop() || '3D').toUpperCase();
+      preview = fallback(ext);
+      void modelViewport.renderThumbnail(asset, 192).then((dataUrl) => {
+        if (!dataUrl || !preview.isConnected) return;
+        const img = element('img', 'asset-thumb');
+        img.alt = asset.name;
+        img.decoding = 'async';
+        img.draggable = false;
+        img.src = dataUrl;
+        preview.replaceWith(img);
+      });
     } else {
-      preview = fallback();
+      const ext = asset.name.includes('.') ? asset.name.split('.').pop().toUpperCase() : '';
+      preview = fallback(ext);
     }
 
-    const label = element('label', 'asset-caption');
-    label.htmlFor = checkbox.id;
-    label.append(element('strong', '', asset.name));
-    if (asset.missing || asset.changedOnDisk) label.append(element('span', 'issue', t(asset.missing ? 'missing' : 'changed')));
+    const caption = element('div', 'asset-caption');
+    const metaRow = element('div', 'asset-meta-row');
+    metaRow.append(element('span', 'asset-kind', t(kindKey[asset.kind] ?? asset.kind)));
+    if (asset.storageMode === 'reference') {
+      metaRow.append(element('span', 'asset-storage-tag', t('storageReference')));
+    }
+    caption.append(element('strong', '', asset.name), metaRow);
+    if (asset.missing || asset.changedOnDisk) caption.append(element('span', 'issue', t(asset.missing ? 'missing' : 'changed')));
+
+    entry.addEventListener('dragstart', (event) => {
+      if (!canEdit() || !event.dataTransfer) { event.preventDefault(); return; }
+      event.dataTransfer.effectAllowed = 'copy';
+      event.dataTransfer.setData('application/x-apeiform-asset', asset.assetId);
+      event.dataTransfer.setData('text/plain', asset.name);
+      entry.classList.add('dragging');
+      hideAssetTooltip();
+    });
+    entry.addEventListener('dragend', () => entry.classList.remove('dragging'));
 
     thumbBox.addEventListener('pointerenter', () => showAssetTooltip(asset, thumbBox));
     thumbBox.addEventListener('pointerleave', () => { if (hoveredAssetId === asset.assetId) hideAssetTooltip(); });
@@ -469,8 +498,8 @@ function renderLibrary() {
       if (!thumbBox.contains(event.relatedTarget) && hoveredAssetId === asset.assetId) hideAssetTooltip();
     });
 
-    thumbBox.append(preview, checkbox);
-    entry.append(thumbBox, label);
+    thumbBox.append(preview);
+    entry.append(thumbBox, caption);
     return entry;
   });
   byId('asset-list').replaceChildren(...entries);
@@ -590,6 +619,50 @@ async function reload() {
   loadProject(project, state.selectedCanvas);
 }
 
+function setActiveMenuButton(menuEl, targetBtn) {
+  for (const btn of menuEl.querySelectorAll('button')) {
+    btn.dataset.active = btn === targetBtn ? 'true' : 'false';
+  }
+}
+
+function visibleMenuButtons(menuEl) {
+  return [...menuEl.querySelectorAll('button')].filter((btn) => !btn.hidden && !btn.disabled && !btn.closest('[hidden]'));
+}
+
+function bindMenuHighlight(menuEl, onClose) {
+  menuEl.addEventListener('pointermove', (event) => {
+    const btn = event.target instanceof Element ? event.target.closest('button') : null;
+    if (!btn || !menuEl.contains(btn) || btn.disabled || btn.hidden) return;
+    if (btn.dataset.active !== 'true') {
+      setActiveMenuButton(menuEl, btn);
+      btn.focus({ preventScroll: true });
+    }
+  });
+  menuEl.addEventListener('pointerleave', () => {
+    setActiveMenuButton(menuEl, null);
+  });
+  menuEl.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+      stage.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const buttons = visibleMenuButtons(menuEl);
+    if (!buttons.length) return;
+    event.preventDefault();
+    const curIdx = buttons.findIndex((b) => b.dataset.active === 'true' || b === document.activeElement);
+    const delta = event.key === 'ArrowDown' ? 1 : -1;
+    const nextIdx = curIdx === -1 ? (delta > 0 ? 0 : buttons.length - 1) : (curIdx + delta + buttons.length) % buttons.length;
+    setActiveMenuButton(menuEl, buttons[nextIdx]);
+    buttons[nextIdx].focus({ preventScroll: true });
+  });
+}
+
+bindMenuHighlight(nodePicker, closeNodePicker);
+bindMenuHighlight(contextMenu, closeNodeContextMenu);
+
 function chooseNodeType(point = editor.center(), toolbar = false) {
   if (!canEdit()) return;
   if (!nodePicker.hidden && toolbar) { closeNodePicker(); return; }
@@ -616,7 +689,9 @@ function chooseNodeType(point = editor.center(), toolbar = false) {
   byId('add-node').setAttribute('aria-expanded', 'true');
   nodePicker.style.left = `${Math.min(Math.max(10, anchor.x), Math.max(10, stage.clientWidth - nodePicker.offsetWidth - 10))}px`;
   nodePicker.style.top = `${Math.min(Math.max(8, anchor.y), Math.max(8, stage.clientHeight - nodePicker.offsetHeight - 10))}px`;
-  nodePicker.querySelector('button')?.focus({ preventScroll: true });
+  const firstVisible = visibleMenuButtons(nodePicker)[0] ?? null;
+  setActiveMenuButton(nodePicker, firstVisible);
+  firstVisible?.focus({ preventScroll: true });
 }
 
 function insertNode(data) {
@@ -636,34 +711,368 @@ function closeNodePicker() {
   if (nodePicker.hidden) return;
   nodePicker.hidden = true;
   newNodePosition = null;
+  setActiveMenuButton(nodePicker, null);
   byId('add-node').setAttribute('aria-expanded', 'false');
 }
 
-function openNodeContextMenu(node, point) {
+function openNodeContextMenu(node, point, world = null) {
   if (!canEdit()) return;
+  const hasClipboard = editor.hasClipboard();
+  if (!node && !hasClipboard) return;
   closeNodePicker();
-  contextNodeId = node.id;
+  contextNodeId = node?.id ?? null;
+  contextWorldPoint = world;
+  const hasNode = !!node;
+  contextMenu.querySelector('[data-node-action="copy"]').hidden = !hasNode;
+  contextMenu.querySelector('[data-node-action="cut"]').hidden = !hasNode;
+  const pasteBtn = contextMenu.querySelector('[data-node-action="paste"]');
+  pasteBtn.hidden = false;
+  pasteBtn.disabled = !hasClipboard;
+  contextMenu.querySelector('[data-clipboard-divider]').hidden = !hasNode;
+  contextMenu.querySelector('[data-node-action="rename"]').hidden = !hasNode;
+  contextMenu.querySelector('[data-node-action="delete"]').hidden = !hasNode;
+  contextMenu.querySelector('.image-menu-divider:last-of-type').hidden = !hasNode;
   const toggleCollapse = contextMenu.querySelector('[data-node-action="toggle-collapse"]');
-  toggleCollapse.hidden = node.kind !== 'group';
-  if (node.kind === 'group') toggleCollapse.textContent = t(node.collapsed ? 'expandGroup' : 'collapseGroup');
-  const isImg = imageTools.isImageNode(node);
+  toggleCollapse.hidden = !node || node.kind !== 'group';
+  if (node?.kind === 'group') toggleCollapse.textContent = t(node.collapsed ? 'expandGroup' : 'collapseGroup');
+  const isImg = hasNode && imageTools.isImageNode(node);
   for (const el of contextMenu.querySelectorAll('[data-image-menu-divider], [data-node-action^="img-"]')) {
     el.hidden = !isImg;
   }
-  const isModel = modelTools.isModelNode(node);
+  const isModel = hasNode && modelTools.isModelNode(node);
   for (const el of contextMenu.querySelectorAll('[data-model-menu-divider], [data-node-action^="model-"]')) {
     el.hidden = !isModel;
   }
   contextMenu.hidden = false;
   contextMenu.style.left = `${Math.min(Math.max(8, point.x), Math.max(8, stage.clientWidth - contextMenu.offsetWidth - 8))}px`;
   contextMenu.style.top = `${Math.min(Math.max(8, point.y), Math.max(8, stage.clientHeight - contextMenu.offsetHeight - 8))}px`;
-  contextMenu.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
+  const firstVisible = visibleMenuButtons(contextMenu)[0] ?? null;
+  setActiveMenuButton(contextMenu, firstVisible);
+  firstVisible?.focus({ preventScroll: true });
 }
 
 function closeNodeContextMenu() {
   if (contextMenu.hidden) return;
   contextMenu.hidden = true;
   contextNodeId = null;
+  contextWorldPoint = null;
+  setActiveMenuButton(contextMenu, null);
+}
+
+function handleDropAsset(assetId, world) {
+  if (!canEdit() || !state.assetsById.has(assetId)) return;
+  editor.addNode({ kind: 'asset', assetId }, world);
+}
+
+function chooseDropImportMode(externalItems) {
+  const list = byId('drop-mode-files');
+  list.replaceChildren(...externalItems.map((item) => {
+    const row = element('div', 'drop-mode-file');
+    row.append(
+      element('span', '', item.name),
+      element('span', 'asset-kind', t(kindKey[item.kind] ?? item.kind)),
+    );
+    return row;
+  }));
+  const dialog = byId('drop-mode-dialog');
+  return new Promise((resolve) => {
+    const cleanup = () => {
+      byId('drop-mode-reference').removeEventListener('click', onRef);
+      byId('drop-mode-clone').removeEventListener('click', onClone);
+      byId('drop-mode-cancel').removeEventListener('click', onCancel);
+      byId('drop-mode-close').removeEventListener('click', onCancel);
+      dialog.removeEventListener('cancel', onCancel);
+    };
+    const finish = (choice) => {
+      cleanup();
+      if (dialog.open) dialog.close();
+      resolve(choice);
+    };
+    const onRef = () => finish('reference');
+    const onClone = () => finish('clone');
+    const onCancel = () => finish(null);
+    byId('drop-mode-reference').addEventListener('click', onRef);
+    byId('drop-mode-clone').addEventListener('click', onClone);
+    byId('drop-mode-cancel').addEventListener('click', onCancel);
+    byId('drop-mode-close').addEventListener('click', onCancel);
+    dialog.addEventListener('cancel', onCancel);
+    openDialog('drop-mode-dialog');
+  });
+}
+
+async function handleDropFiles(files, world) {
+  if (!state.project || !state.draft || state.conflict) return null;
+  const resolved = await requestWithFiles('desktop.resolveDroppedFiles', null, files);
+  const supported = (resolved ?? []).filter((item) => item?.supported && item?.kind);
+  if (!supported.length) throw new Error(t('dropUnsupported'));
+
+  const projectRoot = state.project.manifestPath.replace(/[\\/][^\\/]+$/, '').toLowerCase();
+  const findExisting = (item) => {
+    const norm = item.path.toLowerCase();
+    for (const asset of state.project.assets ?? []) {
+      if (asset.kind !== item.kind) continue;
+      if (asset.externalPath && asset.externalPath.toLowerCase() === norm) return asset;
+      if (!asset.externalPath && `${projectRoot}\\${asset.relativePath.replace(/\//g, '\\').toLowerCase()}` === norm) return asset;
+    }
+    return null;
+  };
+
+  const pending = supported.filter((item) => !findExisting(item));
+  let externalMode = 'clone';
+  const externalItems = pending.filter((item) => !item.insideProject);
+  if (externalItems.length) {
+    externalMode = await chooseDropImportMode(externalItems);
+    if (!externalMode) return;
+  }
+
+  await save();
+  const assetsToPlace = [];
+  for (const item of supported) {
+    const existing = findExisting(item);
+    if (existing) {
+      assetsToPlace.push(existing);
+      continue;
+    }
+    const mode = item.insideProject ? 'reference' : externalMode;
+    const imported = await call('assets.importFile', {
+      manifestPath: state.project.manifestPath,
+      sourcePath: item.path,
+      kind: item.kind,
+      mode,
+    });
+    mergeImportedProject(imported.project);
+    assetsToPlace.push(imported.asset);
+  }
+
+  const created = assetsToPlace.map((asset, idx) => ({
+    id: crypto.randomUUID(),
+    kind: 'asset',
+    assetId: asset.assetId,
+    x: Math.round(world.x - 112 + (idx % 3) * 246),
+    y: Math.round(world.y - 82 + Math.floor(idx / 3) * 186),
+    width: 224,
+    height: 164,
+  }));
+  editor.addNodes(created, created.map((n) => n.id), true);
+  return created[0] ?? null;
+}
+
+function openNodeHistory(node, task, asset) {
+  if (!task) return;
+  const body = byId('node-history-body');
+  const sections = [];
+
+  // 1. File Properties section
+  const fileSec = element('section', 'history-section');
+  fileSec.append(element('h3', '', t('historyFileProps')));
+  const fileDl = element('dl', 'history-kv');
+  const resolvedKind = asset?.kind ?? node.category ?? task.settings?.category;
+  const ext = asset?.name?.includes('.') ? asset.name.split('.').pop().toUpperCase() : '—';
+  const dimCell = element('dd', '', (asset && assetDimensions.get(asset.assetId)) || '—');
+  const addRow = (dl, labelText, value) => {
+    dl.append(element('dt', '', labelText), value instanceof Node ? value : element('dd', '', String(value ?? '—')));
+  };
+  if (asset) {
+    addRow(fileDl, t('nodeTitle'), asset.name);
+    addRow(fileDl, t('kind'), t(kindKey[resolvedKind] ?? resolvedKind));
+    addRow(fileDl, t('outputFormat'), ext);
+    addRow(fileDl, t('assetDimensions'), dimCell);
+    addRow(fileDl, t('assetFileSize'), formatFileSize(asset.sizeBytes));
+    addRow(fileDl, t('historyStorage'), asset.storageMode === 'reference' ? t('storageReferenceFull') : t('storageCloneFull'));
+    addRow(fileDl, t('assetPath'), asset.externalPath || asset.relativePath);
+    addRow(fileDl, t('assetStatus'), asset.missing ? t('missing') : asset.changedOnDisk ? t('changed') : t('assetNormal'));
+    addRow(fileDl, t('historySha'), asset.sha256 || '—');
+  } else {
+    addRow(fileDl, t('kind'), t(kindKey[resolvedKind] ?? resolvedKind));
+    addRow(fileDl, t('assetStatus'), t(`status-${node.outputStatus ?? task.status}`));
+  }
+  fileSec.append(fileDl);
+  sections.push(fileSec);
+
+  // Async populate image dimensions or 3D mesh stats without blocking dialog
+  if (asset && !asset.missing) {
+    if (['image', 'mask'].includes(asset.kind) && !assetDimensions.has(asset.assetId)) {
+      const probe = new Image();
+      probe.crossOrigin = 'anonymous';
+      probe.src = `https://media.apeiform.local.invalid/${asset.assetId}${asset.sha256 ? `?v=${encodeURIComponent(asset.sha256)}` : ''}`;
+      probe.onload = () => {
+        if (probe.naturalWidth && probe.naturalHeight) {
+          const textVal = `${probe.naturalWidth} × ${probe.naturalHeight}`;
+          assetDimensions.set(asset.assetId, textVal);
+          if (dimCell.isConnected) dimCell.textContent = textVal;
+        }
+      };
+    } else if (asset.kind === 'model' && state.project?.manifestPath) {
+      void call('models.inspect', { manifestPath: state.project.manifestPath, assetId: asset.assetId }).then((info) => {
+        if (!info || !dimCell.isConnected) return;
+        const summary = `${info.meshCount ?? 0} ${t('modelMeshCounts')} · ${info.vertexCount ?? 0} V / ${info.faceCount ?? 0} F`;
+        assetDimensions.set(asset.assetId, summary);
+        dimCell.textContent = summary;
+      }).catch(() => {});
+    }
+  }
+
+  // 2. Generation Info section
+  const genSec = element('section', 'history-section');
+  genSec.append(element('h3', '', t('historyGenInfo')));
+  const genDl = element('dl', 'history-kv');
+  const settings = task.settings ?? {};
+  const availableProviders = providers.available(settings.category ?? 'image') ?? [];
+  const prof = settings.providerId ? availableProviders.find((p) => p.id === settings.providerId) : null;
+  const channelName = settings.channel === 'local-simulation'
+    ? t('simulation')
+    : prof?.name || settings.providerName || settings.providerId || settings.channel || '—';
+  const modelObj = prof?.models?.find((m) => m.id === settings.model);
+  const modelLabel = modelObj ? `${modelObj.name} (${modelObj.id})` : (settings.model || '—');
+  const costText = task.actualCost != null
+    ? `${task.actualCost} ${task.currency ?? ''} (${t('actualCost')})`
+    : task.estimatedCost != null
+      ? `${task.estimatedCost} ${task.currency ?? ''} (${t('estimatedCost')})`
+      : '—';
+  addRow(genDl, t('providerCategory'), t(kindKey[settings.category] ?? settings.category ?? 'image'));
+  addRow(genDl, t('historyChannel'), channelName);
+  addRow(genDl, t('historyModel'), modelLabel);
+  addRow(genDl, t('assetStatus'), t(`status-${task.status}`));
+  addRow(genDl, t('count'), String(settings.count ?? 1));
+  addRow(genDl, t('costSummary'), costText);
+  if (task.createdAt) addRow(genDl, t('historyCreated'), new Date(task.createdAt).toLocaleString());
+  if (task.completedAt) addRow(genDl, t('historyCompleted'), new Date(task.completedAt).toLocaleString());
+  if (task.remoteTaskId) addRow(genDl, t('historyRemoteId'), task.remoteTaskId);
+  genSec.append(genDl);
+  sections.push(genSec);
+
+  // 3. Exportable Inputs & Generator section
+  const expSec = element('section', 'history-section');
+  expSec.append(element('h3', '', t('historyInputs')));
+  const expList = element('div', 'history-export-list');
+  const exportables = [];
+
+  const exportNodesToCanvas = (items) => {
+    if (!canEdit() || !items.length) return;
+    const baseX = Math.round(node.x + node.width + 32);
+    let cursorY = Math.round(node.y);
+    const created = [];
+    for (const payload of items) {
+      const w = payload.kind === 'generator' ? (payload.generator?.category === 'image' ? 316 : 296) : payload.kind === 'text' ? 256 : 224;
+      const h = payload.kind === 'generator' ? (payload.generator?.category === 'image' ? 252 : 204) : payload.kind === 'text' ? 156 : 164;
+      created.push({ id: crypto.randomUUID(), x: baseX, y: cursorY, width: w, height: h, ...payload });
+      cursorY += h + 22;
+    }
+    editor.addNodes(created, created.map((n) => n.id));
+    if (created[0]) editor.reveal(created[0], nodeControlZoom);
+    byId('notice').dataset.kind = 'info';
+    byId('notice-message').textContent = `${t('historyExportedCount')} (${created.length})`;
+    byId('notice').hidden = false;
+  };
+
+  for (const input of task.inputs ?? []) {
+    if (input.kind === 'text') {
+      const role = input.textRole ?? 'normal';
+      const roleLabel = t(role === 'positive' ? 'textRolePositive' : role === 'negative' ? 'textRoleNegative' : 'textRoleNormal');
+      const payload = { kind: 'text', text: input.text ?? '', ...(role !== 'normal' ? { textRole: role } : {}) };
+      const row = element('div', 'history-export-item');
+      const cb = element('input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      const main = element('div', 'history-export-main');
+      main.append(
+        element('div', 'history-export-head', `${t('historyPrompt')} · ${roleLabel}`),
+        element('div', 'history-export-snippet', input.text || '—'),
+      );
+      const singleBtn = element('button', 'secondary', t('historyExportNode'));
+      singleBtn.type = 'button';
+      singleBtn.disabled = !canEdit();
+      singleBtn.addEventListener('click', () => exportNodesToCanvas([payload]));
+      row.append(cb, main, singleBtn);
+      expList.append(row);
+      exportables.push({ cb, payload });
+    } else if (input.assetId) {
+      const refAsset = state.assetsById.get(input.assetId);
+      const available = !!refAsset && !refAsset.missing;
+      const payload = { kind: 'asset', assetId: input.assetId };
+      const row = element('div', 'history-export-item');
+      const cb = element('input');
+      cb.type = 'checkbox';
+      cb.checked = available;
+      cb.disabled = !available;
+      const main = element('div', 'history-export-main');
+      const head = element('div', 'history-export-head');
+      if (available && ['image', 'mask'].includes(refAsset.kind)) {
+        const thumb = element('img', 'history-export-thumb');
+        thumb.alt = refAsset.name;
+        thumb.crossOrigin = 'anonymous';
+        thumb.src = `https://media.apeiform.local.invalid/${refAsset.assetId}${refAsset.sha256 ? `?v=${encodeURIComponent(refAsset.sha256)}` : ''}`;
+        head.append(thumb);
+      }
+      const refKindLabel = t(kindKey[refAsset?.kind] ?? 'kindImage');
+      head.append(element('strong', '', `${t('historyRefAsset')} · ${refKindLabel}: ${refAsset?.name ?? t('historyAssetUnavailable')}`));
+      main.append(head);
+      const singleBtn = element('button', 'secondary', t('historyExportNode'));
+      singleBtn.type = 'button';
+      singleBtn.disabled = !canEdit() || !available;
+      singleBtn.addEventListener('click', () => exportNodesToCanvas([payload]));
+      row.append(cb, main, singleBtn);
+      expList.append(row);
+      exportables.push({ cb, payload });
+    }
+  }
+
+  // Exportable generator settings row
+  {
+    const payload = { kind: 'generator', generator: JSON.parse(JSON.stringify(settings)) };
+    const row = element('div', 'history-export-item');
+    const cb = element('input');
+    cb.type = 'checkbox';
+    cb.checked = false;
+    const main = element('div', 'history-export-main');
+    main.append(element('div', 'history-export-head', `${t('historyGeneratorNode')} · ${channelName} · ${modelLabel}`));
+    const singleBtn = element('button', 'secondary', t('historyExportNode'));
+    singleBtn.type = 'button';
+    singleBtn.disabled = !canEdit();
+    singleBtn.addEventListener('click', () => exportNodesToCanvas([payload]));
+    row.append(cb, main, singleBtn);
+    expList.append(row);
+    exportables.push({ cb, payload });
+  }
+  expSec.append(expList);
+  sections.push(expSec);
+
+  // 4. Parameters section
+  const paramSec = element('section', 'history-section');
+  paramSec.append(element('h3', '', t('historyParams')));
+  let parsedParams = null;
+  try { parsedParams = settings.parameters ? JSON.parse(settings.parameters) : null; } catch { parsedParams = settings.parameters; }
+  if (parsedParams && typeof parsedParams === 'object' && Object.keys(parsedParams).length) {
+    const paramDl = element('dl', 'history-kv');
+    for (const [k, v] of Object.entries(parsedParams)) {
+      addRow(paramDl, k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+    }
+    paramSec.append(paramDl);
+  } else {
+    paramSec.append(element('p', 'subtle', t('historyNoParams')));
+  }
+  if (task.executionWorkflow) {
+    const pre = element('pre', 'snapshot-code', task.executionWorkflow);
+    paramSec.append(pre);
+  }
+  sections.push(paramSec);
+
+  body.replaceChildren(...sections);
+  byId('history-select-all').onclick = () => {
+    for (const item of exportables) { if (!item.cb.disabled) item.cb.checked = true; }
+  };
+  byId('history-select-none').onclick = () => {
+    for (const item of exportables) item.cb.checked = false;
+  };
+  const exportBtn = byId('history-export-selected');
+  exportBtn.disabled = !canEdit();
+  exportBtn.onclick = () => {
+    const chosen = exportables.filter((item) => item.cb.checked && !item.cb.disabled).map((item) => item.payload);
+    if (!chosen.length) return;
+    exportNodesToCanvas(chosen);
+    byId('node-history-dialog').close();
+  };
+  openDialog('node-history-dialog');
 }
 
 function setProjectMenu(open, focus = false) {
@@ -780,12 +1189,6 @@ byId('collapse-group').addEventListener('click', () => {
 for (const option of document.querySelectorAll('[data-add-kind]')) {
   option.addEventListener('click', () => insertNode(newCanvasNode(option.dataset.addKind)));
 }
-nodePicker.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  event.preventDefault();
-  closeNodePicker();
-  stage.focus({ preventScroll: true });
-});
 document.addEventListener('pointerdown', (event) => {
   if (!(event.target instanceof Element)) return;
   if (!event.target.closest('#node-picker, #add-node')) closeNodePicker();
@@ -794,13 +1197,23 @@ document.addEventListener('pointerdown', (event) => {
 }, true);
 contextMenu.addEventListener('click', (event) => {
   const button = event.target instanceof Element ? event.target.closest('[data-node-action]') : null;
-  if (!button || !contextNodeId) return;
+  if (!button) return;
   const targetId = contextNodeId;
+  const pastePoint = contextWorldPoint;
   const action = button.dataset.nodeAction;
   closeNodeContextMenu();
+  if (action === 'paste') {
+    editor.pasteSelection(pastePoint);
+    return;
+  }
+  if (!targetId) return;
   const node = editor.nodes().get(targetId);
   if (!node) return;
-  if (action === 'rename') {
+  if (action === 'copy') {
+    editor.copySelection();
+  } else if (action === 'cut') {
+    editor.cutSelection();
+  } else if (action === 'rename') {
     editor.reveal(node, nodeControlZoom);
     requestAnimationFrame(() => nodeEditor.beginRename(targetId));
   } else if (action === 'toggle-collapse') {
@@ -832,12 +1245,6 @@ contextMenu.addEventListener('click', (event) => {
   } else if (action === 'model-rig') {
     modelTools.createModelOperationNode(node, 'rig');
   }
-});
-contextMenu.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  event.preventDefault();
-  closeNodeContextMenu();
-  stage.focus({ preventScroll: true });
 });
 panel.addEventListener('scroll', hideAssetTooltip);
 document.addEventListener('focusin', (event) => {

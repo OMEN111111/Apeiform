@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://media.apeiform.local.invalid; connect-src https://media.apeiform.local.invalid; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: https://media.apeiform.local.invalid; media-src https://media.apeiform.local.invalid; connect-src https://media.apeiform.local.invalid; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
   <title>Apeiform</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="stylesheet" href="./style.css">
@@ -23,7 +23,6 @@
         <button id="menu-exit" class="quiet" type="button" data-i18n="exit"></button>
       </div>
     </div>
-    <button id="assets-button" type="button" class="quiet" aria-controls="asset-panel" aria-expanded="false" data-i18n="assets" disabled></button>
     <button id="preferences-button" type="button" class="quiet" data-i18n="preferences"></button>
     <div class="grow"></div>
     <div class="caption-buttons">
@@ -56,6 +55,9 @@
         <div id="canvas-marquee" aria-hidden="true" hidden></div>
         <template id="canvas-node-template">
           <section class="canvas-node-card" role="group">
+            <button class="node-history-fab" type="button" data-node-control="history-btn" data-label="nodeHistoryTitle" data-title="nodeHistoryTitle" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            </button>
             <header class="canvas-node-header">
               <span data-node-control="kind"></span>
               <select data-node-control="text-role" hidden>
@@ -161,6 +163,8 @@
               <p data-node-control="detail" class="subtle" hidden></p>
               <img data-node-control="image" class="node-card-image" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
               <div data-node-control="model-viewport" class="model-card-viewport" hidden></div>
+              <video data-node-control="video" class="node-card-video" controls muted playsinline preload="metadata" hidden></video>
+              <audio data-node-control="audio" class="node-card-audio" controls preload="metadata" hidden></audio>
               <p data-node-control="error" class="issue" role="status" hidden></p>
             </div>
             <span data-node-control="resize" aria-hidden="true" hidden></span>
@@ -178,6 +182,10 @@
           </section>
         </div>
         <div id="node-context-menu" class="node-context-menu" data-canvas-control role="menu" hidden>
+          <button type="button" class="quiet" role="menuitem" data-node-action="copy" data-i18n="copyNode"></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="cut" data-i18n="cutNode"></button>
+          <button type="button" class="quiet" role="menuitem" data-node-action="paste" data-i18n="pasteNode"></button>
+          <div class="context-divider" data-clipboard-divider></div>
           <button type="button" class="quiet" role="menuitem" data-node-action="rename" data-i18n="renameNode"></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="toggle-collapse" hidden></button>
           <div class="image-menu-divider" data-image-menu-divider hidden></div>
@@ -218,6 +226,9 @@
         </div>
       </header>
       <div class="canvas-actions">
+        <button id="assets-button" type="button" class="floating-action" aria-controls="asset-panel" aria-expanded="false" data-label="assets" data-title="assets" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        </button>
         <button id="queue-button" type="button" class="floating-action" aria-controls="task-panel" aria-expanded="false" data-label="queue" data-title="queue"><span class="queue-icon" aria-hidden="true"></span><span id="task-count" class="task-count" hidden></span></button>
         <button id="generate" type="button" class="floating-action primary" data-label="generate" data-title="generate"><span class="generate-icon" aria-hidden="true"></span></button>
       </div>
@@ -901,6 +912,38 @@
     <div class="dialog-actions">
       <button type="button" class="quiet" data-dismiss="multiview-dialog" data-i18n="cancel"></button>
       <button id="mv-submit-3d" type="button" class="primary" data-i18n="mvSubmit3d"></button>
+    </div>
+  </dialog>
+
+  <dialog id="drop-mode-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="dropModeTitle"></h2>
+      <button type="button" class="icon-button" id="drop-mode-close" data-label="close">×</button>
+    </header>
+    <p class="subtle" data-i18n="dropModeHint"></p>
+    <div id="drop-mode-files" class="drop-mode-files"></div>
+    <div class="dialog-actions">
+      <button id="drop-mode-cancel" type="button" class="quiet" data-i18n="cancel"></button>
+      <button id="drop-mode-reference" type="button" class="secondary" data-i18n="dropModeReference"></button>
+      <button id="drop-mode-clone" type="button" class="primary" data-i18n="dropModeClone"></button>
+    </div>
+  </dialog>
+
+  <dialog id="node-history-dialog" class="history-dialog">
+    <header class="channel-header">
+      <h2 id="node-history-title" data-i18n="nodeHistoryTitle"></h2>
+      <button type="button" class="icon-button" data-dismiss="node-history-dialog" data-label="close">×</button>
+    </header>
+    <div id="node-history-body" class="history-body"></div>
+    <div class="dialog-actions history-footer">
+      <div class="history-footer-group">
+        <button id="history-select-all" type="button" class="quiet" data-i18n="selectAll"></button>
+        <button id="history-select-none" type="button" class="quiet" data-i18n="selectNone"></button>
+      </div>
+      <div class="history-footer-group">
+        <button type="button" class="quiet" data-dismiss="node-history-dialog" data-i18n="close"></button>
+        <button id="history-export-selected" type="button" class="primary" data-i18n="historyExportSelected"></button>
+      </div>
     </div>
   </dialog>
 </body>

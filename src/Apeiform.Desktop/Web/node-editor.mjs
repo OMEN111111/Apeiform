@@ -25,17 +25,36 @@ function setOptions(select, items, value) {
   if (select.value !== value) select.value = value;
 }
 
-export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNode, profiles, getSelection, getAssets, modelViewport }) {
+export function createNodeEditor({ byId, stage, text, canEdit, profiles, getNode, updateNode, getSelection, getAssets, getTasks, modelViewport, onOpenNodeHistory }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
   const marquee = byId('canvas-marquee');
   const views = new Map();
   let frame, composing = null;
+  const mediaCaptionKeys = { image: 'kindImage', model: 'kindModel', video: 'kindVideo', audio: 'kindAudio', mask: 'kindMask' };
+
+  function mediaCaption(mediaKind, fallbackKey = 'assets') {
+    return text(mediaCaptionKeys[mediaKind] ?? fallbackKey);
+  }
+
+  function resolveSourceTask(node) {
+    if (!node || !getTasks) return null;
+    const list = getTasks() ?? [];
+    if (node.taskId) {
+      const direct = list.find((task) => task.taskId === node.taskId);
+      if (direct) return direct;
+    }
+    if (node.assetId) {
+      return list.find((task) => task.outputs?.some((out) => out.assetId === node.assetId)) ?? null;
+    }
+    return null;
+  }
 
   function createView(initialNode) {
     const card = template.content.firstElementChild.cloneNode(true);
     const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
     const id = initialNode.id;
+    const historyBtn = field('history-btn');
     const kind = field('kind'), textRole = field('text-role'), titleText = field('title-text'), title = field('title'), rank = field('rank');
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
     const channel = field('channel'), model = field('model'), countLabel = field('count-label'), count = field('count'), scenario = field('scenario');
@@ -45,7 +64,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     const quality = field('quality'), seedInput = field('seed'), watermarkSelect = field('watermark');
     const modelParams = field('model-params'), modelTaskType = field('model-task-type'), modelFormat = field('model-format');
     const modelTopology = field('model-topology'), modelFaceLimit = field('model-face-limit'), modelTexture = field('model-texture'), modelCostHint = field('model-cost-hint');
-    const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport'), details = field('detail'), error = field('error');
+    const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport'), videoEl = field('video'), audioEl = field('audio'), details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
     const textNode = initialNode.kind === 'text';
     const assetNode = initialNode.kind === 'asset';
@@ -55,13 +74,13 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     else textRole.hidden = false;
     if (!assetNode) field('asset-fields').remove();
     if (!generatorNode) field('generator-fields').remove();
-    if (!previewNode) { media.remove(); modelViewportEl.remove(); }
+    if (!previewNode) { media.remove(); modelViewportEl.remove(); videoEl.remove(); audioEl.remove(); }
     if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
     card.dataset.kind = initialNode.kind;
     applyLanguage(document.documentElement.lang, card);
 
-    let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl;
+    let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl, videoUrl, audioUrl, currentTask = null;
     let modelKey = null, modelViewHandle = null;
     let geometry = '';
     let renaming = false, titleBeforeRename = null;
@@ -77,7 +96,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
         titleText.hidden = true;
         title.hidden = false;
       } else {
-        const display = latest?.title || info?.name || '';
+        const display = latest?.kind === 'task-output' ? (latest?.title || '') : (latest?.title || info?.name || '');
         if (titleText.textContent !== display) titleText.textContent = display;
         titleText.hidden = !display;
         title.hidden = true;
@@ -89,6 +108,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       if (!force && editable === enabled) return;
       editable = enabled;
       for (const control of card.querySelectorAll('input, textarea, select, button')) {
+        if (control === historyBtn) { control.disabled = false; continue; }
         if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
         else if (control.classList.contains('workflow-reset-btn')) control.disabled = !enabled || control.dataset.clean === 'true';
         else control.disabled = !enabled;
@@ -186,17 +206,25 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     }
 
     function sync(node, assetMap, force) {
-      if (!force && node === current && assets === assetMap) return;
+      if (!force && node === current && assets === assetMap && !getTasks) return;
       current = node;
       assets = assetMap;
       const info = assets.get(node.assetId);
-      const caption = text(generatorNode ? `generator-${node.generator.category}` : `node-${node.kind}`);
+      const mediaKind = previewNode ? (info?.kind ?? (node.kind === 'task-output' ? (node.category || 'image') : null)) : null;
+      const caption = generatorNode
+        ? text(`generator-${node.generator.category}`)
+        : previewNode
+          ? mediaCaption(mediaKind, `node-${node.kind}`)
+          : text(`node-${node.kind}`);
+      card.dataset.mediaKind = mediaKind ?? '';
       kind.title = caption;
       if (kind.textContent !== caption) kind.textContent = caption;
       card.setAttribute('aria-label', caption);
       if (!renaming && title.value.trim() !== (node.title ?? '')) title.value = node.title ?? '';
       title.placeholder = info?.name || caption;
       updateTitleDisplay();
+      currentTask = previewNode ? resolveSourceTask(node) : null;
+      if (historyBtn) historyBtn.hidden = !currentTask;
       if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
       if (textNode && textRole.value !== (node.textRole ?? 'normal')) textRole.value = node.textRole ?? 'normal';
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
@@ -211,14 +239,28 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
       const detail = [state, problem, node.error].filter(Boolean).join(' · ');
       if (details.textContent !== detail) details.textContent = detail;
       details.hidden = !detail;
-      const mediaKind = info?.kind ?? node.category;
-      const url = previewNode && node.assetId && !info?.missing && ['image', 'mask'].includes(mediaKind)
+      const basePreviewUrl = previewNode && node.assetId && !info?.missing
         ? `https://media.apeiform.local.invalid/${node.assetId}${info?.sha256 ? `?v=${encodeURIComponent(info.sha256)}` : ''}` : null;
+      const url = basePreviewUrl && ['image', 'mask'].includes(mediaKind) ? basePreviewUrl : null;
       if (url !== mediaUrl) {
         mediaUrl = url;
         media.hidden = !url;
         if (url) media.src = url;
         else media.removeAttribute('src');
+      }
+      const nextVideoUrl = basePreviewUrl && mediaKind === 'video' ? basePreviewUrl : null;
+      if (previewNode && videoEl.isConnected && nextVideoUrl !== videoUrl) {
+        videoUrl = nextVideoUrl;
+        videoEl.hidden = !nextVideoUrl;
+        if (nextVideoUrl) videoEl.src = nextVideoUrl;
+        else { videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }
+      }
+      const nextAudioUrl = basePreviewUrl && mediaKind === 'audio' ? basePreviewUrl : null;
+      if (previewNode && audioEl.isConnected && nextAudioUrl !== audioUrl) {
+        audioUrl = nextAudioUrl;
+        audioEl.hidden = !nextAudioUrl;
+        if (nextAudioUrl) audioEl.src = nextAudioUrl;
+        else { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
       }
       if (previewNode && modelViewportEl.isConnected) {
         const isModel = mediaKind === 'model' && !!info && !info.missing;
@@ -410,6 +452,14 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
     });
     scenario.addEventListener('change', () => updateGenerator({ scenario: scenario.value }, scenario));
     media.addEventListener('error', () => { media.hidden = true; });
+    historyBtn?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
+    historyBtn?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const latest = getNode(id) ?? current;
+      const task = resolveSourceTask(latest);
+      if (task) onOpenNodeHistory?.(latest, task, assets?.get(latest?.assetId) ?? null);
+    });
     layer.append(card);
     setEditable();
     return {
@@ -472,6 +522,7 @@ export function createNodeEditor({ byId, stage, text, canEdit, getNode, updateNo
         ids.add(node.id);
         let view = views.get(node.id);
         if (!view || view.card.dataset.kind !== node.kind) {
+          view?.destroy?.();
           view?.card.remove();
           view = createView(node);
           views.set(node.id, view);

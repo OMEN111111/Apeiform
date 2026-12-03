@@ -320,7 +320,8 @@ public sealed partial class ProjectStore : IDisposable
                 ) STRICT;
                 CREATE TABLE asset(
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, relative_path TEXT NOT NULL UNIQUE,
-                    imported_sha TEXT NOT NULL, imported_size INTEGER NOT NULL CHECK(imported_size>0)
+                    imported_sha TEXT NOT NULL, imported_size INTEGER NOT NULL CHECK(imported_size>0),
+                    external_path TEXT
                 ) STRICT;
                 CREATE TABLE canvas_ref(
                     canvas_id TEXT NOT NULL REFERENCES canvas(id) ON DELETE CASCADE,
@@ -338,7 +339,8 @@ public sealed partial class ProjectStore : IDisposable
                 ) STRICT;
                 CREATE TABLE asset_intent(
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, relative_path TEXT NOT NULL UNIQUE,
-                    imported_sha TEXT NOT NULL, imported_size INTEGER NOT NULL CHECK(imported_size>0)
+                    imported_sha TEXT NOT NULL, imported_size INTEGER NOT NULL CHECK(imported_size>0),
+                    external_path TEXT
                 ) STRICT;
                 """);
             database.Execute("INSERT INTO project(id, name) VALUES(?, ?)", Id(manifest.ProjectId), manifest.Name);
@@ -363,13 +365,23 @@ public sealed partial class ProjectStore : IDisposable
     private static void MigrateDatabase(SqliteDatabase database)
     {
         long version = ReadPragma(database, "PRAGMA user_version");
-        if (version == SchemaVersion) return;
+        bool needsVersionUpgrade = version != SchemaVersion;
+        bool needsAssetColumn = !HasColumn(database, "asset", "external_path");
+        bool needsIntentColumn = !HasColumn(database, "asset_intent", "external_path");
+        if (!needsVersionUpgrade && !needsAssetColumn && !needsIntentColumn)
+            return;
         database.Transaction(() =>
         {
             if (version == LegacySchemaVersion) CreateTaskTables(database);
-            database.Execute($"PRAGMA user_version={SchemaVersion}");
+            if (needsAssetColumn) database.Execute("ALTER TABLE asset ADD COLUMN external_path TEXT");
+            if (needsIntentColumn) database.Execute("ALTER TABLE asset_intent ADD COLUMN external_path TEXT");
+            if (needsVersionUpgrade) database.Execute($"PRAGMA user_version={SchemaVersion}");
         });
     }
+
+    private static bool HasColumn(SqliteDatabase database, string table, string column) =>
+        database.Query($"PRAGMA table_info({table})", row => row.Text(1))
+            .Any(name => string.Equals(name, column, StringComparison.OrdinalIgnoreCase));
 
     private static FileStream Acquire(string path, bool create)
     {

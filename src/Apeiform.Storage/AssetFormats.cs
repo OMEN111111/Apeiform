@@ -3,8 +3,17 @@ using Apeiform.Contracts;
 
 namespace Apeiform.Storage;
 
-internal static class AssetFormats
+public static class AssetFormats
 {
+    public static string? InferKind(string extension) => extension.ToLowerInvariant() switch
+    {
+        ".png" or ".jpg" or ".jpeg" or ".webp" or ".tif" or ".tiff" or ".exr" or ".gif" or ".bmp" => "image",
+        ".obj" or ".glb" or ".gltf" or ".fbx" or ".usd" or ".usda" or ".usdc" or ".usdz" or ".stl" or ".3mf" => "model",
+        ".mp4" or ".mov" or ".mkv" or ".webm" or ".avi" or ".mpeg" or ".mpg" => "video",
+        ".wav" or ".mp3" or ".flac" or ".ogg" or ".opus" or ".m4a" or ".aac" => "audio",
+        _ => null,
+    };
+
     internal static bool Supports(string kind, string extension) => kind switch
     {
         "image" or "mask" => extension is ".png" or ".jpg" or ".jpeg" or ".webp" or ".tif" or ".tiff" or ".exr" or ".gif" or ".bmp",

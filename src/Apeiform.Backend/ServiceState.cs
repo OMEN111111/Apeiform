@@ -43,6 +43,7 @@ internal sealed class ServiceState
                 "canvases.create" => CreateCanvas(RequirePayload<CreateCanvasRequest>(request)),
                 "canvases.save" => SaveCanvas(RequirePayload<SaveCanvasRequest>(request)),
                 "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
+                "assets.importFile" => ImportAssetFile(RequirePayload<ImportAssetRequest>(request)),
                 "assets.importBytes" => ImportAssetBytes(RequirePayload<ImportAssetBytesRequest>(request)),
                 "images.encodeRgba" => EncodeImageRgba(RequirePayload<EncodeImageRequest>(request)),
                 "models.inspect" => InspectModel(RequirePayload<ModelInspectRequest>(request)),
@@ -201,8 +202,17 @@ internal sealed class ServiceState
     private ProjectSnapshot ImportAsset(ImportAssetRequest request)
     {
         using var project = ProjectStore.Open(RequireText(request.ManifestPath));
-        project.ImportAsset(RequireText(request.SourcePath), RequireText(request.Kind));
+        var mode = string.IsNullOrWhiteSpace(request.Mode) ? "clone" : request.Mode.Trim().ToLowerInvariant();
+        project.ImportAssetWithMode(RequireText(request.SourcePath), RequireText(request.Kind), mode);
         return RecordChange(project.GetSnapshot(), "asset.imported");
+    }
+
+    private ImportAssetBytesResult ImportAssetFile(ImportAssetRequest request)
+    {
+        using var project = ProjectStore.Open(RequireText(request.ManifestPath));
+        var mode = string.IsNullOrWhiteSpace(request.Mode) ? "clone" : request.Mode.Trim().ToLowerInvariant();
+        AssetSnapshot asset = project.ImportAssetWithMode(RequireText(request.SourcePath), RequireText(request.Kind), mode);
+        return new ImportAssetBytesResult(RecordChange(project.GetSnapshot(), "asset.imported"), asset);
     }
 
     private ImportAssetBytesResult ImportAssetBytes(ImportAssetBytesRequest request)
