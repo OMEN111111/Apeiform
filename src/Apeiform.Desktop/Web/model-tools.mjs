@@ -422,7 +422,7 @@ export function createModelTools({
         if (imgBindings !== approved.length) {
           mismatchReason = `${text('mvCompatMismatchWorkflow')} (${approved.length} vs ${imgBindings})`;
         }
-      } else if (approved.length > 1 && prof?.api?.requestTemplate && !prof.api.requestTemplate.includes('{{asset:2}}')) {
+      } else if (approved.length > 1 && prof?.api?.requestTemplate && !/\{\{(asset:2|assetUri:2|image|images|assets)[?|}]/.test(prof.api.requestTemplate)) {
         mismatchReason = `${text('mvCompatMismatchApi')} (${approved.length})`;
       }
     }

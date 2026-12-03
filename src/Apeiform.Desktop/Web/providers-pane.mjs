@@ -33,6 +33,7 @@ export const apiKeyPresets = {
     requestTemplate: JSON.stringify({
       model: '{{model}}',
       prompt: '{{prompt}}',
+      image: '{{image}}',
       n: '{{count}}',
       size: '{{size|1024x1024}}',
     }, null, 2),
@@ -53,6 +54,7 @@ export const apiKeyPresets = {
     requestTemplate: JSON.stringify({
       model: '{{model}}',
       prompt: '{{prompt}}',
+      image: '{{image}}',
       n: '{{count}}',
       size: '{{size|1024x1024}}',
     }, null, 2),
@@ -73,6 +75,7 @@ export const apiKeyPresets = {
     requestTemplate: JSON.stringify({
       model: '{{model}}',
       prompt: '{{prompt}}',
+      image: '{{image}}',
       size: '{{size|1K}}',
       response_format: 'b64_json',
       output_format: '{{outputFormat|jpeg}}',
@@ -95,6 +98,7 @@ export const apiKeyPresets = {
     requestTemplate: JSON.stringify({
       model: '{{model}}',
       prompt: '{{prompt}}',
+      image: '{{image}}',
       n: '{{count}}',
       size: '{{size|1024x1024}}',
       quality: '{{quality}}',
@@ -117,6 +121,7 @@ export const apiKeyPresets = {
     requestTemplate: JSON.stringify({
       model: '{{model}}',
       prompt: '{{prompt}}',
+      image: '{{image}}',
       n: '{{count}}',
       response_format: 'b64_json',
     }, null, 2),
@@ -195,7 +200,7 @@ function defaultApiMapping(category) {
     resultUrlKey: 'url',
     currency: '',
     requestTemplate: JSON.stringify(isImage
-      ? { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}', size: '{{size|1024x1024}}', output_format: '{{outputFormat|png}}' }
+      ? { model: '{{model}}', prompt: '{{prompt}}', image: '{{image}}', n: '{{count}}', size: '{{size|1024x1024}}', output_format: '{{outputFormat|png}}' }
       : isModel
         ? { model: '{{model}}', type: '{{taskType|generate}}', prompt: '{{prompt}}', texture: '{{texture|true}}', format: '{{targetFormat|glb}}', topology: '{{topology}}', face_limit: '{{faceLimit}}' }
         : { model: '{{model}}', prompt: '{{prompt}}', n: '{{count}}' }, null, 2),

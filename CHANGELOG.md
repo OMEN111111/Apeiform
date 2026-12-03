@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.5.4
+
+- 修复 **API 渠道运行「多视图生成」与图生图报 `Map all selected inputs to the request template.`（`api-input-unmapped`）的问题**：
+  - 后端 [CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs) 新增可选及数组形式的数据 URI/Base64 占位符（`{{image}}`、`{{images}}`、`{{assets}}`、`{{assetUri:N}}`、`{{asset:N?}}`、`{{assetUri:N?}}`），并在检测到已保存的图片类 API 模板未声明文件占位符时自动为参考图注入标准 `image` 字段（0 图省略、单图 Data URI、多图数组）。
+  - 更新 [providers-pane.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/providers-pane.mjs) 内置图片 API Key 预设及默认图片模板以显式包含 `{{image}}`，并同步更新 [locale.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/locale.mjs) 模板提示与 [model-tools.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-tools.mjs) 多图兼容校验。
+
 ## v0.5.3
 
 - 新增 **多视图节点（`多视图`）**：

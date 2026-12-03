@@ -242,6 +242,24 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         return JsonValue.Create(text);
     }
 
+    private static string MimeTypeFor(string extension) => extension.Trim().ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        ".gif" => "image/gif",
+        ".bmp" => "image/bmp",
+        ".mp4" => "video/mp4",
+        ".webm" => "video/webm",
+        ".mp3" => "audio/mpeg",
+        ".wav" => "audio/wav",
+        ".glb" => "model/gltf-binary",
+        _ => "application/octet-stream",
+    };
+
+    private static string ToDataUri(ProviderSource asset) =>
+        $"data:{MimeTypeFor(asset.Extension)};base64,{Convert.ToBase64String(asset.Bytes)}";
+
     internal JsonObject Prepare(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token)
     {
         var values = new Dictionary<string, JsonNode>(StringComparer.Ordinal)
@@ -285,7 +303,20 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         var template = ParseTemplate(mapping.RequestTemplate);
         var used = new HashSet<string>(StringComparer.Ordinal);
         var assets = task.Inputs.Where(input => input.AssetId.HasValue).ToArray();
+        var loadedAssets = new Dictionary<int, ProviderSource>();
+        var mappedAssetIndices = new HashSet<int>();
         long inputBytes = 0;
+
+        ProviderSource LoadAsset(int index)
+        {
+            if (!mappedAssetIndices.Add(index) || loadedAssets.ContainsKey(index))
+                throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
+            var asset = open(assets[index - 1], token);
+            if ((inputBytes += asset.Bytes.Length) > ProviderHttp.AssetLimit)
+                throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
+            loadedAssets[index] = asset;
+            return asset;
+        }
 
         bool TryExpand(JsonNode? node, out JsonNode? result)
         {
@@ -340,15 +371,57 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 result = null;
                 return false;
             }
-            if (defaultText is null && keyName.StartsWith("{{asset:", StringComparison.Ordinal) &&
-                int.TryParse(keyName.AsSpan(8, keyName.Length - 10), out int index) &&
-                index >= 1 && index <= assets.Length)
+            if (defaultText is null)
             {
-                var asset = open(assets[index - 1], token);
-                if (!first || (inputBytes += asset.Bytes.Length) > ProviderHttp.AssetLimit)
-                    throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
-                result = JsonValue.Create(Convert.ToBase64String(asset.Bytes));
-                return true;
+                if (baseName is "image" or "images" or "assets")
+                {
+                    if (assets.Length == 0)
+                    {
+                        result = null;
+                        return false;
+                    }
+                    if (!first)
+                        throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
+                    if (baseName == "image" && assets.Length == 1)
+                    {
+                        result = JsonValue.Create(ToDataUri(LoadAsset(1)));
+                        return true;
+                    }
+                    var arr = new JsonArray();
+                    bool asUri = baseName != "assets";
+                    for (int i = 1; i <= assets.Length; i++)
+                    {
+                        var loaded = LoadAsset(i);
+                        arr.Add(JsonValue.Create(asUri ? ToDataUri(loaded) : Convert.ToBase64String(loaded.Bytes)));
+                    }
+                    result = arr;
+                    return true;
+                }
+
+                bool optionalAsset = baseName.EndsWith('?');
+                string cleanName = optionalAsset ? baseName[..^1] : baseName;
+                bool isAssetUri = cleanName.StartsWith("assetUri:", StringComparison.Ordinal);
+                bool isAssetRaw = !isAssetUri && cleanName.StartsWith("asset:", StringComparison.Ordinal);
+                if (isAssetUri || isAssetRaw)
+                {
+                    string numPart = cleanName[(isAssetUri ? 9 : 6)..];
+                    if (int.TryParse(numPart, NumberStyles.None, CultureInfo.InvariantCulture, out int index) && index >= 1)
+                    {
+                        if (index <= assets.Length)
+                        {
+                            if (!first)
+                                throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
+                            var asset = LoadAsset(index);
+                            result = JsonValue.Create(isAssetUri ? ToDataUri(asset) : Convert.ToBase64String(asset.Bytes));
+                            return true;
+                        }
+                        if (optionalAsset)
+                        {
+                            result = null;
+                            return false;
+                        }
+                    }
+                }
             }
             throw new BackendException("api-input-missing", "The template references an unavailable input or parameter.");
         }
@@ -378,8 +451,25 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 request[field] = val.DeepClone();
         }
 
+        if (string.Equals(task.Settings.Category, "image", StringComparison.Ordinal) &&
+            assets.Length > 0 && mappedAssetIndices.Count == 0 &&
+            !request.ContainsKey("image") && !request.ContainsKey("images"))
+        {
+            if (assets.Length == 1)
+            {
+                request["image"] = JsonValue.Create(ToDataUri(LoadAsset(1)));
+            }
+            else
+            {
+                var arr = new JsonArray();
+                for (int i = 1; i <= assets.Length; i++)
+                    arr.Add(JsonValue.Create(ToDataUri(LoadAsset(i))));
+                request["image"] = arr;
+            }
+        }
+
         if ((positiveText.Length != 0 && !used.Contains("{{prompt}}")) ||
-            Enumerable.Range(1, assets.Length).Any(index => !used.Contains($"{{{{asset:{index}}}}}")))
+            Enumerable.Range(1, assets.Length).Any(index => !mappedAssetIndices.Contains(index)))
             throw new BackendException("api-input-unmapped", "Map all selected inputs to the request template.");
         return request;
     }
