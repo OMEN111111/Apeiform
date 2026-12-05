@@ -38,9 +38,20 @@ internal sealed class ProviderHttp(ProviderAccount account)
     }
 
     internal async Task<JsonNode> ReadJson(string path, HttpMethod method, HttpContent? body, CancellationToken token,
-        string? idempotencyKey = null)
+        string? idempotencyKey = null) =>
+        ParseJsonResponse(await Read(path, method, body, JsonLimit, token, idempotencyKey).ConfigureAwait(false));
+
+    internal async Task<JsonNode> TripoV3Json(string relativePath, HttpMethod? method = null, JsonNode? body = null, CancellationToken token = default)
     {
-        byte[] bytes = await Read(path, method, body, JsonLimit, token, idempotencyKey).ConfigureAwait(false);
+        using var content = body is null ? null : CreateJsonContent(body);
+        return await TripoV3ReadJson(relativePath, method ?? HttpMethod.Get, content, token).ConfigureAwait(false);
+    }
+
+    internal async Task<JsonNode> TripoV3ReadJson(string relativePath, HttpMethod method, HttpContent? body, CancellationToken token = default) =>
+        ParseJsonResponse(await ReadUri(ResolveTripoV3(relativePath), method, body, JsonLimit, token).ConfigureAwait(false));
+
+    private static JsonNode ParseJsonResponse(byte[] bytes)
+    {
         try { return JsonNode.Parse(bytes) ?? throw new JsonException(); }
         catch (JsonException) { throw new BackendException("invalid-provider-response", "The endpoint did not return a usable JSON object."); }
     }
@@ -156,10 +167,14 @@ internal sealed class ProviderHttp(ProviderAccount account)
         _ = await Read(path, HttpMethod.Post, content, 32768, token).ConfigureAwait(false);
     }
 
-    private async Task<byte[]> Read(string path, HttpMethod method, HttpContent? body, int limit, CancellationToken token,
+    private Task<byte[]> Read(string path, HttpMethod method, HttpContent? body, int limit, CancellationToken token,
+        string? idempotencyKey = null, bool allowSignedRedirect = false) =>
+        ReadUri(Resolve(path), method, body, limit, token, idempotencyKey, allowSignedRedirect);
+
+    private async Task<byte[]> ReadUri(Uri target, HttpMethod method, HttpContent? body, int limit, CancellationToken token,
         string? idempotencyKey = null, bool allowSignedRedirect = false)
     {
-        using var request = new HttpRequestMessage(method, Resolve(path)) { Content = body };
+        using var request = new HttpRequestMessage(method, target) { Content = body };
         if (account.Credential is { } value && account.Profile.Header is { } header && !request.Headers.TryAddWithoutValidation(header, value))
             throw ProviderRegistry.Invalid("The configured authentication header is unavailable.");
         if (idempotencyKey is not null) request.Headers.Add("Idempotency-Key", idempotencyKey);
@@ -238,6 +253,42 @@ internal sealed class ProviderHttp(ProviderAccount account)
             target.IdnHost != endpoint.IdnHost || target.Port != endpoint.Port ||
             target.UserInfo.Length != 0 || target.Fragment.Length != 0 ||
             !target.AbsolutePath.StartsWith(endpoint.AbsolutePath, StringComparison.Ordinal))
+            throw new BackendException("invalid-provider-url", "The request must stay within the configured service URL.");
+        return target;
+    }
+
+    internal Uri ResolveTripoV3(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || relativePath.StartsWith('/') || relativePath.Contains('\\') ||
+            relativePath.Contains(':') || relativePath.Contains('#') || relativePath.Any(char.IsControl) ||
+            relativePath.Split('/', '?').Contains(".."))
+            throw new BackendException("invalid-provider-url", "The request must stay within the configured service URL.");
+
+        Uri baseUri;
+        if (endpoint.IsLoopback)
+        {
+            baseUri = endpoint;
+        }
+        else if (endpoint.Scheme == Uri.UriSchemeHttps)
+        {
+            string host = endpoint.IdnHost;
+            if (host.Equals("tripo3d.ai", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".tripo3d.ai", StringComparison.OrdinalIgnoreCase))
+                baseUri = new Uri("https://openapi.tripo3d.ai/v3/");
+            else if (host.Equals("tripo3d.com", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".tripo3d.com", StringComparison.OrdinalIgnoreCase) ||
+                     host.Equals("tripo3d.cn", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".tripo3d.cn", StringComparison.OrdinalIgnoreCase))
+                baseUri = new Uri("https://openapi.tripo3d.com/v3/");
+            else
+                throw new BackendException("invalid-provider-url", "The request must stay within the configured service URL.");
+        }
+        else
+        {
+            throw new BackendException("invalid-provider-url", "The request must stay within the configured service URL.");
+        }
+
+        if (!Uri.TryCreate(baseUri, relativePath, out Uri? target) || target.Scheme != baseUri.Scheme ||
+            target.IdnHost != baseUri.IdnHost || target.Port != baseUri.Port ||
+            target.UserInfo.Length != 0 || target.Fragment.Length != 0 ||
+            !target.AbsolutePath.StartsWith(baseUri.AbsolutePath, StringComparison.Ordinal))
             throw new BackendException("invalid-provider-url", "The request must stay within the configured service URL.");
         return target;
     }

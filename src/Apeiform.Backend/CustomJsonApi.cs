@@ -605,14 +605,35 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         // Post-processing tasks
         FrozenInput modelInput = assets.FirstOrDefault(i => string.Equals(i.AssetKind, "model", StringComparison.OrdinalIgnoreCase))
             ?? throw new BackendException("invalid-selection", "This 3D task requires selecting a source 3D model node.");
-        string? originalTaskId = !string.IsNullOrWhiteSpace(modelInput.RemoteTaskId) &&
+        string? rawUpstreamId = !string.IsNullOrWhiteSpace(modelInput.RemoteTaskId) &&
             (modelInput.RemoteProviderId is null || modelInput.RemoteProviderId == task.Provider?.Id)
-            ? modelInput.RemoteTaskId
+            ? modelInput.RemoteTaskId.Trim()
             : null;
+        string? originalTaskId = rawUpstreamId is not null && rawUpstreamId.StartsWith("v3:", StringComparison.Ordinal)
+            ? rawUpstreamId[3..]
+            : rawUpstreamId;
+        bool preferV3 = http.Endpoint.AbsolutePath.Contains("/v3", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(originalTaskId);
+
+        async Task<(ProviderSource Source, string FileToken)> UploadV3Async(FrozenInput input)
+        {
+            var src = open(input, token);
+            if ((inputBytes += src.Bytes.Length) > ProviderHttp.AssetLimit)
+                throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
+            string fileToken = await UploadTripoV3FileAsync(src, token).ConfigureAwait(false);
+            return (src, fileToken);
+        }
+
+        async Task<string> ResolveTripoV3InputAsync()
+        {
+            if (!string.IsNullOrWhiteSpace(originalTaskId))
+                return originalTaskId;
+            var (_, fileToken) = await UploadV3Async(modelInput).ConfigureAwait(false);
+            return fileToken;
+        }
 
         async Task AttachModelSourceAsync(JsonObject target)
         {
-            if (originalTaskId is not null)
+            if (!string.IsNullOrWhiteSpace(originalTaskId))
             {
                 target["original_model_task_id"] = originalTaskId;
                 return;
@@ -630,13 +651,35 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         {
             case "texture":
             {
+                string[] posTexts = task.Inputs.Where(i => i.Text is not null && i.TextRole != "negative").Select(i => i.Text!).ToArray();
+                FrozenInput? refImg = assets.FirstOrDefault(i => i.AssetKind is null or "image" or "mask");
+                if (preferV3)
+                {
+                    postReq["__tripoV3Path"] = "models/texture";
+                    postReq["input"] = await ResolveTripoV3InputAsync().ConfigureAwait(false);
+                    postReq["pbr"] = true;
+                    postReq["texture_quality"] = opts.HdTexture ? "detailed" : "fast";
+                    if (refImg is not null || posTexts.Length > 0)
+                    {
+                        var texPrompt = new JsonObject();
+                        if (refImg is not null)
+                        {
+                            var (_, imgToken) = await UploadV3Async(refImg).ConfigureAwait(false);
+                            texPrompt["image"] = imgToken;
+                        }
+                        else
+                        {
+                            texPrompt["text"] = string.Join("\n", posTexts);
+                        }
+                        postReq["texture_prompt"] = texPrompt;
+                    }
+                    return postReq;
+                }
                 postReq["type"] = "texture_model";
                 await AttachModelSourceAsync(postReq).ConfigureAwait(false);
                 postReq["pbr"] = true;
                 postReq["texture_quality"] = opts.HdTexture ? "detailed" : "standard";
                 if (opts.TextureSize is > 0) postReq["texture_size"] = opts.TextureSize.Value;
-                string[] posTexts = task.Inputs.Where(i => i.Text is not null && i.TextRole != "negative").Select(i => i.Text!).ToArray();
-                FrozenInput? refImg = assets.FirstOrDefault(i => i.AssetKind is null or "image" or "mask");
                 if (posTexts.Length > 0 || refImg is not null)
                 {
                     var texPrompt = new JsonObject();
@@ -656,6 +699,15 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             case "retopo":
             {
+                if (preferV3)
+                {
+                    postReq["__tripoV3Path"] = "models/convert";
+                    postReq["input"] = await ResolveTripoV3InputAsync().ConfigureAwait(false);
+                    postReq["format"] = MapTripoConvertFormat(opts.TargetFormat);
+                    postReq["quad"] = string.Equals(opts.Topology, "quad", StringComparison.OrdinalIgnoreCase);
+                    postReq["face_limit"] = opts.FaceLimit ?? 10000;
+                    return postReq;
+                }
                 postReq["type"] = "convert_model";
                 await AttachModelSourceAsync(postReq).ConfigureAwait(false);
                 postReq["format"] = MapTripoConvertFormat(opts.TargetFormat);
@@ -665,6 +717,15 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             case "rig":
             {
+                if (preferV3)
+                {
+                    postReq["__tripoV3Path"] = "animations/rig";
+                    postReq["input"] = await ResolveTripoV3InputAsync().ConfigureAwait(false);
+                    postReq["out_format"] = string.Equals(opts.TargetFormat, "fbx", StringComparison.OrdinalIgnoreCase) ? "fbx" : "glb";
+                    postReq["rig_type"] = !string.IsNullOrWhiteSpace(opts.RigType) ? opts.RigType : "biped";
+                    postReq["spec"] = !string.IsNullOrWhiteSpace(opts.RigSpec) ? opts.RigSpec : "tripo";
+                    return postReq;
+                }
                 postReq["type"] = "animate_rig";
                 await AttachModelSourceAsync(postReq).ConfigureAwait(false);
                 postReq["out_format"] = string.Equals(opts.TargetFormat, "fbx", StringComparison.OrdinalIgnoreCase) ? "fbx" : "glb";
@@ -674,6 +735,13 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             case "animate":
             {
+                if (preferV3)
+                {
+                    postReq["__tripoV3Path"] = "animations/retarget";
+                    postReq["input"] = await ResolveTripoV3InputAsync().ConfigureAwait(false);
+                    postReq["animation"] = !string.IsNullOrWhiteSpace(opts.Animation) ? opts.Animation : "preset:walk";
+                    return postReq;
+                }
                 postReq["type"] = "animate_retarget";
                 await AttachModelSourceAsync(postReq).ConfigureAwait(false);
                 postReq["out_format"] = string.Equals(opts.TargetFormat, "fbx", StringComparison.OrdinalIgnoreCase) ? "fbx" : "glb";
@@ -682,9 +750,8 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             case "segment":
             {
-                postReq["type"] = "mesh_segmentation";
-                await AttachModelSourceAsync(postReq).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(task.Settings.Model)) postReq["model_version"] = task.Settings.Model;
+                postReq["__tripoV3Path"] = "mesh/segment";
+                postReq["input"] = await ResolveTripoV3InputAsync().ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(opts.SegmentGranularity))
                     postReq["segmentation_granularity"] = opts.SegmentGranularity;
                 postReq["split_by_connectivity"] = opts.SplitByConnectivity;
@@ -692,14 +759,15 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             case "smart_uv":
             {
-                postReq["type"] = "smart_uv";
-                await AttachModelSourceAsync(postReq).ConfigureAwait(false);
+                postReq["__tripoV3Path"] = "mesh/uv";
+                postReq["input"] = await ResolveTripoV3InputAsync().ConfigureAwait(false);
+                postReq["model"] = "default";
                 postReq["bake"] = opts.BakeUv;
                 return postReq;
             }
             case "highpoly":
             {
-                if (originalTaskId is null)
+                if (string.IsNullOrWhiteSpace(originalTaskId))
                     throw new BackendException("invalid-selection", "High-poly refine requires selecting a draft 3D model generated by the same Tripo3D channel.");
                 postReq["type"] = "refine_model";
                 postReq["draft_model_task_id"] = originalTaskId;
@@ -707,6 +775,17 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             case "convert":
             {
+                if (preferV3)
+                {
+                    postReq["__tripoV3Path"] = "models/convert";
+                    postReq["input"] = await ResolveTripoV3InputAsync().ConfigureAwait(false);
+                    postReq["format"] = MapTripoConvertFormat(opts.TargetFormat);
+                    if (!string.IsNullOrWhiteSpace(opts.Topology))
+                        postReq["quad"] = string.Equals(opts.Topology, "quad", StringComparison.OrdinalIgnoreCase);
+                    if (opts.FaceLimit is > 0) postReq["face_limit"] = opts.FaceLimit.Value;
+                    if (opts.TextureSize is > 0) postReq["texture_size"] = opts.TextureSize.Value;
+                    return postReq;
+                }
                 postReq["type"] = "convert_model";
                 await AttachModelSourceAsync(postReq).ConfigureAwait(false);
                 postReq["format"] = MapTripoConvertFormat(opts.TargetFormat);
@@ -958,19 +1037,39 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         }
     }
 
-    private async Task<string> UploadTripoAssetAsync(ProviderSource src, CancellationToken token)
+    private static MultipartFormDataContent BuildTripoFileForm(ProviderSource src)
     {
-        using var form = new MultipartFormDataContent();
-        using var fileContent = new ByteArrayContent(src.Bytes);
+        var form = new MultipartFormDataContent();
+        var fileContent = new ByteArrayContent(src.Bytes);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue(MimeTypeFor(src.Extension));
         form.Add(fileContent, "file", $"input.{TripoFileType(src.Extension)}");
-        JsonNode uploadResp = await http.ReadJson("upload", HttpMethod.Post, form, token).ConfigureAwait(false);
+        return form;
+    }
+
+    private static string ExtractTripoFileToken(JsonNode uploadResp)
+    {
         if (uploadResp is JsonObject uo && uo["code"] is JsonValue codeVal && codeVal.TryGetValue<long>(out long code) && code != 0)
             throw new BackendException("provider-validation", ProviderHttp.String(uo["message"]) ?? "Tripo upload failed.");
-        string? fileToken = ProviderHttp.String(At(uploadResp, "/data/image_token")) ?? ProviderHttp.String(At(uploadResp, "/data/file_token"));
+        string? fileToken = ProviderHttp.String(At(uploadResp, "/data/image_token"))
+            ?? ProviderHttp.String(At(uploadResp, "/data/file_token"))
+            ?? ProviderHttp.String(At(uploadResp, "/file_token"));
         if (string.IsNullOrWhiteSpace(fileToken))
             throw new BackendException("invalid-provider-response", "The Tripo upload response did not return a file token.");
         return fileToken;
+    }
+
+    private async Task<string> UploadTripoAssetAsync(ProviderSource src, CancellationToken token)
+    {
+        using var form = BuildTripoFileForm(src);
+        JsonNode uploadResp = await http.ReadJson("upload", HttpMethod.Post, form, token).ConfigureAwait(false);
+        return ExtractTripoFileToken(uploadResp);
+    }
+
+    private async Task<string> UploadTripoV3FileAsync(ProviderSource src, CancellationToken token)
+    {
+        using var form = BuildTripoFileForm(src);
+        JsonNode uploadResp = await http.TripoV3ReadJson("files", HttpMethod.Post, form, token).ConfigureAwait(false);
+        return ExtractTripoFileToken(uploadResp);
     }
 
     internal JsonObject Prepare(GenerationTask task, Func<FrozenInput, CancellationToken, ProviderSource> open, CancellationToken token) =>
@@ -1285,6 +1384,19 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             return ($"{queryAction}:{jobId}", null);
         }
 
+        if (body.ContainsKey("__tripoV3Path"))
+        {
+            string v3Path = ProviderHttp.String(body["__tripoV3Path"])!;
+            var payloadV3 = (JsonObject)body.DeepClone();
+            payloadV3.Remove("__tripoV3Path");
+            JsonNode responseV3 = await PostWithTransientRetryAsync(() => http.TripoV3Json(v3Path, HttpMethod.Post, payloadV3, token), token).ConfigureAwait(false);
+            if (responseV3 is JsonObject ro && ro["code"] is JsonValue cv && cv.TryGetValue<long>(out long code) && code != 0)
+                throw new BackendException("provider-validation", ProviderHttp.String(ro["message"]) ?? "Tripo3D rejected the request.");
+            string issuedV3 = ProviderHttp.String(At(responseV3, "/data/task_id"))
+                ?? ProviderHttp.RequiredString(At(responseV3, "/task_id"));
+            return ($"v3:{issuedV3}", null);
+        }
+
         string submitPath = mapping.SubmitPath;
         string? statusPrefix = null;
         JsonObject payload = body;
@@ -1297,27 +1409,42 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             payload.Remove("__statusPrefix");
         }
 
-        JsonNode response;
-        for (int attempt = 0; ; attempt++)
-        {
-            try
-            {
-                response = await http.Json(submitPath, HttpMethod.Post, payload, token).ConfigureAwait(false);
-                break;
-            }
-            catch (ProviderHttpError err) when (attempt < 2 && err.Status is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests)
-            {
-                await Task.Delay(800 * (attempt + 1), token).ConfigureAwait(false);
-            }
-        }
+        JsonNode response = await PostWithTransientRetryAsync(() => http.Json(submitPath, HttpMethod.Post, payload, token), token).ConfigureAwait(false);
         if (mapping.JobIdPath is null)
             return (null, await GetResults(response, token, extensionOverride).ConfigureAwait(false));
         string issuedId = ProviderHttp.RequiredString(At(response, mapping.JobIdPath));
         return (!string.IsNullOrEmpty(statusPrefix) ? $"{statusPrefix}:{issuedId}" : issuedId, null);
     }
 
+    private static async Task<JsonNode> PostWithTransientRetryAsync(Func<Task<JsonNode>> send, CancellationToken token)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await send().ConfigureAwait(false);
+            }
+            catch (ProviderHttpError err) when (attempt < 2 && err.Status is HttpStatusCode.NotFound or HttpStatusCode.TooManyRequests)
+            {
+                await Task.Delay(800 * (attempt + 1), token).ConfigureAwait(false);
+            }
+        }
+    }
+
     internal async Task<ProviderResult> Poll(string id, CancellationToken token, string? extensionOverride = null, Guid? taskId = null)
     {
+        if (IsTripoApi(http.Endpoint, mapping) && id.StartsWith("v3:", StringComparison.Ordinal))
+        {
+            string rawId = id[3..];
+            var v3Resp = await http.TripoV3Json($"tasks/{Uri.EscapeDataString(rawId)}", HttpMethod.Get, null, token).ConfigureAwait(false);
+            string v3State = ProviderHttp.String(At(v3Resp, "/data/status")) ?? ProviderHttp.RequiredString(At(v3Resp, "/status"));
+            if (v3State is "failed" or "cancelled" or "banned" or "expired" || v3State == mapping.FailureState)
+                return new(false, [], ActualCost(v3Resp), "provider-execution-failed");
+            if (v3State is "success" or "succeeded" || v3State == mapping.SuccessState)
+                return await GetResults(v3Resp, token, extensionOverride).ConfigureAwait(false);
+            return new(true, [], Progress: BuildTaskProgress(v3Resp, v3State, taskId));
+        }
+
         if (IsTencentHunyuanApi(http.Endpoint, mapping))
             return await PollTencentHunyuanAsync(id, token, extensionOverride, taskId).ConfigureAwait(false);
 
@@ -1333,14 +1460,17 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         if (state == mapping.FailureState) return new(false, [], ActualCost(response), "provider-execution-failed");
         if (state == mapping.SuccessState) return await GetResults(response, token, extensionOverride).ConfigureAwait(false);
 
+        return new(true, [], Progress: BuildTaskProgress(response, state, taskId));
+    }
+
+    private static TaskProgress? BuildTaskProgress(JsonNode response, string state, Guid? taskId)
+    {
+        if (!taskId.HasValue) return null;
         long? pct = ReadInt64(At(response, "/data/progress")) ?? ReadInt64(At(response, "/progress"));
         long? left = ReadInt64(At(response, "/data/running_left_time")) ?? ReadInt64(At(response, "/running_left_time"));
         int? clampedPct = pct.HasValue ? (int)Math.Clamp(pct.Value, 0, 99) : null;
-        TaskProgress? prog = taskId.HasValue
-            ? new TaskProgress(taskId.Value, null, clampedPct, clampedPct.HasValue ? 100 : null, null,
-                Percent: clampedPct, EstimatedRemainingSeconds: left is > 0 ? left : null, Stage: state)
-            : null;
-        return new(true, [], Progress: prog);
+        return new TaskProgress(taskId.Value, null, clampedPct, clampedPct.HasValue ? 100 : null, null,
+            Percent: clampedPct, EstimatedRemainingSeconds: left is > 0 ? left : null, Stage: state);
     }
 
     private async Task<ProviderResult> PollTencentHunyuanAsync(string id, CancellationToken token, string? extensionOverride, Guid? taskId)
@@ -1395,6 +1525,8 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
     private async Task<ProviderResult> GetResults(JsonNode response, CancellationToken token, string? extensionOverride = null)
     {
         JsonNode? result = At(response, mapping.ResultPath);
+        if (result is null && IsTripoApi(http.Endpoint, mapping))
+            result = At(response, "/data/output");
         var values = result is JsonArray list ? list.ToArray() : new[] { result };
         if (values.Length > 8)
             throw new BackendException("provider-output-count", "The endpoint returned more than eight outputs.");
@@ -1405,7 +1537,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             string? encoded = ProviderHttp.String(item is JsonObject file ? file[mapping.ResultDataKey ?? "base64"] : item);
             string? url = item is JsonObject value
                 ? ResolveResultUrl(value, mapping.ResultUrlKey ?? "url") ??
-                    (IsTripoApi(http.Endpoint, mapping) ? ResolveResultUrl(value, "pbr_model,model,base_model,rigged_model") : null)
+                    (IsTripoApi(http.Endpoint, mapping) ? ResolveResultUrl(value, "model_url,pbr_model,model,base_model,rigged_model") : null)
                 : null;
             if (encoded is null && url is null) continue;
             byte[] bytes;

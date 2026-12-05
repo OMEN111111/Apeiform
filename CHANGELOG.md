@@ -1,5 +1,13 @@
 # 更新日志
 
+## v0.5.9
+
+- 修复 **Tripo3D 智能 UV（`smart_uv`）报错 `The request body is malformed` 及外部导入/跨渠道模型后处理兼容性**（[ProviderHttp.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/ProviderHttp.cs)、[CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs)）：
+  - 在 `ProviderHttp` 新增 Tripo v3 安全域名白名单映射（`tripo3d.ai` → `https://openapi.tripo3d.ai/v3/`、`tripo3d.com` / `tripo3d.cn` → `https://openapi.tripo3d.com/v3/`），保持既有 v2 渠道配置零改动无缝兼容。
+  - 将 **智能 UV（`smart_uv`）** 路由至 Tripo v3 `POST /v3/mesh/uv`（发送 `{"input": "<task_id 或 file_token>", "model": "default", "bake": <bool>}`），并将 **组件拆分（`segment`）** 路由至 `POST /v3/mesh/segment`（移除生模 `model_version` 参数）。
+  - 当所选 3D 模型无同渠道 `RemoteTaskId`（本地导入或跨渠道模型）时，自动通过 `POST /v3/files` 上传换取 `file_token` 并走对应 v3 后处理接口（`models/texture`、`models/convert`、`animations/rig`、`animations/retarget`）；保留同渠道 v2 上游 `RemoteTaskId` 的原链路兼容。
+  - `Submit` / `Poll` / `GetResults` 兼容 v3 任务 ID（`v3:` 前缀追踪并在下游链式调用自动剥离）、轮询 `/v3/tasks/{task_id}` 及 `output.model_url` 下载解析。
+
 ## v0.5.8
 
 - 新增 **3D 检视与属性：骨骼动画播放与绑骨测试**（[model-viewport.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-viewport.mjs)、[model-tools.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-tools.mjs)）：
