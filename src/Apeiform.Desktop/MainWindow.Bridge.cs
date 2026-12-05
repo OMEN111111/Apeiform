@@ -128,6 +128,13 @@ internal sealed partial class MainWindow
                 foreach (var recent in recents)
                     openable.Add(recent.ManifestPath);
                 return recents;
+            case "projects.removeRecent":
+                var rem = Payload<OpenProjectRequest>(call);
+                var remaining = await BackendCall<RecentProject[]>(call.Method, rem);
+                string remFull = Path.GetFullPath(rem.ManifestPath);
+                if (!string.Equals(remFull, activeManifest, StringComparison.OrdinalIgnoreCase))
+                    openable.Remove(remFull);
+                return remaining;
             case "projects.create":
                 var create = Payload<CreateProjectRequest>(call);
                 RequireAuthorizedPath(create.Directory, pickedDirectory);
@@ -177,6 +184,8 @@ internal sealed partial class MainWindow
                 return await BackendCall<bool>(call.Method, Payload<ProviderRequest>(call));
             case "providers.diagnose":
                 return await BackendCall<ProviderDiagnostic>(call.Method, Payload<ProviderRequest>(call));
+            case "providers.balance":
+                return await BackendCall<ProviderBalance?>(call.Method, Payload<ProviderRequest>(call));
             case "providers.discoverModels":
                 return await BackendCall<ProviderDiagnostic>(call.Method, Payload<SaveProviderRequest>(call));
             case "providers.start":

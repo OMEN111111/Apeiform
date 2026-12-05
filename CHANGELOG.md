@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.5.10
+
+- 新增 **项目列表删除与点击左上角返回项目页**：
+  - 在欢迎页「最近项目」列表每行右侧新增移除按钮（`×`），可一键从最近列表移除已添加项目，完全保留本地项目文件夹与数据（[RecentProjects.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/RecentProjects.cs)、[app.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/app.mjs)）。
+  - 将左上角 `Apeiform` 标识升级为可点击按钮（`#brand-home`），打开项目后点击可先自动保存并一键返回项目选择界面（[index.html](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/index.html)）。
+- 新增 **生成节点内显示渠道实时余额并区分货币与积分**（[CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs)、[providers-pane.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/providers-pane.mjs)、[node-editor.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/node-editor.mjs)）：
+  - 在图片生成、模型生成、多视图生成、视频生成节点内展示当前选中 API 渠道的余额与手动刷新按钮（`↻`，60 秒缓存并发去重）。
+  - 自动区分 **积分余额**（如 Tripo3D / Meshy 与 `PTS`/`CRD` 积分单位，展示「积分余额 XXX 积分」，并修正预设币种为 `PTS`）与 **货币余额**（展示货币符号与标准币种代码，如 `¥120.50 CNY` / `$1.20 USD`）。
+- 修复 **3D 四边面模型线框模式对角线问题并新增右上角网格统计**：
+  - 在 [model-viewport.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-viewport.mjs) 中新增流式四边面拓扑识别 `analyzePrimitiveTopology`，重构 `ensureWireVao` 抑制共面凸四边面对角线渲染，使四边面模型（以及立方体等规整四边面几何体）在线框与材质+线框模式下均显示真实四边面边线；同时保护纯三角面模型与大面数雕刻模型不误合并且性能流畅。
+  - 在 3D 预览节点右上角新增半透明悬浮统计框（`.model-viewport-stats`），实时展示 **四边面数 / 三角面数 / 顶点数**，并在 3D 检视与属性面板同步显示拆分后的四边面与三角面计数。
+
 ## v0.5.9
 
 - 修复 **Tripo3D 智能 UV（`smart_uv`）报错 `The request body is malformed` 及外部导入/跨渠道模型后处理兼容性**（[ProviderHttp.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/ProviderHttp.cs)、[CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs)）：

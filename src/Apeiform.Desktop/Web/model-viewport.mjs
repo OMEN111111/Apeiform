@@ -1028,6 +1028,165 @@ export function evaluateScenePose(parsed, options = {}) {
   return { trs, worldMatrices, getSkinMatrices };
 }
 
+export function analyzePrimitiveTopology(pos, indices, buildWireIndices = false) {
+  const triCount = indices ? Math.floor(indices.length / 3) : 0;
+  const vCount = pos ? Math.floor(pos.length / 3) : 0;
+  if (triCount === 0 || vCount === 0) {
+    return {
+      isQuadMesh: false,
+      quadCount: 0,
+      pureTriCount: triCount,
+      totalTriCount: triCount,
+      vertexCount: vCount,
+      wireIndices: buildWireIndices ? new Uint32Array(0) : null,
+    };
+  }
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < vCount; i++) {
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    if (x < minX) minX = x; if (y < minY) minY = y; if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z;
+  }
+  const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+  const eps = Math.max(1e-5, diag * 1e-4);
+  const eps2 = eps * eps;
+
+  const samePos = (i, j) => {
+    if (i === j) return true;
+    const dx = pos[i * 3] - pos[j * 3];
+    const dy = pos[i * 3 + 1] - pos[j * 3 + 1];
+    const dz = pos[i * 3 + 2] - pos[j * 3 + 2];
+    return dx * dx + dy * dy + dz * dz <= eps2;
+  };
+  const dist = (i, j) => Math.hypot(pos[i * 3] - pos[j * 3], pos[i * 3 + 1] - pos[j * 3 + 1], pos[i * 3 + 2] - pos[j * 3 + 2]);
+  const angleDeg = (a, b, c) => {
+    const ux = pos[a * 3] - pos[b * 3], uy = pos[a * 3 + 1] - pos[b * 3 + 1], uz = pos[a * 3 + 2] - pos[b * 3 + 2];
+    const vx = pos[c * 3] - pos[b * 3], vy = pos[c * 3 + 1] - pos[b * 3 + 1], vz = pos[c * 3 + 2] - pos[b * 3 + 2];
+    const den = (Math.hypot(ux, uy, uz) * Math.hypot(vx, vy, vz)) || 1;
+    return Math.acos(Math.max(-1, Math.min(1, (ux * vx + uy * vy + uz * vz) / den))) * (180 / Math.PI);
+  };
+  const triNormal = (a, b, c) => {
+    const ux = pos[b * 3] - pos[a * 3], uy = pos[b * 3 + 1] - pos[a * 3 + 1], uz = pos[b * 3 + 2] - pos[a * 3 + 2];
+    const vx = pos[c * 3] - pos[a * 3], vy = pos[c * 3 + 1] - pos[a * 3 + 1], vz = pos[c * 3 + 2] - pos[a * 3 + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    return len > 1e-12 ? [nx / len, ny / len, nz / len] : null;
+  };
+
+  const matchPair = (t1, t2, strict) => {
+    const a0 = indices[t1 * 3], a1 = indices[t1 * 3 + 1], a2 = indices[t1 * 3 + 2];
+    const b0 = indices[t2 * 3], b1 = indices[t2 * 3 + 1], b2 = indices[t2 * 3 + 2];
+    let u = -1, v = -1, w1 = -1, w2 = -1;
+    const aEdges = [[a0, a1, a2], [a1, a2, a0], [a2, a0, a1]];
+    const bEdges = [[b0, b1, b2], [b1, b2, b0], [b2, b0, b1]];
+    for (let i = 0; i < 3; i++) {
+      const [au, av, aw] = aEdges[i];
+      for (let j = 0; j < 3; j++) {
+        const [bu, bv, bw] = bEdges[j];
+        if (samePos(au, bv) && samePos(av, bu)) {
+          u = au; v = av; w1 = aw; w2 = bw;
+          break;
+        }
+      }
+      if (u >= 0) break;
+    }
+    if (u < 0 || samePos(w1, w2)) return null;
+    const n1 = triNormal(u, v, w1);
+    const n2 = triNormal(v, u, w2);
+    if (!n1 || !n2) return null;
+    const coplan = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
+    if (coplan < (strict ? 0.995 : 0.85)) return null;
+
+    const ax = n1[0] + n2[0], ay = n1[1] + n2[1], az = n1[2] + n2[2];
+    const corners = [u, w1, v, w2];
+    let sign = 0;
+    for (let k = 0; k < 4; k++) {
+      const p0 = corners[k], p1 = corners[(k + 1) & 3], p2 = corners[(k + 2) & 3];
+      const e1x = pos[p1 * 3] - pos[p0 * 3], e1y = pos[p1 * 3 + 1] - pos[p0 * 3 + 1], e1z = pos[p1 * 3 + 2] - pos[p0 * 3 + 2];
+      const e2x = pos[p2 * 3] - pos[p1 * 3], e2y = pos[p2 * 3 + 1] - pos[p1 * 3 + 1], e2z = pos[p2 * 3 + 2] - pos[p1 * 3 + 2];
+      const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
+      const dot = cx * ax + cy * ay + cz * az;
+      if (Math.abs(dot) < 1e-12) return null;
+      const s = dot > 0 ? 1 : -1;
+      if (sign === 0) sign = s;
+      else if (s !== sign) return null;
+    }
+
+    const aA = angleDeg(w2, u, w1), aB = angleDeg(u, w1, v), aC = angleDeg(w1, v, w2), aD = angleDeg(v, w2, u);
+    const avgDev90 = (Math.abs(aA - 90) + Math.abs(aB - 90) + Math.abs(aC - 90) + Math.abs(aD - 90)) * 0.25;
+    const dDiag = dist(u, v);
+    const avgSide = (dist(u, w1) + dist(w1, v) + dist(v, w2) + dist(w2, u)) * 0.25;
+    const ratio = dDiag / (avgSide || 1);
+    if (strict) {
+      if (avgDev90 > 8 || ratio < 1.2) return null;
+    } else {
+      if (Math.min(aA, aB, aC, aD) < 20 || Math.max(aA, aB, aC, aD) > 165 || ratio < 0.95) return null;
+    }
+    return { u, w1, v, w2, avgDev90, ratio };
+  };
+
+  const totalPairs = Math.floor(triCount / 2);
+  const sampleStep = Math.max(1, Math.floor(totalPairs / 3000)) * 2;
+  let sampleSlots = 0, sampleMatched = 0, sampleQuadLike = 0, sampleDevSum = 0;
+  for (let t = 0; t + 1 < triCount; t += sampleStep) {
+    sampleSlots++;
+    const m = matchPair(t, t + 1, false);
+    if (m) {
+      sampleMatched++;
+      if (m.avgDev90 < 18 && m.ratio >= 1.12) sampleQuadLike++;
+      sampleDevSum += m.avgDev90;
+    }
+  }
+  const isQuadMesh = sampleSlots > 0 && (sampleQuadLike / sampleSlots) >= 0.45 && (sampleDevSum / (sampleMatched || 1)) <= 16;
+  const detectQuads = isQuadMesh || triCount <= 2048;
+
+  const wireBuf = buildWireIndices ? new Uint32Array(triCount * 6) : null;
+  let writePtr = 0;
+  let quadCount = 0;
+
+  if (detectQuads) {
+    for (let t = 0; t < triCount; ) {
+      const m = t + 1 < triCount ? matchPair(t, t + 1, !isQuadMesh) : null;
+      if (m) {
+        quadCount++;
+        if (wireBuf) {
+          wireBuf[writePtr++] = m.u; wireBuf[writePtr++] = m.w1;
+          wireBuf[writePtr++] = m.w1; wireBuf[writePtr++] = m.v;
+          wireBuf[writePtr++] = m.v; wireBuf[writePtr++] = m.w2;
+          wireBuf[writePtr++] = m.w2; wireBuf[writePtr++] = m.u;
+        }
+        t += 2;
+      } else {
+        if (wireBuf) {
+          const i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+          wireBuf[writePtr++] = i0; wireBuf[writePtr++] = i1;
+          wireBuf[writePtr++] = i1; wireBuf[writePtr++] = i2;
+          wireBuf[writePtr++] = i2; wireBuf[writePtr++] = i0;
+        }
+        t += 1;
+      }
+    }
+  } else if (wireBuf) {
+    for (let t = 0; t < triCount; t++) {
+      const i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+      wireBuf[writePtr++] = i0; wireBuf[writePtr++] = i1;
+      wireBuf[writePtr++] = i1; wireBuf[writePtr++] = i2;
+      wireBuf[writePtr++] = i2; wireBuf[writePtr++] = i0;
+    }
+  }
+
+  return {
+    isQuadMesh,
+    quadCount,
+    pureTriCount: triCount - quadCount * 2,
+    totalTriCount: triCount,
+    vertexCount: vCount,
+    wireIndices: wireBuf ? wireBuf.subarray(0, writePtr) : null,
+  };
+}
+
 function compileProgram(gl, vsSrc, fsSrc) {
   const vs = gl.createShader(gl.VERTEX_SHADER);
   gl.shaderSource(vs, vsSrc); gl.compileShader(vs);
@@ -1226,7 +1385,14 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         } catch { return null; }
       }));
 
+      let totalQuads = 0, totalPureTris = 0, totalTris = 0, totalVerts = 0;
       const gpuPrims = parsed.primitives.map((p) => {
+        const topo = analyzePrimitiveTopology(p.pos, p.indices, false);
+        totalQuads += topo.quadCount;
+        totalPureTris += topo.pureTriCount;
+        totalTris += topo.totalTriCount;
+        totalVerts += topo.vertexCount;
+
         const vao = gl.createVertexArray();
         gl.bindVertexArray(vao);
         const makeBuf = (loc, data, size) => {
@@ -1254,7 +1420,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         const pickTex = (idx) => (idx !== null && idx !== undefined ? gpuTextures[idx] ?? null : null);
         return {
           vao, wireVao: null, bufPos, bufNrm, bufUv, bufCol, bufJoints, bufWeights,
-          rawIndices: p.indices, count: p.indices.length, wireCount: 0,
+          rawPos: p.pos, rawIndices: p.indices, count: p.indices.length, wireCount: 0,
           hasUv: p.hasUv, hasVertexColor: p.hasVertexColor, hasSkin: p.hasSkin,
           nodeIdx: p.nodeIdx, skinIdx: p.skinIdx,
           world: p.world, normalMat: nMat,
@@ -1275,7 +1441,13 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       }
-      return { inspect, gpu: { center: parsed.center, radius: parsed.radius, prims: gpuPrims, parsed, jointTex } };
+      const stats = {
+        quadCount: totalQuads,
+        pureTriCount: totalPureTris,
+        totalTriCount: totalTris,
+        vertexCount: totalVerts,
+      };
+      return { inspect, gpu: { center: parsed.center, radius: parsed.radius, prims: gpuPrims, parsed, jointTex, stats } };
     })();
     cache.set(key, pending);
     try { return await pending; } catch (err) { cache.delete(key); throw err; }
@@ -1283,14 +1455,8 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
 
   function ensureWireVao(p) {
     if (p.wireVao || !gl || !p.rawIndices) return;
-    const indices = p.rawIndices;
-    const wireIndices = new Uint32Array(indices.length * 2);
-    for (let i = 0; i + 2 < indices.length; i += 3) {
-      const k = i * 2;
-      wireIndices[k] = indices[i]; wireIndices[k + 1] = indices[i + 1];
-      wireIndices[k + 2] = indices[i + 1]; wireIndices[k + 3] = indices[i + 2];
-      wireIndices[k + 4] = indices[i + 2]; wireIndices[k + 5] = indices[i];
-    }
+    const topo = analyzePrimitiveTopology(p.rawPos, p.rawIndices, true);
+    const wireIndices = topo.wireIndices;
     const wireVao = gl.createVertexArray();
     gl.bindVertexArray(wireVao);
     const bindExisting = (loc, buf, size) => {
@@ -1312,6 +1478,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     gl.bindVertexArray(null);
     p.wireVao = wireVao;
     p.wireCount = wireIndices.length;
+    p.rawPos = null;
     p.rawIndices = null;
   }
 
@@ -1737,6 +1904,10 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     badge.className = 'model-viewport-badge';
     badge.textContent = (asset.name.split('.').pop() || '3D').toUpperCase();
 
+    const statsOverlay = document.createElement('div');
+    statsOverlay.className = 'model-viewport-stats';
+    statsOverlay.hidden = true;
+
     const fallback = document.createElement('div');
     fallback.className = 'model-viewport-fallback';
     fallback.hidden = true;
@@ -1745,7 +1916,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
     loading.className = 'model-viewport-loading';
     loading.textContent = text?.('modelLoading') || 'Loading 3D…';
 
-    container.append(canvas, badge, toolbar, fallback, loading);
+    container.append(canvas, badge, statsOverlay, toolbar, fallback, loading);
 
     let gpu = null;
     let alive = true;
@@ -1788,6 +1959,20 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
         return;
       }
       gpu = entry.gpu;
+      if (gpu.stats) {
+        const { quadCount, pureTriCount, vertexCount } = gpu.stats;
+        const rows = [
+          `${text?.('modelStatQuads') || 'Quads'} ${quadCount.toLocaleString()}`,
+          `${text?.('modelStatTris') || 'Tris'} ${pureTriCount.toLocaleString()}`,
+          `${text?.('modelStatVerts') || 'Verts'} ${vertexCount.toLocaleString()}`,
+        ];
+        statsOverlay.replaceChildren(...rows.map((line) => {
+          const span = document.createElement('span');
+          span.textContent = line;
+          return span;
+        }));
+        statsOverlay.hidden = false;
+      }
       await ctrl.render();
     }).catch((err) => {
       if (!alive) return;

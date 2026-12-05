@@ -150,7 +150,7 @@ export const modelApiKeyPresets = {
     resultUrlKey: 'pbr_model,model,base_model,rigged_model',
     balancePath: 'user/balance',
     balanceValuePath: '/data/balance',
-    currency: 'USD',
+    currency: 'PTS',
     requestTemplate: JSON.stringify({
       type: '{{taskType|text_to_model}}',
       prompt: '{{prompt}}',
@@ -178,7 +178,7 @@ export const modelApiKeyPresets = {
     resultUrlKey: 'pbr_model,model,base_model,rigged_model',
     balancePath: 'user/balance',
     balanceValuePath: '/data/balance',
-    currency: 'CNY',
+    currency: 'PTS',
     requestTemplate: JSON.stringify({
       type: '{{taskType|text_to_model}}',
       prompt: '{{prompt}}',
@@ -263,10 +263,73 @@ function defaultApiMapping(category) {
   };
 }
 
-export function createProvidersPane({ byId, text, call, openDialog, onChange }) {
+const CREDIT_CURRENCIES = new Set(['PTS', 'CRD', 'CRT', 'CR', 'CREDITS']);
+const CURRENCY_SYMBOLS = { CNY: '¥', RMB: '¥', USD: '$', EUR: '€', GBP: '£', JPY: '¥', KRW: '₩', HKD: 'HK$' };
+
+export function formatProviderBalance(balance, profile, text) {
+  if (!balance) return '';
+  let endpointHost = '';
+  try { endpointHost = new URL(profile?.endpoint || '').hostname.toLowerCase(); } catch {}
+  const cur = String(balance.currency || profile?.api?.currency || '').trim().toUpperCase();
+  const isCreditHost = ['tripo3d.ai', 'tripo3d.com', 'tripo3d.cn', 'meshy.ai'].some(
+    (s) => endpointHost === s || endpointHost.endsWith(`.${s}`),
+  );
+  const isCredits = balance.balanceKind === 'credits' || CREDIT_CURRENCIES.has(cur) || isCreditHost;
+  const num = Number(balance.amount ?? 0);
+  if (isCredits) {
+    const label = text(balance.low ? 'lowCreditsBalance' : 'creditsBalance');
+    const unit = text('creditsUnit');
+    const valStr = Number.isInteger(num) ? String(num) : num.toFixed(2).replace(/\.?0+$/, '');
+    return `${label} ${valStr} ${unit}`;
+  }
+  const label = text(balance.low ? 'lowCurrencyBalance' : 'currencyBalance');
+  const code = cur || 'USD';
+  const sym = CURRENCY_SYMBOLS[code] ?? `${code} `;
+  return `${label} ${sym}${num.toFixed(2)} ${code}`;
+}
+
+export function createProvidersPane({ byId, text, call, openDialog, onChange, onBalanceChange }) {
   let profiles = [], editing, pending = false, discovered = [], confirmingDelete = false;
   let workflows = [], workflowId = null;
   let category = 'image', method = null, nameAuto = false;
+  const balanceCache = new Map();
+  const balancePending = new Map();
+  const BALANCE_TTL_MS = 60000;
+
+  function getBalanceState(providerId) {
+    return providerId ? (balanceCache.get(providerId) ?? null) : null;
+  }
+
+  function ensureBalance(providerId, force = false) {
+    if (!providerId) return Promise.resolve(null);
+    const profile = profiles.find((p) => p.id === providerId);
+    if (!profile || profile.kind !== 'json-api' || !profile.api?.balancePath) {
+      balanceCache.set(providerId, { status: 'none', balance: null, fetchedAt: Date.now() });
+      return Promise.resolve(null);
+    }
+    const cached = balanceCache.get(providerId);
+    if (!force && cached && (cached.status === 'loading' || (Date.now() - (cached.fetchedAt || 0) < BALANCE_TTL_MS))) {
+      return balancePending.get(providerId) ?? Promise.resolve(cached.balance ?? null);
+    }
+    if (balancePending.has(providerId)) return balancePending.get(providerId);
+    balanceCache.set(providerId, { status: 'loading', balance: cached?.balance ?? null, fetchedAt: cached?.fetchedAt ?? 0 });
+    onBalanceChange?.(providerId);
+    const p = (async () => {
+      try {
+        const bal = await call('providers.balance', { id: providerId });
+        balanceCache.set(providerId, { status: bal ? 'ok' : 'none', balance: bal ?? null, fetchedAt: Date.now() });
+        return bal ?? null;
+      } catch (err) {
+        balanceCache.set(providerId, { status: 'error', balance: cached?.balance ?? null, error: err?.message || '', fetchedAt: Date.now() });
+        return null;
+      } finally {
+        balancePending.delete(providerId);
+        onBalanceChange?.(providerId);
+      }
+    })();
+    balancePending.set(providerId, p);
+    return p;
+  }
   const get = (id) => byId(`provider-${id}`);
   const val = (id) => get(id).value;
   const categories = [...document.querySelectorAll('[data-channel-category]')];
@@ -1116,7 +1179,11 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
       renderDiscoveredList();
     }
     const balance = result.balance;
-    const observed = balance ? `${text(balance.low ? 'lowBalance' : 'balance')} ${balance.amount} ${balance.currency} (${new Date(balance.observedAt).toLocaleString()})` : '';
+    if (balance && editing?.id) {
+      balanceCache.set(editing.id, { status: 'ok', balance, fetchedAt: Date.now() });
+      onBalanceChange?.(editing.id);
+    }
+    const observed = balance ? `${formatProviderBalance(balance, editing, text)} (${new Date(balance.observedAt).toLocaleString()})` : '';
     const modelStatus = discovered.length ? `${discovered.length} ${text('discoveredModels')}` : text('providerNoDiscoveredModels');
     return [text('providerReachable'), result.version, modelStatus, observed].filter(Boolean).join(' · ');
   }
@@ -1263,7 +1330,12 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange }) 
   byId('providers-dialog').addEventListener('close', () => { get('credential').value = ''; });
 
   return {
-    refresh,
+    refresh: async () => {
+      balanceCache.clear();
+      return refresh();
+    },
+    getBalanceState,
+    ensureBalance,
     canRun: (binding) => !binding || profiles.some((profile) => profile.id === binding.id && profile.revision === binding.revision),
     available: (category) => profiles.filter((profile) => profile.category === category),
     localWorkflows: () => profiles.filter((profile) => profile.kind === 'comfyui')

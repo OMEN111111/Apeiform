@@ -40,6 +40,7 @@ internal sealed class ServiceState
                 "projects.create" => CreateProject(RequirePayload<CreateProjectRequest>(request)),
                 "projects.open" => OpenProject(RequirePayload<OpenProjectRequest>(request)),
                 "projects.recent" => WithoutPayload(request, _recents.Read),
+                "projects.removeRecent" => _recents.Remove(RequireText(RequirePayload<OpenProjectRequest>(request).ManifestPath)),
                 "canvases.create" => CreateCanvas(RequirePayload<CreateCanvasRequest>(request)),
                 "canvases.save" => SaveCanvas(RequirePayload<SaveCanvasRequest>(request)),
                 "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
@@ -150,6 +151,13 @@ internal sealed class ServiceState
                     return WireResponse.Success(request.RequestId, workflowFile is not null
                         ? await workflow.ReadWorkflow(workflowFile.File, deadline.Token).ConfigureAwait(false)
                         : await workflow.ListWorkflows(deadline.Token).ConfigureAwait(false));
+                }
+                if (request.Method == "providers.balance")
+                {
+                    ProviderBalance? bal = account.Profile.Kind == "json-api" && account.Profile.Api is { BalancePath: not null, BalanceValuePath: not null } balApi
+                        ? await new CustomJsonApi(http, balApi).QueryBalanceAsync(deadline.Token).ConfigureAwait(false)
+                        : null;
+                    return WireResponse.Success(request.RequestId, bal);
                 }
                 ProviderDiagnostic diagnostic = account.Profile.Kind switch
                 {

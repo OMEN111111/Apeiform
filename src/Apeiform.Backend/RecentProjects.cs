@@ -31,13 +31,41 @@ internal sealed class RecentProjects(string dataDirectory)
         }
     }
 
-    internal void Record(ProjectSnapshot project)
+    internal RecentProject[] Record(ProjectSnapshot project)
     {
         var latest = new RecentProject(project.ManifestPath, project.Name, DateTimeOffset.UtcNow);
         StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         RecentProject[] recents = Read()
             .Where(item => !string.Equals(item.ManifestPath, latest.ManifestPath, comparison))
             .Prepend(latest).Take(MaximumItems).ToArray();
+        Write(recents);
+        return recents;
+    }
+
+    internal RecentProject[] Remove(string manifestPath)
+    {
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string normalized = Path.GetFullPath(manifestPath);
+        RecentProject[] recents = Read()
+            .Where(item =>
+            {
+                try
+                {
+                    return !string.Equals(Path.GetFullPath(item.ManifestPath), normalized, comparison);
+                }
+                catch
+                {
+                    return !string.Equals(item.ManifestPath, manifestPath, comparison);
+                }
+            })
+            .ToArray();
+        Write(recents);
+        return recents;
+    }
+
+    private void Write(RecentProject[] recents)
+    {
+        Directory.CreateDirectory(dataDirectory);
         string temporary = Path.Combine(dataDirectory, $"recent-projects-{Guid.NewGuid():N}.tmp");
         try
         {

@@ -160,14 +160,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             var response = await http.Json(modelsPath, token: token).ConfigureAwait(false);
             models = ExtractModels(response, mapping.ModelListPath!);
         }
-        ProviderBalance? balance = null;
-        if (mapping.BalancePath is { } balancePath)
-        {
-            var response = await http.Json(balancePath, token: token).ConfigureAwait(false);
-            if (At(response, mapping.BalanceValuePath!) is JsonValue value && value.TryGetValue<decimal>(out decimal amount))
-                balance = new(amount, mapping.Currency!, DateTimeOffset.UtcNow, mapping.LowBalanceThreshold is decimal threshold && amount < threshold);
-            else throw new BackendException("invalid-provider-response", "The balance response did not match the configured numeric field.");
-        }
+        ProviderBalance? balance = await QueryBalanceAsync(token).ConfigureAwait(false);
         if (models.Length == 0 && mapping.ModelsPath is null && catalog.Length == 0)
         {
             try
@@ -301,6 +294,36 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
 
     internal static bool IsModelPostTask(string mode) =>
         mode is "texture" or "retopo" or "rig" or "animate" or "segment" or "smart_uv" or "highpoly" or "convert";
+
+    internal static bool IsCreditsBalance(Uri endpoint, JsonApiMapping mapping)
+    {
+        if (IsTripoApi(endpoint, mapping) || IsMeshyApi(endpoint, mapping))
+            return true;
+        string cur = (mapping.Currency ?? "").Trim().ToUpperInvariant();
+        return cur is "PTS" or "CRD" or "CRT" or "CR" or "CREDITS";
+    }
+
+    internal async Task<ProviderBalance?> QueryBalanceAsync(CancellationToken token)
+    {
+        if (mapping.BalancePath is not { } balancePath || mapping.BalanceValuePath is not { } balanceValuePath)
+            return null;
+        var response = await http.Json(balancePath, token: token).ConfigureAwait(false);
+        if (At(response, balanceValuePath) is JsonValue value)
+        {
+            decimal amount;
+            if (value.TryGetValue<decimal>(out decimal dec)) amount = dec;
+            else if (value.TryGetValue<long>(out long lng)) amount = lng;
+            else if (value.TryGetValue<double>(out double dbl) && double.IsFinite(dbl)) amount = (decimal)dbl;
+            else if (value.TryGetValue<string>(out string? txt) && decimal.TryParse(txt, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal parsed)) amount = parsed;
+            else throw new BackendException("invalid-provider-response", "The balance response did not match the configured numeric field.");
+
+            bool isCredits = IsCreditsBalance(http.Endpoint, mapping);
+            string unit = isCredits ? "PTS" : (string.IsNullOrWhiteSpace(mapping.Currency) ? "USD" : mapping.Currency!);
+            bool low = mapping.LowBalanceThreshold is decimal threshold && amount < threshold;
+            return new ProviderBalance(amount, unit, DateTimeOffset.UtcNow, low, isCredits ? "credits" : "currency");
+        }
+        throw new BackendException("invalid-provider-response", "The balance response did not match the configured numeric field.");
+    }
 
     internal static bool IsTripoProfile(ProviderProfile profile) =>
         profile.Kind == "json-api" && profile.Api is not null &&

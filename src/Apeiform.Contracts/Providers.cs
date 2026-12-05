@@ -44,7 +44,7 @@ public sealed record ProviderWorkflowFile(string Name, string Graph);
 public sealed record DiscoveredModel(string Id, string Name);
 public sealed record ProviderDiagnostic(bool Reachable, string? Version, DiscoveredModel[] Models, ProviderBalance? Balance = null);
 
-public sealed record ProviderBalance(decimal Amount, string Currency, DateTimeOffset ObservedAt, bool Low);
+public sealed record ProviderBalance(decimal Amount, string Currency, DateTimeOffset ObservedAt, bool Low, string BalanceKind = "currency");
 
 public sealed record TaskCostSummary(Guid CanvasId, string CanvasName, Guid? AccountId, string AccountName, string ModelId,
     string ModelName, string? Currency, int Count, decimal Estimated, decimal Actual, int Unestimated, int Unconfirmed);

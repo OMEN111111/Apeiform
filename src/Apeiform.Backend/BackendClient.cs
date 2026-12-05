@@ -53,7 +53,7 @@ public sealed class BackendClient : IAsyncDisposable
         }
 
         bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list" or "tasks.costSummary" or
-            "providers.list" or "providers.diagnose" or "providers.discoverModels" or "providers.detectComfy" or "providers.nodeInfo" or
+            "providers.list" or "providers.diagnose" or "providers.discoverModels" or "providers.balance" or "providers.detectComfy" or "providers.nodeInfo" or
             "models.inspect" or "models.preview";
         try
         {

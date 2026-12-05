@@ -284,10 +284,14 @@ export function createModelTools({
 
       const bMin = ins.boundsMin.map((n) => n.toFixed(3)).join(', ');
       const bMax = ins.boundsMax.map((n) => n.toFixed(3)).join(', ');
+      const topoStats = entry.gpu?.stats;
+      const meshCountsText = topoStats
+        ? `${ins.meshCount} · ${topoStats.quadCount.toLocaleString()} Q / ${topoStats.pureTriCount.toLocaleString()} T / ${topoStats.vertexCount.toLocaleString()} V`
+        : `${ins.meshCount} / ${ins.vertexCount} V / ${ins.triangleCount} F`;
       const infoRows = [
         [text('modelFormat'), ins.format.toUpperCase()],
         [text('modelCoords'), ins.coordinateSystem],
-        [text('modelMeshCounts'), `${ins.meshCount} / ${ins.vertexCount} V / ${ins.triangleCount} F`],
+        [text('modelMeshCounts'), meshCountsText],
         [text('modelSceneCounts'), `Nodes ${ins.nodeCount} · Skins ${ins.skinCount} · Anim ${ins.animationCount} · Cam ${ins.cameraCount}`],
         [text('modelBounds'), `[${bMin}] .. [${bMax}]`],
       ];

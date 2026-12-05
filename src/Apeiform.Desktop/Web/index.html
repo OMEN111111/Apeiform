@@ -11,7 +11,7 @@
 </head>
 <body>
   <header class="topbar">
-    <span class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Apeiform</span></span>
+    <button id="brand-home" type="button" class="brand quiet" data-title="backToProjects" data-label="backToProjects"><span class="brand-mark" aria-hidden="true"></span><span>Apeiform</span></button>
     <span class="top-divider"></span>
     <div id="project-control" class="project-control">
       <button id="project-button" type="button" class="quiet" aria-controls="project-menu" aria-expanded="false" data-i18n="project"></button>
@@ -138,6 +138,10 @@
                 <div class="node-field-pair">
                   <label><span data-i18n="channel"></span><select data-node-control="channel"></select></label>
                   <label><span data-i18n="model"></span><select data-node-control="model"></select></label>
+                </div>
+                <div data-node-control="provider-balance-row" class="node-balance-row" hidden>
+                  <span data-node-control="provider-balance-text" class="node-balance-text"></span>
+                  <button type="button" class="quiet node-balance-refresh" data-node-control="provider-balance-refresh" data-label="refreshBalance" data-title="refreshBalance">↻</button>
                 </div>
                 <div class="node-field-pair">
                   <label data-node-control="count-label"><span data-i18n="count"></span><input data-node-control="count" type="number" min="1" max="8" step="1" required></label>

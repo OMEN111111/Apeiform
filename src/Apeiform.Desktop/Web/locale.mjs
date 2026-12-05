@@ -203,6 +203,11 @@ const strings = {
     modelAlreadyAdded: '已添加', discoverNeedsUrl: '请先填写服务地址，再识别可用模型。',
     imageTools: '图片编辑工具', mvViewsLabel: '生成视角', revealInExplorer: '浏览本地文件',
     selectRelatedNodes: '选中相关节点', selectNodeTree: '选中树',
+    backToProjects: '返回项目选择界面', removeRecentProject: '从最近列表移除（不删除本地文件）',
+    creditsBalance: '积分余额', lowCreditsBalance: '积分余额偏低', creditsUnit: '积分',
+    currencyBalance: '余额', lowCurrencyBalance: '余额偏低',
+    balanceLoading: '正在查询余额…', balanceUnavailable: '余额暂不可用', balanceNotConfigured: '未配置余额查询', refreshBalance: '刷新余额',
+    modelStatQuads: '四边面', modelStatTris: '三角面', modelStatVerts: '顶点',
   },
   en: {
     project: 'Project', assets: 'Assets', preferences: 'Settings', save: 'Save', close: 'Close', cancel: 'Cancel', create: 'Create', browse: 'Browse',
@@ -408,6 +413,11 @@ const strings = {
     modelAlreadyAdded: 'Added', discoverNeedsUrl: 'Enter a base URL before discovering models.',
     imageTools: 'Image editing tools', mvViewsLabel: 'Target views', revealInExplorer: 'Reveal in Explorer',
     selectRelatedNodes: 'Select referenced nodes', selectNodeTree: 'Select lineage tree',
+    backToProjects: 'Back to projects', removeRecentProject: 'Remove from recent list (keeps local files)',
+    creditsBalance: 'Credits', lowCreditsBalance: 'Low credits', creditsUnit: 'pts',
+    currencyBalance: 'Balance', lowCurrencyBalance: 'Low balance',
+    balanceLoading: 'Checking balance…', balanceUnavailable: 'Balance unavailable', balanceNotConfigured: 'Balance route not configured', refreshBalance: 'Refresh balance',
+    modelStatQuads: 'Quads', modelStatTris: 'Tris', modelStatVerts: 'Verts',
   },
 };
 

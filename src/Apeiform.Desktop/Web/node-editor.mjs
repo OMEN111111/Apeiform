@@ -5,7 +5,7 @@ import {
   defaultMultiViewData, defaultMultiViewGenData, filledMultiViewSlots,
   layoutForMode, normalizeMultiViewData, viewsForMode,
 } from './multiview-config.mjs';
-import { renderWorkflowParameters, updateWorkflowSlotPreview, workflowParameters } from './providers-pane.mjs';
+import { renderWorkflowParameters, updateWorkflowSlotPreview, workflowParameters, formatProviderBalance } from './providers-pane.mjs';
 import { workflowEndpoints } from './workflow-utils.mjs';
 
 const simulations = [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }];
@@ -40,6 +40,7 @@ function setOptions(select, items, value) {
 
 export function createNodeEditor({
   byId, stage, text, canEdit, profiles, getNode, updateNode, getSelection, getAssets, getTasks,
+  getProviderBalance, ensureProviderBalance,
   modelViewport, onOpenNodeHistory, onImageTool, onModelTool, onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
 }) {
   const layer = byId('canvas-node-layer');
@@ -75,6 +76,7 @@ export function createNodeEditor({
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
     const mvFields = field('multiview-fields'), mvCountBadge = field('mv-count'), mvNet = field('mv-net');
     const channel = field('channel'), model = field('model'), countLabel = field('count-label'), count = field('count'), scenario = field('scenario');
+    const providerBalanceRow = field('provider-balance-row'), providerBalanceText = field('provider-balance-text'), providerBalanceRefresh = field('provider-balance-refresh');
     const mvGenPanel = field('mv-gen-panel'), mvGenAll = field('mv-gen-all'), mvGenNone = field('mv-gen-none'), mvGenViews = field('mv-gen-views');
     const endpointSummary = field('workflow-endpoint-summary');
     const imageParams = field('image-params'), aspectRatio = field('aspect-ratio');
@@ -223,6 +225,36 @@ export function createNodeEditor({
       setOptions(model, options, settings.model ?? '');
       setOptions(scenario, scenarios.map(([id, key]) => [id, text(key)]), settings.scenario ?? 'success');
       field('scenario-label').hidden = !simulated;
+      if (providerBalanceRow && providerBalanceText && providerBalanceRefresh) {
+        if (simulated || !profile || profile.kind !== 'json-api') {
+          providerBalanceRow.hidden = true;
+          delete providerBalanceRow.dataset.low;
+        } else if (!profile.api?.balancePath) {
+          providerBalanceRow.hidden = false;
+          delete providerBalanceRow.dataset.low;
+          providerBalanceText.textContent = text('balanceNotConfigured');
+          providerBalanceRefresh.hidden = true;
+        } else {
+          providerBalanceRow.hidden = false;
+          providerBalanceRefresh.hidden = false;
+          let balState = getProviderBalance?.(profile.id);
+          if (!balState && ensureProviderBalance) {
+            void ensureProviderBalance(profile.id, false);
+            balState = getProviderBalance?.(profile.id);
+          }
+          providerBalanceRefresh.disabled = balState?.status === 'loading';
+          if (balState?.balance) {
+            providerBalanceText.textContent = formatProviderBalance(balState.balance, profile, text);
+            providerBalanceRow.dataset.low = String(!!balState.balance.low);
+          } else if (balState?.status === 'loading') {
+            delete providerBalanceRow.dataset.low;
+            providerBalanceText.textContent = text('balanceLoading');
+          } else {
+            delete providerBalanceRow.dataset.low;
+            providerBalanceText.textContent = text('balanceUnavailable');
+          }
+        }
+      }
       const isWf = !!selected?.workflow;
       const isMvGen = !!current?.multiViewGen;
       if (countLabel) countLabel.hidden = isWf || isMvGen;
@@ -764,6 +796,13 @@ export function createNodeEditor({
       setError();
       updateGenerator({ channel: simulated ? 'local-simulation' : 'provider', providerId: simulated ? null : channel.value,
         model: null, scenario: 'success', parameters: null }, channel);
+    });
+    providerBalanceRefresh?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const settings = getNode(id)?.generator;
+      if (settings?.providerId && ensureProviderBalance) {
+        void ensureProviderBalance(settings.providerId, true);
+      }
     });
     model.addEventListener('change', () => {
       setError();

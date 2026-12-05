@@ -71,7 +71,7 @@ internal sealed record WireError(string Code, string Message, bool Retryable = f
 
 internal sealed record WireResponse(int Version, Guid RequestId, JsonElement? Result = null, WireError? Error = null)
 {
-    internal static WireResponse Success(Guid requestId, object value) =>
+    internal static WireResponse Success(Guid requestId, object? value) =>
         new(PipeProtocol.Version, requestId, JsonSerializer.SerializeToElement(value, PipeProtocol.Json));
 
     internal static WireResponse Failure(Guid requestId, string code, string message, bool retryable = false) =>

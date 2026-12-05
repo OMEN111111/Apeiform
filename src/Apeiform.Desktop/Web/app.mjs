@@ -81,7 +81,14 @@ const tasks = createTasksPane({
   onShow: () => setAssetsVisible(false),
   onLocate: locateTask, onRestore: restoreTaskInputs, canRun: (task) => providers.canRun(task.provider), openDialog,
 });
-const providers = createProvidersPane({ byId, text: t, call, openDialog, onChange: () => { tasks.render(); refreshNodes(); } });
+const providers = createProvidersPane({
+  byId,
+  text: t,
+  call,
+  openDialog,
+  onChange: () => { tasks.render(); refreshNodes(); },
+  onBalanceChange: () => { refreshNodes(); },
+});
 const modelViewport = createModelViewportEngine({
   call,
   getManifest: () => state.project?.manifestPath,
@@ -93,7 +100,10 @@ const modelViewport = createModelViewportEngine({
 const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: providers.available,
   getNode: (id) => editor.nodes().get(id), updateNode: editor.updateNode,
   getSelection: () => chosenNodes, getAssets: () => state.assetsById,
-  getTasks: () => tasks.tasks(), modelViewport, onOpenNodeHistory: openNodeHistory,
+  getTasks: () => tasks.tasks(),
+  getProviderBalance: providers.getBalanceState,
+  ensureProviderBalance: providers.ensureBalance,
+  modelViewport, onOpenNodeHistory: openNodeHistory,
   onImageTool: handleImageToolAction,
   onModelTool: handleModelToolAction,
   onAssignMultiViewSlot: assignMultiViewSlot,
@@ -564,12 +574,25 @@ function renderLibrary() {
 
 function renderRecents() {
   const rows = state.recents.map((recent) => {
+    const row = element('div', 'recent-row');
     const button = element('button', 'recent-item');
     button.type = 'button';
     button.title = recent.manifestPath;
     button.append(element('strong', '', recent.name), element('span', 'path', recent.manifestPath));
     button.addEventListener('click', () => run(() => openProject(recent.manifestPath)));
-    return button;
+    const removeBtn = element('button', 'quiet recent-remove', '×');
+    removeBtn.type = 'button';
+    removeBtn.title = t('removeRecentProject');
+    removeBtn.setAttribute('aria-label', `${t('removeRecentProject')}: ${recent.name}`);
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void run(async () => {
+        state.recents = await call('projects.removeRecent', { manifestPath: recent.manifestPath });
+        renderRecents();
+      });
+    });
+    row.append(button, removeBtn);
+    return row;
   });
   byId('recent-list').replaceChildren(...(rows.length ? rows : [element('p', 'subtle', t('noRecent'))]));
 }
@@ -1498,6 +1521,10 @@ async function submitSelection() {
   tasks.show(true);
 }
 
+byId('brand-home').addEventListener('click', () => {
+  setProjectMenu(false);
+  if (state.project) void run(home);
+});
 byId('project-button').addEventListener('click', () => setProjectMenu(projectMenu.hidden));
 byId('menu-new').addEventListener('click', () => { setProjectMenu(false, true); createProjectDialog(); });
 byId('menu-open').addEventListener('click', () => { setProjectMenu(false, true); run(chooseProject); });
