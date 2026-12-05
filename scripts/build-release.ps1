@@ -2,6 +2,7 @@
 param(
     [string] $PackageSource,
     [string] $SqliteArchive,
+    [string] $FfmpegArchive,
     [string] $OutputDirectory
 )
 
@@ -55,6 +56,40 @@ try {
     $sqlite = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $SqliteArchive).ProviderPath)
     try { [IO.Compression.ZipFileExtensions]::ExtractToFile($sqlite.GetEntry('sqlite3.dll'),(Join-Path $payload 'sqlite3.dll')) }
     finally { $sqlite.Dispose() }
+
+    $pinnedFfmpegName = 'ffmpeg-n8.1.4-3-gdda796fddf-win64-lgpl-shared-8.1.zip'
+    $pinnedFfmpegHash = 'C23B5BC8B4DA3F48779D358EA01F670D42AB00E13905CC439209C57B62017618'
+    if (-not $FfmpegArchive) {
+        $cachedFfmpeg = Join-Path $root ".agent/packages/downloads/$pinnedFfmpegName"
+        if (Test-Path -LiteralPath $cachedFfmpeg -PathType Leaf) {
+            $FfmpegArchive = $cachedFfmpeg
+        } else {
+            $FfmpegArchive = Join-Path $work 'ffmpeg.zip'
+            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-05-12-43/$pinnedFfmpegName" -OutFile $FfmpegArchive
+        }
+    }
+    $ffmpegHash = (Get-FileHash -LiteralPath $FfmpegArchive -Algorithm SHA256).Hash
+    if ($ffmpegHash -ne $pinnedFfmpegHash) {
+        throw "FFmpeg archive SHA-256 does not match the pinned LGPL release: $ffmpegHash"
+    }
+    $ffmpegTarget = Join-Path $payload 'tools/ffmpeg'
+    New-Item -ItemType Directory -Path $ffmpegTarget -Force | Out-Null
+    $ffmpegZip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $FfmpegArchive).ProviderPath)
+    try {
+        foreach ($entry in $ffmpegZip.Entries) {
+            if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+            $slash = $entry.FullName.IndexOf('/')
+            if ($slash -lt 0) { continue }
+            $rel = $entry.FullName.Substring($slash + 1)
+            if (($rel -like 'bin/*.exe' -or $rel -like 'bin/*.dll') -and $entry.Name -ne 'ffplay.exe') {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $ffmpegTarget $entry.Name), $true)
+            } elseif ($rel -eq 'LICENSE.txt') {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $payload 'FFMPEG-LICENSE.txt'), $true)
+            }
+        }
+    }
+    finally { $ffmpegZip.Dispose() }
+
     foreach ($document in @('README.md','PROJECT.md','CHANGELOG.md','LICENSE','THIRD_PARTY_NOTICES.md')) {
         Copy-Item -LiteralPath (Join-Path $root $document) -Destination $payload
     }
@@ -68,7 +103,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $coreRuntime 'THIRD-PARTY-NOTICES.TXT') -Destination (Join-Path $payload 'DOTNET-THIRD-PARTY-NOTICES.txt')
     Copy-Item -LiteralPath (Join-Path $desktopRuntime 'LICENSE') -Destination (Join-Path $payload 'DOTNET-WINDOWSDESKTOP-LICENSE.txt')
 
-    foreach ($required in @('Apeiform.exe','sqlite3.dll','hostfxr.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll')) {
+    foreach ($required in @('Apeiform.exe','sqlite3.dll','hostfxr.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','FFMPEG-LICENSE.txt','tools/ffmpeg/ffmpeg.exe','tools/ffmpeg/ffprobe.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) { throw "Missing release file: $required" }
     }
     if (-not (Get-ChildItem -LiteralPath $payload -File -Recurse -Filter 'WebView2Loader.dll')) { throw 'Missing WebView2 native loader.' }

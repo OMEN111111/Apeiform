@@ -15,6 +15,7 @@
     <ProjectReference Include="../Apeiform.Contracts/Apeiform.Contracts.csproj" />
     <EmbeddedResource Include="Assets\apeiform.ico" LogicalName="Apeiform.AppIcon" />
     <Content Include="Web/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\tools\ffmpeg\**" Condition="Exists('..\..\tools\ffmpeg\ffmpeg.exe')" Link="tools\ffmpeg\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4370.26]" />

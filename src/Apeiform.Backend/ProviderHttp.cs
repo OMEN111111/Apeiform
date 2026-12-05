@@ -13,6 +13,7 @@ internal sealed class ProviderHttp(ProviderAccount account)
 {
     private const int JsonLimit = 64 * 1024 * 1024;
     internal const int AssetLimit = 48 * 1024 * 1024;
+    internal const int VideoResultLimit = 256 * 1024 * 1024;
     private static readonly HttpClient Client = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
@@ -56,9 +57,9 @@ internal sealed class ProviderHttp(ProviderAccount account)
         catch (JsonException) { throw new BackendException("invalid-provider-response", "The endpoint did not return a usable JSON object."); }
     }
 
-    internal Task<byte[]> Asset(string path, CancellationToken token) => Read(path, HttpMethod.Get, null, AssetLimit, token);
+    internal Task<byte[]> Asset(string path, CancellationToken token, int limit = AssetLimit) => Read(path, HttpMethod.Get, null, limit, token);
 
-    internal async Task<byte[]> ResultAsset(string path, CancellationToken token)
+    internal async Task<byte[]> ResultAsset(string path, CancellationToken token, int limit = AssetLimit)
     {
         if (Uri.TryCreate(path, UriKind.Absolute, out Uri? abs) &&
             (abs.Scheme != endpoint.Scheme || abs.IdnHost != endpoint.IdnHost || abs.Port != endpoint.Port))
@@ -66,11 +67,11 @@ internal sealed class ProviderHttp(ProviderAccount account)
             if (abs is not { IsAbsoluteUri: true, Scheme: "https", Port: 443, UserInfo.Length: 0, Fragment.Length: 0 } || !StorageHost(abs.IdnHost))
                 throw new BackendException("provider-redirect", "The endpoint returned an unrecognized download location.");
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(45));
+            deadline.CancelAfter(limit > AssetLimit ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(45));
             using var download = await Client.GetAsync(abs, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
-            return await ReadResponse(download, AssetLimit, deadline.Token).ConfigureAwait(false);
+            return await ReadResponse(download, limit, deadline.Token).ConfigureAwait(false);
         }
-        return await Asset(path, token).ConfigureAwait(false);
+        return await Asset(path, token, limit).ConfigureAwait(false);
     }
 
     internal Task<byte[]> CloudAsset(string path, CancellationToken token) => Read(path, HttpMethod.Get, null, AssetLimit, token, allowSignedRedirect: true);
@@ -209,7 +210,13 @@ internal sealed class ProviderHttp(ProviderAccount account)
         host.EndsWith(".meshy.ai", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".myqcloud.com", StringComparison.OrdinalIgnoreCase) ||
         host.EndsWith(".tencentcos.cn", StringComparison.OrdinalIgnoreCase) ||
-        host.EndsWith(".bcebos.com", StringComparison.OrdinalIgnoreCase);
+        host.EndsWith(".bcebos.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".klingai.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".kuaishou.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".kwimgs.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".runwayml.com", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".fal.media", StringComparison.OrdinalIgnoreCase) ||
+        host.EndsWith(".replicate.delivery", StringComparison.OrdinalIgnoreCase);
 
     private static async Task<byte[]> ReadResponse(HttpResponseMessage response, int limit, CancellationToken token, string? redactCredential = null)
     {

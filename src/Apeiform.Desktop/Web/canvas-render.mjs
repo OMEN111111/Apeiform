@@ -89,16 +89,19 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
     });
   }
 
-  function thumbnail(id, hash) {
+  function thumbnail(id, hash, isVideo = false) {
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) return null;
-    const key = `${id}:${hash ?? ''}`;
+    const key = `${id}:${hash ?? ''}:${isVideo ? 'poster' : 'img'}`;
     if (thumbs.has(key)) return thumbs.get(key);
     if (thumbs.size >= 80) thumbs.delete(thumbs.keys().next().value);
     const image = new Image();
     image.crossOrigin = 'anonymous';
     image.decoding = 'async';
     image.addEventListener('load', () => invalidate(), { once: true });
-    image.src = `https://media.apeiform.local.invalid/${id}${hash ? `?v=${encodeURIComponent(hash)}` : ''}`;
+    const params = [];
+    if (isVideo) params.push('poster=1');
+    if (hash) params.push(`v=${encodeURIComponent(hash)}`);
+    image.src = `https://media.apeiform.local.invalid/${id}${params.length ? `?${params.join('&')}` : ''}`;
     thumbs.set(key, image);
     return image;
   }
@@ -218,8 +221,8 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
       labels.font = `600 ${titleSize}px system-ui`;
       labels.fillText(title, x + inset, titleY, Math.max(1, w - inset * 2));
       if (h >= 74 && w >= 94 && z >= .5) {
-        if ((kind === 'image' || kind === 'mask') && node.assetId && !asset?.missing) {
-          const image = thumbnail(node.assetId, asset?.sha256);
+        if ((kind === 'image' || kind === 'mask' || kind === 'video') && node.assetId && !asset?.missing) {
+          const image = thumbnail(node.assetId, asset?.sha256, kind === 'video');
           const wMax = w - inset * 2, hMax = h - (titleY - y) - inset - 8;
           if (image?.complete && image.naturalWidth && hMax > 0) {
             const scale = Math.min(wMax / image.naturalWidth, hMax / image.naturalHeight);

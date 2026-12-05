@@ -1,5 +1,15 @@
 # 更新日志
 
+## v0.6.0
+
+- 新增 **阶段 06 视频与音频系统（本地 LGPL v3 FFmpeg 工具链 + 全流程媒体编辑工作台）**：
+  - **严格合规 FFmpeg LGPL v3 打包与硬件加速回退**：随应用分发 `BtbN/FFmpeg-Builds` 固定版本 LGPL v3 共享库（`ffmpeg.exe`、`ffprobe.exe`、7 个 DLL 与 `FFMPEG-LICENSE.txt`，剔除 `ffplay.exe` 与任何 GPL 模块），并在「设置」面板提供 FFmpeg 状态核验与可选可执行文件覆盖路径（[MediaCodec.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/MediaCodec.cs)、[Preferences.cs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Preferences.cs)、[build-release.ps1](file:///d:/Program/Apeiform/scripts/build-release.ps1)）。
+  - **静帧优先视频卡片、音频波形卡片与 HTTP `Range` / 代理流服务**：画布视频卡默认显示 `?poster=1` 缩略首帧且不创建解码器；支持「点击播放 / 悬停播放且离开释放」全局设置、音量/进度/前后帧步进及 `?proxy=1` 720p 本地代理流；[MainWindow.Previews.cs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/MainWindow.Previews.cs) 新增 2 MiB 分块 HTTP `206 Partial Content` / `416` 字节流按需读取并即时释放文件句柄；画布与检视窗绘制真实音频振幅波形（[node-editor.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/node-editor.mjs)）。
+  - **统一视频生成器、首尾帧节点与多模型能力矩阵**：新增 `keyframe-pair` 结构节点（支持从资产栏或画布卡片拖拽图片绑定首帧/尾帧）；新增 [video-capabilities.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/video-capabilities.mjs) 适配 Seedance、Wanx、Kling、Runway/Sora、ComfyUI 与通用适配器动态显隐时长、分辨率、比例、帧率、音频开关、运动强度及延展/超分/插帧参数；`CustomJsonApi` 与「生成渠道」新增火山/阿里/可灵/通用视频预设及 `{{firstFrame?}}`/`{{lastFrame?}}`/`{{video?}}`/`{{audio?}}`/`{{mask?}}` 与视频 URL 标量下载支持。
+  - **独立编辑/延展工作流、关键帧遮罩追踪与局部增强**：新增播放器抽帧（当前/首尾/指定时间与帧号/等距多帧）、关键帧画笔涂抹遮罩与基于 SAD 块匹配的本地位移传播追踪（`videos.trackMask`，可导出遮罩 PNG 与遮罩视频）、粗剪拼接工作台（`videos.roughCut`，支持入出点裁剪、重排、单条/全局静音与变速，不含复杂转场特效）、本地 FFmpeg 超分/插帧（`videos.enhanceLocal`）与独立非破坏视频编辑/延展节点（[video-tools.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/video-tools.mjs)）。
+  - **音轨提取、非破坏格式转码、同步双视频对比与安全删档**：支持提取 WAV/MP3/FLAC/OGG/M4A 音轨及 MP4/MOV/MOV ProRes 422/WebM/MKV/GIF 非破坏转码；多选 2 个视频支持并排与分割滑块同步对比及 **B 视频时间偏移（`-10s..+10s`）**；节点右键新增「删除本地资产文件…」（`assets.inspectDelete` / `assets.delete`），强制校验进行中任务与画布/历史引用确认，优先移入系统回收站并绝不删除外部引用模式源文件（[ProjectAssets.cs](file:///d:/Program/Apeiform/src/Apeiform.Storage/ProjectAssets.cs)）。
+  - **并发控制与全量无付费验收**：后台通过 2 槽位 `_mediaGate` 并发隔离（不阻塞常规项目与任务指令）及 SQLite 锁自动重试，在零付费条件下通过 `P06-01..P06-12` 全部后端 `lavfi`、Named-Pipe IPC、Node 双语/能力矩阵与 Headless Edge UI 截图验收及 `测试安装060` 隔离打包实测（[ACCEPTANCE.md](file:///d:/Program/Apeiform/.agent/test-reports/phase06/v0.6.0/ACCEPTANCE.md)）。
+
 ## v0.5.10
 
 - 新增 **项目列表删除与点击左上角返回项目页**：

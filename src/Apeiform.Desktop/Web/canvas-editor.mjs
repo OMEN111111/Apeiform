@@ -11,7 +11,7 @@ const rounded = (value) => Math.round(value * 10) / 10;
 const editableTarget = (target) => target instanceof Element && !!target.closest('input, textarea, select, [contenteditable=true]');
 const canvasControl = (target) => target instanceof Element && target.closest('[data-canvas-control]');
 const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
-const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"], .node-history-fab, .mv-slot-clear, .mv-gen-panel');
+const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"], .node-history-fab, .mv-slot-clear, .kf-slot-clear, .mv-gen-panel, .video-card-controls, .audio-card-controls, .video-card-play-btn, .node-video-toolbar, .node-audio-toolbar');
 const resizeHandle = (target) => target instanceof Element && !!target.closest('[data-node-control="resize"]');
 
 function isCardScrollbar(event) {
@@ -26,9 +26,9 @@ function isCardScrollbar(event) {
   const localY = (event.clientY - rect.top) / (scaleY || 1);
   return (hasVertical && localX >= el.clientWidth) || (hasHorizontal && localY >= el.clientHeight);
 }
-const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], group: [180, 90] };
+const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], 'keyframe-pair': [260, 176], group: [180, 90] };
 
-export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles, onAssignMultiViewSlot }) {
+export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles, onAssignMultiViewSlot, onAssignKeyframeSlot }) {
   const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
   const undoStack = [], redoStack = [];
   let graph = canvasGraph();
@@ -140,10 +140,12 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   function addNode(data, point = worldPoint(center(), graph.viewport)) {
     if (!canEdit()) return;
     const width = data.kind === 'multiview' ? 480
-      : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 316 : 296)
+      : data.kind === 'keyframe-pair' ? 300
+      : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 316 : data.generator?.category === 'video' ? 336 : 296)
       : data.kind === 'text' ? 256 : 224;
     const height = data.kind === 'multiview' ? 372
-      : data.kind === 'generator' ? (data.multiViewGen ? 392 : data.generator?.category === 'image' ? 252 : 236)
+      : data.kind === 'keyframe-pair' ? 210
+      : data.kind === 'generator' ? (data.multiViewGen ? 392 : data.generator?.category === 'image' ? 252 : data.generator?.category === 'video' ? 324 : 236)
       : data.kind === 'text' ? 156 : 164;
     const origin = { x: rounded(point.x - width / 2), y: rounded(point.y - height / 2), width, height };
     let placement = origin;
@@ -195,6 +197,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       ...(node.collapsed ? { collapsed: true } : {}),
       ...(node.generator ? { generator: JSON.parse(JSON.stringify(node.generator)) } : {}),
       ...(node.multiView ? { multiView: JSON.parse(JSON.stringify(node.multiView)) } : {}),
+      ...(node.keyframes ? { keyframes: JSON.parse(JSON.stringify(node.keyframes)) } : {}),
       ...(node.multiViewGen ? { multiViewGen: JSON.parse(JSON.stringify(node.multiViewGen)) } : {}),
     };
     return copy;
@@ -394,7 +397,14 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
             if (slotEl) {
               slotEl.dataset.dropHover = 'true';
               gesture.hoverEl = slotEl;
-              gesture.dropSlot = { nodeId: slotEl.dataset.mvNodeId, view: slotEl.dataset.mvView, assetId: movedAsset.assetId };
+              gesture.dropSlot = { kind: 'mv', nodeId: slotEl.dataset.mvNodeId, view: slotEl.dataset.mvView, assetId: movedAsset.assetId };
+            } else {
+              const kfSlotEl = under.find((el) => el instanceof Element && el.classList.contains('kf-slot') && el.dataset.kfNodeId !== movedId);
+              if (kfSlotEl) {
+                kfSlotEl.dataset.dropHover = 'true';
+                gesture.hoverEl = kfSlotEl;
+                gesture.dropSlot = { kind: 'kf', nodeId: kfSlotEl.dataset.kfNodeId, slot: kfSlotEl.dataset.kfSlot, assetId: movedAsset.assetId };
+              }
             }
           }
         }
@@ -418,7 +428,8 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     if (canEdit() && dropSlot) {
       clearGesture();
       draw();
-      onAssignMultiViewSlot?.(dropSlot.nodeId, dropSlot.view, dropSlot.assetId);
+      if (dropSlot.kind === 'kf') onAssignKeyframeSlot?.(dropSlot.nodeId, dropSlot.slot, dropSlot.assetId);
+      else onAssignMultiViewSlot?.(dropSlot.nodeId, dropSlot.view, dropSlot.assetId);
       return;
     }
     if (canEdit()) {

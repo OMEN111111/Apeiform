@@ -110,6 +110,12 @@ public static class BackendHost
             await ReplyAsync(pipe, diagnostic, stop.Token).ConfigureAwait(false);
             return;
         }
+        if (request.Method is "media.ffmpegStatus" or "media.inspect" or "videos.proxy" or "videos.extractFrames" or "videos.extractAudio" or "videos.convert" or "videos.roughCut" or "videos.enhanceLocal" or "videos.trackMask")
+        {
+            WireResponse mediaResp = await state.RunMediaAsync(request, stop.Token).ConfigureAwait(false);
+            await ReplyAsync(pipe, mediaResp, stop.Token).ConfigureAwait(false);
+            return;
+        }
 
         await serializer.WaitAsync(stop.Token).ConfigureAwait(false);
         try

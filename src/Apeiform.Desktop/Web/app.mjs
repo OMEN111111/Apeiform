@@ -12,12 +12,16 @@ import { createTasksPane } from './tasks-pane.mjs';
 import { createImageTools } from './image-tools.mjs';
 import { createModelViewportEngine } from './model-viewport.mjs';
 import { createModelTools } from './model-tools.mjs';
+import { createVideoTools } from './video-tools.mjs';
 import { resolveWorkflowSlots } from './workflow-utils.mjs';
 import { initDialogWindows, prepareDialogWindow } from './dialog-window.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
-  settings: { language: 'zh-CN', theme: 'dark', autoSaveSeconds: 30, createEditAuxNodes: false, modelKeymap: 'maya' },
+  settings: {
+    language: 'zh-CN', theme: 'dark', autoSaveSeconds: 30, createEditAuxNodes: false,
+    modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null,
+  },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
   connected: null, working: false, conflict: false, timer: null,
 };
@@ -56,6 +60,7 @@ const editor = createCanvasEditor({
     });
   },
   onAssignMultiViewSlot: assignMultiViewSlot,
+  onAssignKeyframeSlot: assignKeyframeSlot,
   onChange: syncGraph, onFrame: (frame) => {
     const controls = nodeEditor.draw(frame, refreshNodeControls);
     refreshNodeControls = false;
@@ -104,14 +109,24 @@ const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: p
   getProviderBalance: providers.getBalanceState,
   ensureProviderBalance: providers.ensureBalance,
   modelViewport, onOpenNodeHistory: openNodeHistory,
+  getVideoPlayback: () => state.settings.videoPlayback || 'manual',
+  onInspectAudioWave: inspectAudioWave,
   onImageTool: handleImageToolAction,
   onModelTool: handleModelToolAction,
+  onVideoTool: handleVideoToolAction,
+  onAudioTool: handleAudioToolAction,
   onAssignMultiViewSlot: assignMultiViewSlot,
   onDropFileToMultiViewSlot: (mvNodeId, viewKey, files) => {
     if (!canEdit()) return;
     void run(() => handleDropFilesToMultiViewSlot(mvNodeId, viewKey, files));
   },
-  onClearMultiViewSlot: clearMultiViewSlot });
+  onClearMultiViewSlot: clearMultiViewSlot,
+  onAssignKeyframeSlot: assignKeyframeSlot,
+  onDropFileToKeyframeSlot: (kfNodeId, slotKey, files) => {
+    if (!canEdit()) return;
+    void run(() => handleDropFilesToKeyframeSlot(kfNodeId, slotKey, files));
+  },
+  onClearKeyframeSlot: clearKeyframeSlot });
 
 function handleImageToolAction(action, node) {
   if (!node) return;
@@ -135,6 +150,75 @@ function handleModelToolAction(action, node) {
   else if (action === 'model-animate') { if (canEdit()) modelTools.createModelOperationNode(node, 'animate'); }
   else if (action === 'model-segment') { if (canEdit()) modelTools.createModelOperationNode(node, 'segment'); }
   else if (action === 'model-smart-uv') { if (canEdit()) modelTools.createModelOperationNode(node, 'smart_uv'); }
+}
+
+const audioWaveCache = new Map();
+function inspectAudioWave(assetId, sha) {
+  const manifestPath = state.project?.manifestPath;
+  if (!manifestPath || !assetId) return Promise.resolve(null);
+  const key = `${assetId}:${sha ?? ''}`;
+  if (audioWaveCache.has(key)) return audioWaveCache.get(key);
+  const promise = call('media.inspect', { manifestPath, assetId })
+    .then((res) => (Array.isArray(res?.waveformPeaks) ? res.waveformPeaks : null))
+    .catch(() => null);
+  audioWaveCache.set(key, promise);
+  return promise;
+}
+
+function handleVideoToolAction(action, node) {
+  if (!node) return;
+  if (action === 'vid-inspect') void videoTools.openVideoPlayer(node);
+  else if (action === 'vid-edit') { if (canEdit()) void videoTools.openVideoEdit(node); }
+  else if (action === 'vid-extend') { if (canEdit()) videoTools.openVideoExtend(node); }
+  else if (action === 'vid-enhance') { if (canEdit()) videoTools.openVideoEnhance(node); }
+  else if (action === 'vid-roughcut') { if (canEdit()) void videoTools.openRoughCut([node]); }
+  else if (action === 'vid-audio') { if (canEdit()) videoTools.openMediaConvert(node, null, 'extract_audio'); }
+  else if (action === 'vid-convert') { if (canEdit()) videoTools.openMediaConvert(node, null, 'convert'); }
+  else if (action === 'vid-op-edit') { if (canEdit()) videoTools.createIndependentVideoNode('video_edit', node, state.assetsById.get(node.assetId)); }
+  else if (action === 'vid-op-extend') { if (canEdit()) videoTools.createIndependentVideoNode('video_extend', node, state.assetsById.get(node.assetId)); }
+}
+
+function handleAudioToolAction(action, node) {
+  if (!node) return;
+  if (action === 'aud-inspect') void videoTools.openAudioInspector(node);
+  else if (action === 'aud-convert') { if (canEdit()) videoTools.openMediaConvert(node, null, 'convert'); }
+}
+
+function detachDeletedAsset(assetId) {
+  if (!state.draft?.graph || !state.project) return;
+  const oldNodes = state.draft.graph.nodes ?? [];
+  const nextNodes = [];
+  for (const n of oldNodes) {
+    if ((n.kind === 'asset' || n.kind === 'task-output') && n.assetId === assetId) continue;
+    let nextNode = n;
+    if (n.kind === 'multiview' && n.multiView?.slots) {
+      const nextSlots = n.multiView.slots.filter((s) => s?.assetId !== assetId);
+      if (nextSlots.length !== n.multiView.slots.length) {
+        nextNode = { ...nextNode, multiView: { ...n.multiView, slots: nextSlots } };
+      }
+    }
+    if (n.kind === 'keyframe-pair' && n.keyframes &&
+        (n.keyframes.firstAssetId === assetId || n.keyframes.lastAssetId === assetId)) {
+      nextNode = {
+        ...nextNode,
+        keyframes: {
+          firstAssetId: n.keyframes.firstAssetId === assetId ? null : n.keyframes.firstAssetId,
+          lastAssetId: n.keyframes.lastAssetId === assetId ? null : n.keyframes.lastAssetId,
+        },
+      };
+    }
+    nextNodes.push(nextNode);
+  }
+  const nextGraph = { ...state.draft.graph, nodes: nextNodes };
+  state.draft.graph = nextGraph;
+  state.draft.assetIds = linkedAssets(nextGraph);
+  const storedCanvas = current();
+  if (storedCanvas?.graph) {
+    state.draft.baseGraph = JSON.stringify(storedCanvas.graph);
+  }
+  editor.bind(`${state.project.manifestPath}\n${state.selectedCanvas}`, nextGraph, state.project.assets ?? []);
+  renderCanvasState();
+  draftChanged();
 }
 
 function mergeImportedProject(project) {
@@ -221,6 +305,49 @@ const modelTools = createModelTools({
     throw new Error(t('genericError'));
   },
   modelViewport,
+  showNotice: (msg) => {
+    byId('notice').dataset.kind = 'info';
+    byId('notice-message').textContent = msg;
+    byId('notice').hidden = false;
+  },
+});
+
+const videoTools = createVideoTools({
+  byId,
+  call,
+  run,
+  text: t,
+  element,
+  openDialog,
+  profiles: providers.available,
+  activeManifest: () => state.project?.manifestPath,
+  getAssets: () => state.assetsById,
+  getScene: () => (state.draft ? sceneFrom(state.draft.graph, tasks.tasks()) : null),
+  addNodes: programmaticAddNodes,
+  selectNodes: (ids) => editor.choose(ids),
+  saveCanvas: save,
+  submitAndWait: async (ids) => {
+    await save();
+    const issued = await call('tasks.submit', { ...taskScope(), requestId: crypto.randomUUID(), selectedNodeIds: ids });
+    tasks.ingest(issued);
+    tasks.show(true);
+    const targetIds = new Set(issued.map((task) => task.taskId));
+    const deadline = performance.now() + 180000;
+    while (performance.now() < deadline) {
+      const queue = await call('tasks.list', taskScope());
+      const relevant = queue.tasks.filter((task) => targetIds.has(task.taskId));
+      if (relevant.length === targetIds.size && relevant.every((task) => !['queued', 'running', 'waiting'].includes(task.status))) {
+        tasks.ingest(relevant);
+        const refreshed = await call('projects.open', { manifestPath: state.project.manifestPath });
+        mergeImportedProject(refreshed);
+        return relevant;
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    throw new Error(t('genericError'));
+  },
+  applyProjectSnapshot: mergeImportedProject,
+  detachDeletedAsset,
   showNotice: (msg) => {
     byId('notice').dataset.kind = 'info';
     byId('notice-message').textContent = msg;
@@ -438,6 +565,10 @@ function linkedAssets(graph) {
         if (slot?.assetId) ids.add(slot.assetId);
       }
     }
+    if (node.kind === 'keyframe-pair' && node.keyframes) {
+      if (node.keyframes.firstAssetId) ids.add(node.keyframes.firstAssetId);
+      if (node.keyframes.lastAssetId) ids.add(node.keyframes.lastAssetId);
+    }
   }
   return ids;
 }
@@ -476,6 +607,14 @@ function renderSelection() {
   );
   const imagePair = count === 2 && chosenNodes.every((node) => imageTools.isImageNode(node));
   byId('compare-images').hidden = !imagePair;
+  const isReadyAsset = (node, kind) => {
+    const asset = node?.assetId ? state.assetsById.get(node.assetId) : null;
+    return !!asset && !asset.missing && asset.kind === kind;
+  };
+  const videoPair = count === 2 && chosenNodes.every((node) => isReadyAsset(node, 'video'));
+  const allVideos = count >= 1 && chosenNodes.every((node) => isReadyAsset(node, 'video'));
+  byId('compare-videos').hidden = !videoPair;
+  byId('roughcut-videos').hidden = !allVideos;
   byId('collapse-group').hidden = !selectedGroup;
   byId('collapse-group').textContent = t(selectedGroup?.collapsed ? 'expandGroup' : 'collapseGroup');
   for (const button of byId('selection-tools').querySelectorAll('button')) button.disabled = !canEdit();
@@ -533,6 +672,15 @@ function renderLibrary() {
         img.src = dataUrl;
         preview.replaceWith(img);
       });
+    } else if (asset.kind === 'video' && !asset.missing) {
+      const ext = (asset.name.split('.').pop() || 'VID').toUpperCase();
+      preview = element('img', 'asset-thumb');
+      preview.alt = asset.name;
+      preview.crossOrigin = 'anonymous';
+      preview.decoding = 'async';
+      preview.draggable = false;
+      preview.src = `https://media.apeiform.local.invalid/${asset.assetId}?poster=1${asset.sha256 ? `&v=${encodeURIComponent(asset.sha256)}` : ''}`;
+      preview.addEventListener('error', () => preview.replaceWith(fallback(ext)), { once: true });
     } else {
       const ext = asset.name.includes('.') ? asset.name.split('.').pop().toUpperCase() : '';
       preview = fallback(ext);
@@ -648,7 +796,7 @@ function draftChanged() {
 
 function openDialog(id) {
   clearError();
-  const dialog = byId(id);
+  const dialog = typeof id === 'string' ? byId(id) : id;
   prepareDialogWindow(dialog);
   if (!dialog.open) dialog.showModal();
 }
@@ -822,6 +970,8 @@ function openNodeContextMenu(node, point, world = null) {
   contextMenu.querySelector('[data-nav-menu-divider]').hidden = !hasNode;
   const revealBtn = contextMenu.querySelector('[data-node-action="reveal-file"]');
   revealBtn.hidden = !(hasNode && !!asset && !asset.missing);
+  const deleteFileBtn = contextMenu.querySelector('[data-node-action="delete-file"]');
+  if (deleteFileBtn) deleteFileBtn.hidden = !(hasNode && !!asset);
   const relatedBtn = contextMenu.querySelector('[data-node-action="select-related"]');
   relatedBtn.hidden = !hasNode;
   relatedBtn.disabled = directUpstream.length === 0;
@@ -1001,6 +1151,48 @@ async function handleDropFilesToMultiViewSlot(mvNodeId, viewKey, files) {
       draftChanged();
     }
   }
+}
+
+function assignKeyframeSlot(kfNodeId, slotKey, assetId) {
+  if (!canEdit()) return false;
+  const node = editor.nodes().get(kfNodeId);
+  const asset = state.assetsById.get(assetId);
+  if (!node || node.kind !== 'keyframe-pair' || !asset || asset.missing) return false;
+  if (!['image', 'mask'].includes(asset.kind)) {
+    showError(new Error(t('mvNeedImageOnly')));
+    return false;
+  }
+  const cur = node.keyframes ?? { firstAssetId: null, lastAssetId: null };
+  const key = slotKey === 'last' ? 'lastAssetId' : 'firstAssetId';
+  editor.updateNode(kfNodeId, { keyframes: { ...cur, [key]: assetId } });
+  return true;
+}
+
+function clearKeyframeSlot(kfNodeId, slotKey) {
+  if (!canEdit()) return;
+  const node = editor.nodes().get(kfNodeId);
+  if (!node || node.kind !== 'keyframe-pair') return;
+  const cur = node.keyframes ?? { firstAssetId: null, lastAssetId: null };
+  const key = slotKey === 'last' ? 'lastAssetId' : 'firstAssetId';
+  editor.updateNode(kfNodeId, { keyframes: { ...cur, [key]: null } });
+}
+
+async function handleDropFilesToKeyframeSlot(kfNodeId, slotKey, files) {
+  const assetsToAssign = await resolveAndImportFiles(files, (kind) => ['image', 'mask'].includes(kind));
+  if (!assetsToAssign?.length) return;
+  const node = editor.nodes().get(kfNodeId);
+  if (!node || node.kind !== 'keyframe-pair') return;
+  const cur = node.keyframes ?? { firstAssetId: null, lastAssetId: null };
+  const key = slotKey === 'last' ? 'lastAssetId' : 'firstAssetId';
+  const patch = { keyframes: { ...cur, [key]: assetsToAssign[0].assetId } };
+  const { nodes } = state.draft.graph;
+  const updatedNodes = nodes.map((n) => (n.id === kfNodeId ? { ...n, ...patch } : n));
+  const nextGraph = { ...state.draft.graph, nodes: updatedNodes };
+  state.draft.graph = nextGraph;
+  state.draft.assetIds = linkedAssets(nextGraph);
+  editor.bind(`${state.project.manifestPath}\n${current().canvasId}`, nextGraph, state.project.assets ?? []);
+  renderCanvasState();
+  draftChanged();
 }
 
 async function syncMultiViewOutputs(taskList) {
@@ -1347,7 +1539,16 @@ function openNodeHistory(node, task, asset) {
         addRow(paramDl, t('modelSegmentGranularity'), t(sk) !== sk ? t(sk) : v);
       } else if (k === 'splitByConnectivity' && typeof v === 'boolean') {
         addRow(paramDl, t('modelSplitConnectivity'), t(v ? 'paramOn' : 'paramOff'));
-      } else {
+      } else if (asset.kind === 'video' && !asset.missing) {
+      const ext = (asset.name.split('.').pop() || 'VID').toUpperCase();
+      preview = element('img', 'asset-thumb');
+      preview.alt = asset.name;
+      preview.crossOrigin = 'anonymous';
+      preview.decoding = 'async';
+      preview.draggable = false;
+      preview.src = `https://media.apeiform.local.invalid/${asset.assetId}?poster=1${asset.sha256 ? `&v=${encodeURIComponent(asset.sha256)}` : ''}`;
+      preview.addEventListener('error', () => preview.replaceWith(fallback(ext)), { once: true });
+    } else {
         addRow(paramDl, k, typeof v === 'object' ? JSON.stringify(v) : String(v));
       }
     }
@@ -1552,6 +1753,12 @@ byId('multiview-nodes').addEventListener('click', () => modelTools.openMultiView
 byId('compare-images').addEventListener('click', () => {
   if (chosenNodes.length === 2) imageTools.openCompare(chosenNodes[0], chosenNodes[1]);
 });
+byId('compare-videos').addEventListener('click', () => {
+  if (chosenNodes.length === 2) videoTools.openVideoCompare(chosenNodes[0], chosenNodes[1]);
+});
+byId('roughcut-videos').addEventListener('click', () => {
+  if (chosenNodes.length >= 1) void videoTools.openRoughCut(chosenNodes);
+});
 byId('delete-nodes').addEventListener('click', () => editor.erase());
 byId('collapse-group').addEventListener('click', () => {
   const node = chosenNodes[0];
@@ -1595,6 +1802,9 @@ contextMenu.addEventListener('click', (event) => {
     if (node.assetId && state.project?.manifestPath) {
       void run(() => call('desktop.revealAsset', { manifestPath: state.project.manifestPath, assetId: node.assetId }));
     }
+  } else if (action === 'delete-file') {
+    const assetToDelete = node.assetId ? state.assetsById.get(node.assetId) : null;
+    if (assetToDelete) void videoTools.openDeleteAsset(assetToDelete);
   } else if (action === 'select-related') {
     const ids = collectUpstreamNodeIds(sceneFrom(state.draft.graph, tasks.tasks()), tasks.tasks(), targetId, { recursive: false });
     editor.choose([...new Set([targetId, ...ids])]);
@@ -1665,13 +1875,41 @@ byId('asset-import').addEventListener('click', () => run(async () => {
   const project = await call('assets.import', { manifestPath: state.project.manifestPath, sourcePath, kind });
   loadProject(project, state.selectedCanvas);
 }));
+async function refreshFfmpegStatus() {
+  const el = byId('setting-ffmpeg-status');
+  if (!el) return;
+  try {
+    const s = await call('media.ffmpegStatus');
+    el.textContent = s?.available
+      ? t('ffmpegConfiguredSummary')
+        .replace('{version}', s.version || 'FFmpeg')
+        .replace('{encoder}', s.preferredH264Encoder || s.preferredHwAccel || 'CPU')
+        .replace('{gpl}', s.gpl ? 'YES' : 'NO')
+      : t('ffmpegMissingSummary');
+  } catch {
+    el.textContent = t('ffmpegMissingSummary');
+  }
+}
+
 byId('preferences-button').addEventListener('click', () => {
   byId('setting-language').value = state.settings.language;
   byId('setting-theme').value = state.settings.theme;
   byId('setting-auto-save').value = state.settings.autoSaveSeconds;
   byId('setting-edit-aux-nodes').checked = !!state.settings.createEditAuxNodes;
   byId('setting-model-keymap').value = state.settings.modelKeymap || 'maya';
+  byId('setting-video-playback').value = state.settings.videoPlayback || 'manual';
+  byId('setting-ffmpeg-path').value = state.settings.ffmpegPath || '';
+  void refreshFfmpegStatus();
   openDialog('settings-dialog');
+});
+byId('pick-ffmpeg').addEventListener('click', () => {
+  void run(async () => {
+    const picked = await request('desktop.pickFfmpeg');
+    if (picked) byId('setting-ffmpeg-path').value = picked;
+  });
+});
+byId('clear-ffmpeg').addEventListener('click', () => {
+  byId('setting-ffmpeg-path').value = '';
 });
 byId('settings-providers').addEventListener('click', () => {
   byId('settings-dialog').close();
@@ -1688,7 +1926,10 @@ byId('settings-form').addEventListener('submit', (event) => {
       autoSaveSeconds,
       createEditAuxNodes: byId('setting-edit-aux-nodes').checked,
       modelKeymap: byId('setting-model-keymap').value,
+      videoPlayback: byId('setting-video-playback').value,
+      ffmpegPath: byId('setting-ffmpeg-path').value.trim() || null,
     }));
+    void refreshFfmpegStatus();
     byId('settings-dialog').close();
   });
 });

@@ -449,7 +449,19 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
             throw new BackendException("workflow-input-type", "The selected reference does not match this workflow slot's asset type.");
         using var body = new MultipartFormDataContent();
         var contents = new ByteArrayContent(source.Bytes);
-        contents.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        string mime = source.Extension.ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            ".mp4" => "video/mp4",
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            ".wav" => "audio/wav",
+            ".mp3" => "audio/mpeg",
+            _ => "application/octet-stream",
+        };
+        contents.Headers.ContentType = new MediaTypeHeaderValue(mime);
         body.Add(contents, "image", $"apeiform-{taskId:N}-{index}{source.Extension}");
         body.Add(new StringContent("input"), "type");
         var response = await http.ReadJson("upload/image", HttpMethod.Post, body, token).ConfigureAwait(false);
@@ -518,8 +530,11 @@ internal sealed class ComfyWorkflow(ProviderHttp http)
                     if (!SafeRelative(name) || name.Contains('/') || (folder.Length != 0 && !SafeRelative(folder)))
                         throw new BackendException("invalid-provider-response", "The instance returned an invalid result filename.");
                     string path = $"view?type=output&filename={Uri.EscapeDataString(name)}&subfolder={Uri.EscapeDataString(folder)}";
-                    byte[] bytes = await http.Asset(path, token).ConfigureAwait(false);
-                    var asset = new ProviderAsset(Path.GetExtension(name), bytes);
+                    string ext = Path.GetExtension(name);
+                    int limit = ext.ToLowerInvariant() is ".mp4" or ".webm" or ".mov" or ".mkv" or ".avi"
+                        ? ProviderHttp.VideoResultLimit : ProviderHttp.AssetLimit;
+                    byte[] bytes = await http.Asset(path, token, limit).ConfigureAwait(false);
+                    var asset = new ProviderAsset(ext, bytes);
                     assets.Add(asset);
                     items.Add(new ProviderOutputItem(asset, ep.Node, ep.Label, idx));
                 }

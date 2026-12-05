@@ -15,7 +15,7 @@ public sealed class BackendClient : IAsyncDisposable
 {
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(5);
     private readonly string _pipeName;
     private readonly Action _startService;
     private readonly SemaphoreSlim _startup = new(1);
@@ -54,7 +54,7 @@ public sealed class BackendClient : IAsyncDisposable
 
         bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list" or "tasks.costSummary" or
             "providers.list" or "providers.diagnose" or "providers.discoverModels" or "providers.balance" or "providers.detectComfy" or "providers.nodeInfo" or
-            "models.inspect" or "models.preview";
+            "models.inspect" or "models.preview" or "media.ffmpegStatus" or "media.inspect" or "videos.proxy" or "assets.inspectDelete";
         try
         {
             return await ExchangeAsync<T>(request, requestBytes, readOnly, token).ConfigureAwait(false);

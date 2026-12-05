@@ -45,7 +45,10 @@ public sealed partial class ProjectStore
             var indexed = assets.ToHashSet();
             if (indexed.Count != assets.Length || indexed.Contains(Guid.Empty) ||
                 graph.Nodes.Any(node => node.AssetId is Guid id && !indexed.Contains(id)) ||
-                graph.Nodes.Any(node => node.MultiView?.Slots?.Any(slot => slot?.AssetId is Guid mvId && !indexed.Contains(mvId)) == true))
+                graph.Nodes.Any(node => node.MultiView?.Slots?.Any(slot => slot?.AssetId is Guid mvId && !indexed.Contains(mvId)) == true) ||
+                graph.Nodes.Any(node => node.Keyframes is { } kf &&
+                    ((kf.FirstAssetId is Guid fId && !indexed.Contains(fId)) ||
+                     (kf.LastAssetId is Guid lId && !indexed.Contains(lId)))))
             {
                 throw InvalidGraph("The canvas references an asset outside its index.");
             }
@@ -72,7 +75,7 @@ public sealed partial class ProjectStore
         foreach (var node in graph.Nodes)
         {
             if (node is null || node.Id == Guid.Empty || !nodes.TryAdd(node.Id, node) ||
-                node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "director" or "task-output") ||
+                node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "keyframe-pair" or "director" or "task-output") ||
                 !BoundedCoordinate(node.X) || !BoundedCoordinate(node.Y) ||
                 !BoundedCoordinate(node.Width) || node.Width <= 0 || !BoundedCoordinate(node.Height) || node.Height <= 0 ||
                 node.AssetId == Guid.Empty ||
@@ -81,6 +84,8 @@ public sealed partial class ProjectStore
                 node.TextRole is not (null or "normal" or "positive" or "negative") ||
                 (node.Kind != "text" && node.TextRole is not null) ||
                 (node.Kind != "multiview" && node.MultiView is not null) ||
+                (node.Kind != "keyframe-pair" && node.Keyframes is not null) ||
+                (node.Keyframes is { } kf && (kf.FirstAssetId == Guid.Empty || kf.LastAssetId == Guid.Empty)) ||
                 (node.MultiView is { } mv && (mv.Mode is not ("mode1" or "mode2" or "all") || mv.Slots is null ||
                     mv.Slots.Any(slot => slot is null || !MultiViewCatalog.IsValidView(slot.View) ||
                         slot.AssetId == Guid.Empty || slot.TaskId == Guid.Empty) ||

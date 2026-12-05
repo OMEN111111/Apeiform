@@ -82,6 +82,11 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             new("meshy-4", "Meshy 4"),
             new("latest", "Meshy Latest"),
         ]),
+        ("klingai.com", [
+            new("kling-v2-master", "Kling v2 Master"),
+            new("kling-v1-6", "Kling v1.6"),
+            new("kling-v1-5", "Kling v1.5"),
+        ]),
     ];
 
     private static bool HostMatches(string host, string suffix) =>
@@ -262,16 +267,33 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         ".webp" => "image/webp",
         ".gif" => "image/gif",
         ".bmp" => "image/bmp",
-        ".mp4" => "video/mp4",
+        ".mp4" or ".m4v" => "video/mp4",
         ".webm" => "video/webm",
+        ".mov" => "video/quicktime",
+        ".mkv" => "video/x-matroska",
+        ".avi" => "video/x-msvideo",
+        ".mpeg" or ".mpg" => "video/mpeg",
         ".mp3" => "audio/mpeg",
         ".wav" => "audio/wav",
+        ".ogg" or ".opus" => "audio/ogg",
+        ".flac" => "audio/flac",
+        ".m4a" => "audio/mp4",
+        ".aac" => "audio/aac",
         ".glb" => "model/gltf-binary",
         _ => "application/octet-stream",
     };
 
     private static string ToDataUri(ProviderSource asset) =>
         $"data:{MimeTypeFor(asset.Extension)};base64,{Convert.ToBase64String(asset.Bytes)}";
+
+    internal static string ResolveVideoTaskType(string? parametersText)
+    {
+        if (ParseParameters(parametersText) is not { } parameters) return "text_to_video";
+        string? taskType = ProviderHttp.String(parameters["taskType"])?.Trim();
+        if (string.IsNullOrEmpty(taskType) || string.Equals(taskType, "generate", StringComparison.OrdinalIgnoreCase))
+            return "text_to_video";
+        return taskType.ToLowerInvariant();
+    }
 
     internal static readonly string[] TripoSupportedViews = ["front", "left", "back", "right"];
     internal static readonly string[] TencentSupportedViews = ["front", "back", "left", "right", "top", "bottom", "left45", "right45"];
@@ -1127,10 +1149,36 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
                 values["{{watermark}}"] = JsonValue.Create(watermark);
             string? resolvedTaskType = string.Equals(task.Settings.Category, "model", StringComparison.Ordinal)
                 ? ResolveModelTaskType(task.Settings.Parameters)
-                : ProviderHttp.String(parameters["taskType"])?.Trim();
+                : string.Equals(task.Settings.Category, "video", StringComparison.Ordinal)
+                    ? ResolveVideoTaskType(task.Settings.Parameters)
+                    : ProviderHttp.String(parameters["taskType"])?.Trim();
             if (!string.IsNullOrWhiteSpace(resolvedTaskType) &&
                 !string.Equals(resolvedTaskType, "generate", StringComparison.OrdinalIgnoreCase))
                 values["{{taskType}}"] = JsonValue.Create(resolvedTaskType);
+            if (parameters["duration"] is JsonValue durNum && durNum.TryGetValue<double>(out double durSec) && durSec > 0)
+                values["{{duration}}"] = JsonValue.Create(durSec);
+            else if (double.TryParse(ProviderHttp.String(parameters["duration"]), NumberStyles.Float, CultureInfo.InvariantCulture, out double durParsed) && durParsed > 0)
+                values["{{duration}}"] = JsonValue.Create(durParsed);
+            if (parameters["fps"] is JsonValue fpsNum && fpsNum.TryGetValue<double>(out double fpsVal) && fpsVal > 0)
+                values["{{fps}}"] = JsonValue.Create(fpsVal);
+            else if (double.TryParse(ProviderHttp.String(parameters["fps"]), NumberStyles.Float, CultureInfo.InvariantCulture, out double fpsParsed) && fpsParsed > 0)
+                values["{{fps}}"] = JsonValue.Create(fpsParsed);
+            if (ProviderHttp.String(parameters["resolution"]) is { Length: > 0 } resolution)
+                values["{{resolution}}"] = JsonValue.Create(resolution.Trim());
+            if (parameters["withAudio"] is JsonValue waVal && waVal.TryGetValue<bool>(out bool withAudio))
+                values["{{withAudio}}"] = JsonValue.Create(withAudio);
+            if (parameters["motionStrength"] is JsonValue msNum && msNum.TryGetValue<double>(out double motionVal))
+                values["{{motionStrength}}"] = JsonValue.Create(motionVal);
+            if (ProviderHttp.String(parameters["extendDirection"]) is { Length: > 0 } extDir)
+                values["{{extendDirection}}"] = JsonValue.Create(extDir.Trim());
+            if (parameters["extendSeconds"] is JsonValue exSecNum && exSecNum.TryGetValue<double>(out double exSec) && exSec > 0)
+                values["{{extendSeconds}}"] = JsonValue.Create(exSec);
+            if (parameters["extendSegments"] is JsonValue exSegNum && exSegNum.TryGetValue<long>(out long exSeg) && exSeg > 0)
+                values["{{extendSegments}}"] = JsonValue.Create(exSeg);
+            if (parameters["upscaleScale"] is JsonValue upNum && upNum.TryGetValue<double>(out double upVal) && upVal > 0)
+                values["{{upscaleScale}}"] = JsonValue.Create(upVal);
+            if (parameters["targetFps"] is JsonValue tfNum && tfNum.TryGetValue<double>(out double tfVal) && tfVal > 0)
+                values["{{targetFps}}"] = JsonValue.Create(tfVal);
             if (parameters["texture"] is JsonValue texVal && texVal.TryGetValue<bool>(out bool textureEnabled))
                 values["{{texture}}"] = JsonValue.Create(textureEnabled);
             if (ProviderHttp.String(parameters["topology"]) is { Length: > 0 } topology)
@@ -1236,7 +1284,8 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             if (baseName is "size" or "aspectRatio" or "outputFormat" or "quality" or "seed" or "watermark" or "negativePrompt" or
                 "taskType" or "texture" or "topology" or "faceLimit" or "targetFormat" or
                 "textureSize" or "hdTexture" or "rigType" or "rigSpec" or "animation" or "bakeUv" or "stagedGeneration" or "postProcess" or
-                "segmentGranularity" or "splitByConnectivity")
+                "segmentGranularity" or "splitByConnectivity" or
+                "duration" or "fps" or "resolution" or "withAudio" or "motionStrength" or "extendDirection" or "extendSeconds" or "extendSegments" or "upscaleScale" or "targetFps")
             {
                 if (defaultText is not null)
                 {
@@ -1248,6 +1297,35 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
             if (defaultText is null)
             {
+                bool optionalSlotAsset = baseName.EndsWith('?');
+                string cleanSlotName = optionalSlotAsset ? baseName[..^1] : baseName;
+                if (cleanSlotName is "firstFrame" or "lastFrame" or "video" or "audio" or "mask")
+                {
+                    int? matchedOneBased = cleanSlotName switch
+                    {
+                        "firstFrame" => FindAssetOneBased(assets, a => string.Equals(a.Slot, "first_frame", StringComparison.Ordinal))
+                            ?? FindAssetOneBased(assets, a => (a.AssetKind is null or "image") && string.IsNullOrEmpty(a.Slot)),
+                        "lastFrame" => FindAssetOneBased(assets, a => string.Equals(a.Slot, "last_frame", StringComparison.Ordinal))
+                            ?? FindNthAssetOneBased(assets, a => (a.AssetKind is null or "image") && string.IsNullOrEmpty(a.Slot), 2),
+                        "video" => FindAssetOneBased(assets, a => string.Equals(a.AssetKind, "video", StringComparison.OrdinalIgnoreCase)),
+                        "audio" => FindAssetOneBased(assets, a => string.Equals(a.AssetKind, "audio", StringComparison.OrdinalIgnoreCase)),
+                        "mask" => FindAssetOneBased(assets, a => string.Equals(a.AssetKind, "mask", StringComparison.OrdinalIgnoreCase)),
+                        _ => null,
+                    };
+                    if (matchedOneBased is int idx)
+                    {
+                        if (!first)
+                            throw new BackendException("input-too-large", "Use each file placeholder once and keep total reference data within 48 MiB.");
+                        result = JsonValue.Create(ToDataUri(LoadAsset(idx)));
+                        return true;
+                    }
+                    if (optionalSlotAsset)
+                    {
+                        result = null;
+                        return false;
+                    }
+                    throw new BackendException("api-input-missing", $"The template requires a {cleanSlotName} reference.");
+                }
                 if (baseName is "image" or "images" or "assets")
                 {
                     if (assets.Length == 0)
@@ -1329,6 +1407,11 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             ("{{postProcess}}", "post_process"),
             ("{{segmentGranularity}}", "segmentation_granularity"),
             ("{{splitByConnectivity}}", "split_by_connectivity"),
+            ("{{duration}}", "duration"),
+            ("{{fps}}", "fps"),
+            ("{{resolution}}", "resolution"),
+            ("{{withAudio}}", "with_audio"),
+            ("{{motionStrength}}", "motion_strength"),
         ];
         foreach (var (placeholder, field) in overrides)
         {
@@ -1384,13 +1467,78 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
             }
         }
 
-        bool allowUnmappedPrompt = string.Equals(task.Settings.Category, "model", StringComparison.Ordinal) &&
-            !string.Equals(ResolveModelTaskType(task.Settings.Parameters), "text_to_model", StringComparison.Ordinal);
+        if (string.Equals(task.Settings.Category, "video", StringComparison.Ordinal) &&
+            assets.Length > 0 && mappedAssetIndices.Count == 0)
+        {
+            var refImages = new List<string>();
+            for (int i = 1; i <= assets.Length; i++)
+            {
+                FrozenInput inputItem = assets[i - 1];
+                var loaded = LoadAsset(i);
+                string uri = ToDataUri(loaded);
+                if (string.Equals(inputItem.Slot, "first_frame", StringComparison.Ordinal))
+                {
+                    if (!request.ContainsKey("first_frame")) request["first_frame"] = JsonValue.Create(uri);
+                }
+                else if (string.Equals(inputItem.Slot, "last_frame", StringComparison.Ordinal))
+                {
+                    if (!request.ContainsKey("last_frame")) request["last_frame"] = JsonValue.Create(uri);
+                }
+                else if (string.Equals(inputItem.AssetKind, "video", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!request.ContainsKey("video_url")) request["video_url"] = JsonValue.Create(uri);
+                }
+                else if (string.Equals(inputItem.AssetKind, "audio", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!request.ContainsKey("audio_url")) request["audio_url"] = JsonValue.Create(uri);
+                }
+                else if (string.Equals(inputItem.AssetKind, "mask", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!request.ContainsKey("mask_url")) request["mask_url"] = JsonValue.Create(uri);
+                }
+                else
+                {
+                    refImages.Add(uri);
+                }
+            }
+            if (refImages.Count == 1 && !request.ContainsKey("image_url") && !request.ContainsKey("image"))
+                request["image_url"] = JsonValue.Create(refImages[0]);
+            else if (refImages.Count > 1 && !request.ContainsKey("images"))
+            {
+                var arr = new JsonArray();
+                foreach (string u in refImages) arr.Add(JsonValue.Create(u));
+                request["images"] = arr;
+            }
+        }
+
+        bool allowUnmappedPrompt =
+            (string.Equals(task.Settings.Category, "model", StringComparison.Ordinal) &&
+                !string.Equals(ResolveModelTaskType(task.Settings.Parameters), "text_to_model", StringComparison.Ordinal)) ||
+            (string.Equals(task.Settings.Category, "video", StringComparison.Ordinal) &&
+                assets.Length > 0 &&
+                !string.Equals(ResolveVideoTaskType(task.Settings.Parameters), "text_to_video", StringComparison.Ordinal));
 
         if (requireMappedAssets && ((positiveText.Length != 0 && !allowUnmappedPrompt && !used.Contains("{{prompt}}")) ||
             Enumerable.Range(1, assets.Length).Any(index => !mappedAssetIndices.Contains(index))))
             throw new BackendException("api-input-unmapped", "Map all selected inputs to the request template.");
         return request;
+    }
+
+    private static int? FindAssetOneBased(FrozenInput[] assets, Func<FrozenInput, bool> predicate)
+    {
+        for (int i = 0; i < assets.Length; i++)
+            if (predicate(assets[i])) return i + 1;
+        return null;
+    }
+
+    private static int? FindNthAssetOneBased(FrozenInput[] assets, Func<FrozenInput, bool> predicate, int nth)
+    {
+        int seen = 0;
+        for (int i = 0; i < assets.Length; i++)
+        {
+            if (predicate(assets[i]) && ++seen == nth) return i + 1;
+        }
+        return null;
     }
 
     internal async Task<(string? Id, ProviderResult? Result)> Submit(JsonObject body, CancellationToken token, string? extensionOverride = null)
@@ -1557,23 +1705,30 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         var files = new List<ProviderAsset>();
         foreach (var item in values)
         {
-            string? encoded = ProviderHttp.String(item is JsonObject file ? file[mapping.ResultDataKey ?? "base64"] : item);
+            string? scalar = item is JsonObject ? null : ProviderHttp.String(item);
+            bool scalarIsUrl = scalar is not null &&
+                (scalar.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                 scalar.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
+            string? encoded = item is JsonObject file
+                ? ProviderHttp.String(file[!string.IsNullOrWhiteSpace(mapping.ResultDataKey) ? mapping.ResultDataKey : "base64"])
+                : (scalarIsUrl ? null : scalar);
             string? url = item is JsonObject value
-                ? ResolveResultUrl(value, mapping.ResultUrlKey ?? "url") ??
+                ? ResolveResultUrl(value, !string.IsNullOrWhiteSpace(mapping.ResultUrlKey) ? mapping.ResultUrlKey : "url") ??
                     (IsTripoApi(http.Endpoint, mapping) ? ResolveResultUrl(value, "model_url,pbr_model,model,base_model,rigged_model") : null)
-                : null;
+                : (scalarIsUrl ? scalar : null);
             if (encoded is null && url is null) continue;
             byte[] bytes;
+            int downloadLimit = IsVideoFileExtension(extension) ? ProviderHttp.VideoResultLimit : ProviderHttp.AssetLimit;
             if (encoded is not null)
             {
                 try { bytes = Convert.FromBase64String(encoded); }
                 catch (FormatException) { throw new BackendException("invalid-provider-response", "The result is not a valid base64 file."); }
-                if (bytes.Length > ProviderHttp.AssetLimit) throw new BackendException("provider-content-too-large", "The result exceeds 48 MiB.");
+                if (bytes.Length > downloadLimit) throw new BackendException("provider-content-too-large", "The result exceeds the supported download limit.");
             }
-            else bytes = await http.ResultAsset(url!, token).ConfigureAwait(false);
+            else bytes = await http.ResultAsset(url!, token, downloadLimit).ConfigureAwait(false);
             files.Add(new ProviderAsset(extension, bytes));
-            if (files.Sum(file => (long)file.Bytes.Length) > ProviderHttp.AssetLimit)
-                throw new BackendException("provider-content-too-large", "The combined results exceed 48 MiB.");
+            if (files.Sum(file => (long)file.Bytes.Length) > downloadLimit)
+                throw new BackendException("provider-content-too-large", "The combined results exceed the supported download limit.");
         }
         return new(false, [.. files], ActualCost(response));
     }
@@ -1613,6 +1768,7 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
     private static bool JobRoute(string? path) => Route(path) && path!.Contains("{jobId}", StringComparison.Ordinal);
     private static string FillJobRoute(string path, string id) => path.Replace("{jobId}", Uri.EscapeDataString(id), StringComparison.Ordinal);
     internal static bool CurrencyCode(string? currency) => currency is { Length: 3 } && currency.All(c => c is >= 'A' and <= 'Z');
+    private static bool IsVideoFileExtension(string? ext) => ext?.ToLowerInvariant() is ".mp4" or ".webm" or ".mov" or ".mkv" or ".avi" or ".mpeg" or ".mpg";
     internal static bool ExtensionAllowed(string? extension) => extension?.ToLowerInvariant() is
         ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".tiff" or ".bmp" or ".glb" or ".obj" or ".fbx" or ".stl" or ".usd" or ".usdz" or
         ".mp4" or ".webm" or ".mov" or ".mkv" or ".avi" or ".wav" or ".mp3" or ".flac";

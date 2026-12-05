@@ -60,6 +60,17 @@ internal sealed partial class MainWindow
                     openable.Add(path);
                     return path;
                 }
+            case "desktop.pickFfmpeg":
+                using (var dialog = new OpenFileDialog
+                {
+                    Title = NativeText("选择 FFmpeg 可执行文件", "Select FFmpeg executable"),
+                    Filter = "ffmpeg.exe|ffmpeg.exe",
+                    CheckFileExists = true,
+                    RestoreDirectory = true,
+                })
+                {
+                    return dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.FileName) : null;
+                }
             case "desktop.pickAsset":
                 var requestedKind = Payload<AssetKind>(call).Kind;
                 bool autoDetect = string.IsNullOrWhiteSpace(requestedKind) || string.Equals(requestedKind, "all", StringComparison.OrdinalIgnoreCase);
@@ -164,6 +175,10 @@ internal sealed partial class MainWindow
                 return await BackendCall<ImportAssetBytesResult>(call.Method, importFile);
             case "assets.importBytes":
                 return await CanvasCommand<ImportAssetBytesRequest, ImportAssetBytesResult>(call, request => request.ManifestPath);
+            case "assets.inspectDelete":
+                return await CanvasCommand<AssetDeleteInspectRequest, AssetDeletePlan>(call, request => request.ManifestPath);
+            case "assets.delete":
+                return await CanvasCommand<DeleteAssetRequest, DeleteAssetResult>(call, request => request.ManifestPath);
             case "images.encodeRgba":
                 return await CanvasCommand<EncodeImageRequest, ImportAssetBytesResult>(call, request => request.ManifestPath);
             case "models.inspect":
@@ -172,6 +187,24 @@ internal sealed partial class MainWindow
                 return await CanvasCommand<ModelPreviewRequest, ModelPreviewResult>(call, request => request.ManifestPath);
             case "models.convert":
                 return await CanvasCommand<ConvertModelRequest, ConvertModelResult>(call, request => request.ManifestPath);
+            case "media.ffmpegStatus":
+                return await BackendCall<FfmpegStatus>(call.Method);
+            case "media.inspect":
+                return await CanvasCommand<MediaInspectRequest, MediaInspectResult>(call, request => request.ManifestPath);
+            case "videos.proxy":
+                return await CanvasCommand<VideoProxyRequest, VideoProxyResult>(call, request => request.ManifestPath);
+            case "videos.extractFrames":
+                return await CanvasCommand<VideoExtractFramesRequest, VideoExtractFramesResult>(call, request => request.ManifestPath);
+            case "videos.extractAudio":
+                return await CanvasCommand<VideoExtractAudioRequest, MediaOperationResult>(call, request => request.ManifestPath);
+            case "videos.convert":
+                return await CanvasCommand<ConvertMediaRequest, MediaOperationResult>(call, request => request.ManifestPath);
+            case "videos.roughCut":
+                return await CanvasCommand<VideoRoughCutRequest, MediaOperationResult>(call, request => request.ManifestPath);
+            case "videos.enhanceLocal":
+                return await CanvasCommand<VideoEnhanceLocalRequest, MediaOperationResult>(call, request => request.ManifestPath);
+            case "videos.trackMask":
+                return await CanvasCommand<VideoTrackMaskRequest, VideoTrackMaskResult>(call, request => request.ManifestPath);
             case "providers.list":
                 return await BackendCall<ProviderProfile[]>(call.Method);
             case "providers.detectComfy":

@@ -107,6 +107,43 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V3h4M17 3h4v4M3 17v4h4M17 21h4v-4"/><rect x="7" y="7" width="10" height="10" rx="1"/><line x1="12" y1="7" x2="12" y2="17"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
               </button>
             </div>
+            <div class="node-image-toolbar node-video-toolbar" data-node-control="video-toolbar" role="toolbar" data-label="videoTools" hidden>
+              <button type="button" class="quiet" data-video-tool="vid-inspect" data-label="videoPlayerTitle" data-title="videoPlayerTitle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-edit" data-label="videoMaskEditTitle" data-title="videoMaskEditTitle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-extend" data-label="videoExtendTitle" data-title="videoExtendTitle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-enhance" data-label="videoEnhanceTitle" data-title="videoEnhanceTitle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-roughcut" data-label="videoRoughCutTitle" data-title="videoRoughCutTitle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-audio" data-label="extractAudio" data-title="extractAudio">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-convert" data-label="convertFormat" data-title="convertFormat">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-op-edit" data-label="videoOp_video_edit" data-title="videoOp_video_edit">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="m17 10 4-2v8l-4-2"/></svg>
+              </button>
+              <button type="button" class="quiet" data-video-tool="vid-op-extend" data-label="videoOp_video_extend" data-title="videoOp_video_extend">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="M18 9l3 3-3 3"/><line x1="15" y1="12" x2="21" y2="12"/></svg>
+              </button>
+            </div>
+            <div class="node-image-toolbar node-audio-toolbar" data-node-control="audio-toolbar" role="toolbar" data-label="audioTools" hidden>
+              <button type="button" class="quiet" data-audio-tool="aud-inspect" data-label="audioInspectorTitle" data-title="audioInspectorTitle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3l2-6 4 12 3-8 2 2h4"/></svg>
+              </button>
+              <button type="button" class="quiet" data-audio-tool="aud-convert" data-label="convertFormat" data-title="convertFormat">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </button>
+            </div>
             <button class="node-history-fab" type="button" data-node-control="history-btn" data-label="nodeHistoryTitle" data-title="nodeHistoryTitle" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
             </button>
@@ -133,6 +170,26 @@
                   <span data-node-control="mv-count" class="subtle mv-count-badge"></span>
                 </div>
                 <div data-node-control="mv-net" class="mv-net-grid" data-mode="mode2"></div>
+              </div>
+              <div data-node-control="keyframes-fields" class="kf-node-body" hidden>
+                <div class="mv-node-bar">
+                  <span class="subtle" data-i18n="kfFramesLabel"></span>
+                  <span data-node-control="kf-count" class="subtle mv-count-badge">0/2</span>
+                </div>
+                <div class="kf-slot-grid">
+                  <div class="kf-slot" data-kf-slot="first" data-filled="false">
+                    <img class="kf-slot-img" data-kf-img="first" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
+                    <span class="kf-slot-placeholder subtle" data-kf-placeholder="first" data-i18n="kfDropFirst"></span>
+                    <span class="mv-slot-label" data-i18n="kfFirstLabel"></span>
+                    <button type="button" class="mv-slot-clear kf-slot-clear" data-kf-clear="first" hidden>×</button>
+                  </div>
+                  <div class="kf-slot" data-kf-slot="last" data-filled="false">
+                    <img class="kf-slot-img" data-kf-img="last" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
+                    <span class="kf-slot-placeholder subtle" data-kf-placeholder="last" data-i18n="kfDropLast"></span>
+                    <span class="mv-slot-label" data-i18n="kfLastLabel"></span>
+                    <button type="button" class="mv-slot-clear kf-slot-clear" data-kf-clear="last" hidden>×</button>
+                  </div>
+                </div>
               </div>
               <div data-node-control="generator-fields" class="node-fields">
                 <div class="node-field-pair">
@@ -249,13 +306,49 @@
                   <label class="check-label" data-node-control="model-split-connectivity-wrap" hidden><input data-node-control="model-split-connectivity" type="checkbox" checked><span data-i18n="modelSplitConnectivity"></span></label>
                   <span data-node-control="model-cost-hint" class="subtle"></span>
                 </div>
+                <div data-node-control="video-params" class="node-field-pair video-params-grid" hidden>
+                  <label data-node-control="video-task-type-wrap"><span data-i18n="videoTaskType"></span><select data-node-control="video-task-type"></select></label>
+                  <label data-node-control="video-duration-wrap"><span data-i18n="videoDuration"></span><select data-node-control="video-duration"></select></label>
+                  <label data-node-control="video-resolution-wrap"><span data-i18n="videoResolution"></span><select data-node-control="video-resolution"></select></label>
+                  <label data-node-control="video-aspect-ratio-wrap"><span data-i18n="paramAspectRatio"></span><select data-node-control="video-aspect-ratio"></select></label>
+                  <label data-node-control="video-fps-wrap"><span data-i18n="videoFps"></span><select data-node-control="video-fps"></select></label>
+                  <label data-node-control="video-motion-wrap"><span data-i18n="videoMotionStrength"></span><input data-node-control="video-motion-strength" type="number" min="0" max="1" step="0.05" placeholder="0.5"></label>
+                  <label data-node-control="video-extend-dir-wrap" hidden><span data-i18n="videoExtendDir"></span><select data-node-control="video-extend-dir"><option value="forward" data-i18n="extendForward"></option><option value="backward" data-i18n="extendBackward"></option></select></label>
+                  <label data-node-control="video-extend-sec-wrap" hidden><span data-i18n="videoExtendSec"></span><input data-node-control="video-extend-sec" type="number" min="1" max="30" step="1" placeholder="5"></label>
+                  <label data-node-control="video-extend-seg-wrap" hidden><span data-i18n="videoExtendSeg"></span><input data-node-control="video-extend-seg" type="number" min="1" max="8" step="1" placeholder="1"></label>
+                  <label data-node-control="video-upscale-wrap" hidden><span data-i18n="videoUpscaleScale"></span><select data-node-control="video-upscale-scale"><option value="2">2×</option><option value="4">4×</option></select></label>
+                  <label data-node-control="video-target-fps-wrap" hidden><span data-i18n="videoTargetFps"></span><select data-node-control="video-target-fps"><option value="24">24 fps</option><option value="30">30 fps</option><option value="48">48 fps</option><option value="60">60 fps</option></select></label>
+                  <label class="check-label" data-node-control="video-audio-wrap"><input data-node-control="video-with-audio" type="checkbox"><span data-i18n="videoWithAudio"></span></label>
+                </div>
                 <div data-node-control="workflow" class="node-fields" hidden></div>
               </div>
               <p data-node-control="detail" class="subtle" hidden></p>
               <img data-node-control="image" class="node-card-image" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
               <div data-node-control="model-viewport" class="model-card-viewport" hidden></div>
-              <video data-node-control="video" class="node-card-video" controls muted playsinline preload="metadata" hidden></video>
-              <audio data-node-control="audio" class="node-card-audio" controls preload="metadata" hidden></audio>
+              <div data-node-control="video-box" class="video-card-box" hidden>
+                <img data-node-control="video-poster" class="video-card-poster" alt="" crossorigin="anonymous" decoding="async" draggable="false">
+                <video data-node-control="video" class="node-card-video" muted playsinline preload="none" hidden></video>
+                <button type="button" data-node-control="video-play-overlay" class="video-card-play-btn" data-label="play">▶</button>
+                <span data-node-control="video-badge" class="video-card-badge" hidden></span>
+                <div data-node-control="video-controls" class="video-card-controls">
+                  <button type="button" class="quiet" data-node-control="video-play" data-label="play">▶</button>
+                  <button type="button" class="quiet" data-node-control="video-prev" data-label="prevFrame">‹</button>
+                  <input type="range" min="0" max="1000" value="0" data-node-control="video-seek" data-label="seek">
+                  <button type="button" class="quiet" data-node-control="video-next" data-label="nextFrame">›</button>
+                  <span data-node-control="video-time" class="video-time-label">00:00</span>
+                  <button type="button" class="quiet" data-node-control="video-mute" data-label="mute">🔊</button>
+                </div>
+              </div>
+              <div data-node-control="audio-box" class="audio-card-box" hidden>
+                <canvas data-node-control="audio-wave" class="audio-wave-canvas"></canvas>
+                <audio data-node-control="audio" preload="none" hidden></audio>
+                <div data-node-control="audio-controls" class="audio-card-controls">
+                  <button type="button" class="quiet" data-node-control="audio-play" data-label="play">▶</button>
+                  <input type="range" min="0" max="1000" value="0" data-node-control="audio-seek" data-label="seek">
+                  <span data-node-control="audio-time" class="video-time-label">00:00</span>
+                  <button type="button" class="quiet" data-node-control="audio-mute" data-label="mute">🔊</button>
+                </div>
+              </div>
               <p data-node-control="error" class="issue" role="status" hidden></p>
             </div>
             <span data-node-control="resize" aria-hidden="true" hidden></span>
@@ -265,6 +358,7 @@
           <button type="button" class="quiet" data-add-kind="text" data-i18n="node-text"></button>
           <button type="button" class="quiet" data-add-kind="asset" data-i18n="node-asset"></button>
           <button type="button" class="quiet" data-add-kind="multiview" data-i18n="node-multiview"></button>
+          <button type="button" class="quiet" data-add-kind="keyframe-pair" data-i18n="node-keyframe-pair"></button>
           <button type="button" class="quiet" data-add-kind="image" data-i18n="generator-image"></button>
           <button type="button" class="quiet" data-add-kind="multiview-gen" data-i18n="generator-multiview"></button>
           <button type="button" class="quiet" data-add-kind="model" data-i18n="generator-model"></button>
@@ -286,6 +380,7 @@
           <button type="button" class="quiet" role="menuitem" data-node-action="select-related" data-i18n="selectRelatedNodes" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="select-tree" data-i18n="selectNodeTree" hidden></button>
           <div class="image-menu-divider"></div>
+          <button type="button" class="quiet" role="menuitem" data-node-action="delete-file" data-i18n="deleteAssetFile" hidden></button>
           <button type="button" class="quiet" role="menuitem" data-node-action="delete" data-i18n="removeNodes"></button>
         </div>
       </div>
@@ -302,6 +397,8 @@
         <div id="selection-tools" class="selection-tools" hidden>
           <span id="selection-count"></span>
           <button id="compare-images" type="button" class="quiet" data-i18n="compareImages" hidden></button>
+          <button id="compare-videos" type="button" class="quiet" data-i18n="compareVideos" hidden></button>
+          <button id="roughcut-videos" type="button" class="quiet" data-i18n="roughCutVideos" hidden></button>
           <button id="group-nodes" type="button" class="quiet" data-i18n="groupNodes"></button>
           <button id="multiview-nodes" type="button" class="quiet" data-i18n="multiView"></button>
           <button id="collapse-group" type="button" class="quiet" data-i18n="collapseGroup"></button>
@@ -433,6 +530,18 @@
         <option value="max">3ds Max (Alt+MMB / MMB / Wheel)</option>
         <option value="blender">Blender (MMB / Shift+MMB / Ctrl+MMB)</option>
       </select>
+      <label data-i18n="videoPlaybackMode" for="setting-video-playback"></label>
+      <select id="setting-video-playback">
+        <option value="manual" data-i18n="videoPlaybackManual"></option>
+        <option value="hover" data-i18n="videoPlaybackHover"></option>
+      </select>
+      <label data-i18n="ffmpegPathLabel" for="setting-ffmpeg-path"></label>
+      <div class="path-row">
+        <input id="setting-ffmpeg-path" readonly placeholder="tools/ffmpeg/ffmpeg.exe">
+        <button id="pick-ffmpeg" type="button" class="secondary" data-i18n="browse"></button>
+        <button id="clear-ffmpeg" type="button" class="quiet" data-i18n="resetDefault"></button>
+      </div>
+      <p id="setting-ffmpeg-status" class="subtle"></p>
       <button id="settings-providers" type="button" class="secondary" data-i18n="generationChannels"></button>
       <div class="dialog-actions">
         <button type="button" class="quiet" data-dismiss="settings-dialog" data-i18n="cancel"></button>
@@ -1066,6 +1175,286 @@
         <button type="button" class="quiet" data-dismiss="node-history-dialog" data-i18n="close"></button>
         <button id="history-export-selected" type="button" class="primary" data-i18n="historyExportSelected"></button>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="video-player-dialog" class="image-dialog media-dialog">
+    <header class="channel-header">
+      <div><h2 id="vp-title"></h2><p id="vp-meta" class="subtle"></p></div>
+      <div class="row-actions">
+        <span id="vp-proxy-badge" class="asset-storage-tag" hidden data-i18n="videoProxyBadge"></span>
+        <button id="vp-use-proxy" type="button" class="quiet" hidden data-i18n="videoUseProxy"></button>
+        <button type="button" class="quiet" data-dismiss="video-player-dialog" aria-label="Close">×</button>
+      </div>
+    </header>
+    <div class="media-player-stage"><video id="vp-video" playsinline></video></div>
+    <div class="video-modal-controls">
+      <button id="vp-play" type="button" class="secondary"></button>
+      <button id="vp-prev-frame" type="button" class="quiet">‹</button>
+      <input id="vp-seek" type="range" min="0" max="1000" value="0">
+      <button id="vp-next-frame" type="button" class="quiet">›</button>
+      <span id="vp-time" class="video-time-label">00:00.0</span>
+      <button id="vp-mute" type="button" class="quiet"></button>
+      <select id="vp-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+    </div>
+    <section class="media-subpanel">
+      <h3 data-i18n="videoExtractFramesTitle"></h3>
+      <div class="node-field-pair">
+        <label class="field"><span data-i18n="extractMode"></span><select id="vp-extract-mode">
+          <option value="current" data-i18n="extractModeCurrent"></option>
+          <option value="first_last" data-i18n="extractModeFirstLast"></option>
+          <option value="specific" data-i18n="extractModeSpecific"></option>
+          <option value="equidistant" data-i18n="extractModeEquidistant"></option>
+        </select></label>
+        <label class="field"><span data-i18n="outputPrefix"></span><input id="vp-prefix" maxlength="80"></label>
+      </div>
+      <div id="vp-specific-row" class="field" hidden><label><span data-i18n="extractSpecificLabel"></span><input id="vp-specific-input" placeholder="0, 1.5, f48"></label></div>
+      <div id="vp-count-row" class="field" hidden><label><span data-i18n="extractCountLabel"></span><input id="vp-count-input" type="number" min="2" max="16" value="4"></label></div>
+      <div class="dialog-actions">
+        <span id="vp-status" class="subtle"></span>
+        <button id="vp-extract-btn" type="button" class="primary" data-i18n="videoExtractBtn"></button>
+      </div>
+    </section>
+  </dialog>
+
+  <dialog id="video-edit-dialog" class="image-dialog media-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="videoMaskEditTitle"></h2>
+      <button type="button" class="quiet" data-dismiss="video-edit-dialog" aria-label="Close">×</button>
+    </header>
+    <div class="mask-canvas-wrap">
+      <video id="ve-video" playsinline muted preload="auto"></video>
+      <canvas id="ve-mask-canvas" class="mask-overlay-canvas"></canvas>
+    </div>
+    <div class="video-modal-controls">
+      <button id="ve-play" type="button" class="secondary" data-i18n="playPause"></button>
+      <input id="ve-seek" type="range" min="0" max="1000" value="0">
+      <span id="ve-time" class="video-time-label">00:00.0</span>
+    </div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="brushSize"></span><input id="ve-brush-size" type="range" min="4" max="64" value="18"></label>
+      <div class="row-actions">
+        <button id="ve-erase-toggle" type="button" class="quiet" data-i18n="maskToolEraser"></button>
+        <button id="ve-clear-mask" type="button" class="quiet" data-i18n="clearMask"></button>
+        <button id="ve-add-keyframe" type="button" class="secondary" data-i18n="videoSaveKeyframe"></button>
+      </div>
+    </div>
+    <div id="ve-keyframe-list" class="kf-chip-list"></div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="videoTrackFps"></span><select id="ve-track-fps"><option value="12">12 fps</option><option value="24" selected>24 fps</option><option value="30">30 fps</option></select></label>
+      <label class="check-label"><input id="ve-export-mask-video" type="checkbox" checked><span data-i18n="videoExportMaskVideo"></span></label>
+      <button id="ve-run-track" type="button" class="secondary" data-i18n="videoTrackBtn"></button>
+    </div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="channel"></span><select id="ve-channel"></select></label>
+      <label class="field"><span data-i18n="model"></span><select id="ve-model"></select></label>
+    </div>
+    <label class="field"><span data-i18n="prompt"></span><textarea id="ve-prompt" rows="2"></textarea></label>
+    <div class="dialog-actions">
+      <span id="ve-status" class="subtle"></span>
+      <button id="ve-place-node" type="button" class="secondary" data-i18n="placeCanvasNode"></button>
+      <button id="ve-submit-remote" type="button" class="primary" data-i18n="runRemoteTask"></button>
+    </div>
+  </dialog>
+
+  <dialog id="video-extend-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="videoExtendTitle"></h2>
+      <button type="button" class="quiet" data-dismiss="video-extend-dialog" aria-label="Close">×</button>
+    </header>
+    <div class="media-player-stage compact"><video id="vx-preview-video" controls playsinline muted></video></div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="videoExtendDir"></span><select id="vx-direction"><option value="forward" data-i18n="extendForward"></option><option value="backward" data-i18n="extendBackward"></option></select></label>
+      <label class="field"><span data-i18n="videoExtendSec"></span><input id="vx-seconds" type="number" min="1" max="30" value="5"></label>
+      <label class="field"><span data-i18n="videoExtendSeg"></span><input id="vx-segments" type="number" min="1" max="8" value="1"></label>
+    </div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="channel"></span><select id="vx-channel"></select></label>
+      <label class="field"><span data-i18n="model"></span><select id="vx-model"></select></label>
+    </div>
+    <label class="field"><span data-i18n="prompt"></span><textarea id="vx-prompt" rows="2"></textarea></label>
+    <div class="dialog-actions">
+      <span id="vx-status" class="subtle"></span>
+      <button id="vx-place-node" type="button" class="secondary" data-i18n="placeCanvasNode"></button>
+      <button id="vx-submit-remote" type="button" class="primary" data-i18n="runRemoteTask"></button>
+    </div>
+  </dialog>
+
+  <dialog id="video-enhance-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="videoEnhanceTitle"></h2>
+      <button type="button" class="quiet" data-dismiss="video-enhance-dialog" aria-label="Close">×</button>
+    </header>
+    <label class="field"><span data-i18n="enhanceEngineMode"></span><select id="vh-mode"><option value="local" data-i18n="enhanceLocal"></option><option value="cloud" data-i18n="enhanceCloud"></option></select></label>
+    <div id="vh-local-panel" class="node-fields">
+      <div class="node-field-pair">
+        <label class="field"><span data-i18n="operation"></span><select id="vh-local-op"><option value="upscale" data-i18n="videoOp_video_upscale"></option><option value="interpolate" data-i18n="videoOp_video_interpolate"></option><option value="both" data-i18n="enhanceBoth"></option></select></label>
+        <label class="field"><span data-i18n="videoUpscaleScale"></span><select id="vh-local-scale"><option value="1.5">1.5×</option><option value="2" selected>2×</option><option value="4">4×</option></select></label>
+        <label class="field"><span data-i18n="videoTargetFps"></span><select id="vh-local-fps"><option value="24">24 fps</option><option value="30">30 fps</option><option value="48">48 fps</option><option value="60" selected>60 fps</option></select></label>
+        <label class="field"><span data-i18n="interpQuality"></span><select id="vh-local-interp"><option value="balanced" data-i18n="interpBalanced"></option><option value="high" data-i18n="interpHigh"></option></select></label>
+        <label class="field"><span data-i18n="targetFormat"></span><select id="vh-local-format"><option value="mp4">MP4</option><option value="mov">MOV</option><option value="webm">WebM</option></select></label>
+      </div>
+      <div class="node-field-pair">
+        <label class="field"><span data-i18n="outputName"></span><input id="vh-local-name" maxlength="80"></label>
+        <label class="check-label"><input id="vh-local-hw" type="checkbox" checked><span data-i18n="useHardwareAccel"></span></label>
+      </div>
+    </div>
+    <div id="vh-cloud-panel" class="node-fields" hidden>
+      <div class="node-field-pair">
+        <label class="field"><span data-i18n="operation"></span><select id="vh-cloud-op"><option value="video_upscale" data-i18n="videoOp_video_upscale"></option><option value="video_interpolate" data-i18n="videoOp_video_interpolate"></option></select></label>
+        <label class="field"><span data-i18n="videoUpscaleScale"></span><select id="vh-cloud-scale"><option value="2">2×</option><option value="4">4×</option></select></label>
+        <label class="field"><span data-i18n="videoTargetFps"></span><select id="vh-cloud-fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
+      </div>
+      <div class="node-field-pair">
+        <label class="field"><span data-i18n="channel"></span><select id="vh-cloud-channel"></select></label>
+        <label class="field"><span data-i18n="model"></span><select id="vh-cloud-model"></select></label>
+      </div>
+      <label class="field"><span data-i18n="prompt"></span><textarea id="vh-cloud-prompt" rows="2"></textarea></label>
+    </div>
+    <div class="dialog-actions">
+      <span id="vh-status" class="subtle"></span>
+      <button type="button" class="quiet" data-dismiss="video-enhance-dialog" data-i18n="cancel"></button>
+      <button id="vh-run" type="button" class="primary" data-i18n="execute"></button>
+    </div>
+  </dialog>
+
+  <dialog id="video-roughcut-dialog" class="image-dialog media-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="videoRoughCutTitle"></h2>
+      <button type="button" class="quiet" data-dismiss="video-roughcut-dialog" aria-label="Close">×</button>
+    </header>
+    <p class="subtle" data-i18n="videoRoughCutHint"></p>
+    <div class="media-player-stage compact"><video id="vr-preview-video" controls playsinline></video></div>
+    <div class="path-row">
+      <select id="vr-add-asset"></select>
+      <button id="vr-add-btn" type="button" class="secondary" data-i18n="addClip"></button>
+    </div>
+    <div id="vr-clip-list" class="roughcut-list"></div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="targetFormat"></span><select id="vr-format"><option value="mp4">MP4</option><option value="mov">MOV</option><option value="webm">WebM</option></select></label>
+      <label class="field"><span data-i18n="videoFps"></span><select id="vr-fps"><option value="" data-i18n="paramDefault"></option><option value="24">24 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
+      <label class="field"><span data-i18n="outputName"></span><input id="vr-name" maxlength="80"></label>
+      <label class="check-label"><input id="vr-global-mute" type="checkbox"><span data-i18n="globalMute"></span></label>
+      <label class="check-label"><input id="vr-hw" type="checkbox" checked><span data-i18n="useHardwareAccel"></span></label>
+    </div>
+    <p id="vr-summary" class="subtle"></p>
+    <div class="dialog-actions">
+      <span id="vr-status" class="subtle"></span>
+      <button type="button" class="quiet" data-dismiss="video-roughcut-dialog" data-i18n="cancel"></button>
+      <button id="vr-run" type="button" class="primary" data-i18n="exportRoughCut"></button>
+    </div>
+  </dialog>
+
+  <dialog id="video-convert-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="convertFormat"></h2>
+      <button type="button" class="quiet" data-dismiss="video-convert-dialog" aria-label="Close">×</button>
+    </header>
+    <p id="vc-source-info" class="subtle"></p>
+    <div id="vc-op-row" class="field">
+      <label><span data-i18n="operation"></span><select id="vc-op"><option value="convert" data-i18n="convertFormat"></option><option value="extract_audio" data-i18n="extractAudio"></option></select></label>
+    </div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="targetFormat"></span><select id="vc-format"></select></label>
+      <label class="field"><span data-i18n="paramQuality"></span><select id="vc-quality"><option value="high" data-i18n="qualityHigh"></option><option value="medium" data-i18n="qualityMedium"></option><option value="low" data-i18n="qualityLow"></option></select></label>
+      <label class="field"><span data-i18n="videoResolution"></span><select id="vc-resolution"><option value="" data-i18n="paramDefault"></option><option value="720p">720p</option><option value="1080p">1080p</option><option value="4k">4K</option></select></label>
+      <label class="field"><span data-i18n="videoFps"></span><select id="vc-fps"><option value="" data-i18n="paramDefault"></option><option value="24">24 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
+    </div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="outputName"></span><input id="vc-name" maxlength="80"></label>
+      <label class="check-label"><input id="vc-copy-audio" type="checkbox" checked><span data-i18n="copyAudio"></span></label>
+      <label class="check-label"><input id="vc-mute-audio" type="checkbox"><span data-i18n="muteAudio"></span></label>
+      <label class="check-label"><input id="vc-hw" type="checkbox" checked><span data-i18n="useHardwareAccel"></span></label>
+    </div>
+    <div class="dialog-actions">
+      <span id="vc-status" class="subtle"></span>
+      <button type="button" class="quiet" data-dismiss="video-convert-dialog" data-i18n="cancel"></button>
+      <button id="vc-run" type="button" class="primary" data-i18n="execute"></button>
+    </div>
+  </dialog>
+
+  <dialog id="video-compare-dialog" class="image-dialog media-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="compareVideos"></h2>
+      <div class="row-actions">
+        <button id="vcm-proxy-btn" type="button" class="quiet" data-i18n="videoUseProxy"></button>
+        <button type="button" class="quiet" data-dismiss="video-compare-dialog" aria-label="Close">×</button>
+      </div>
+    </header>
+    <div class="node-field-pair">
+      <label class="field"><span>A</span><select id="vcm-select-a"></select></label>
+      <label class="field"><span>B</span><select id="vcm-select-b"></select></label>
+      <button id="vcm-swap" type="button" class="quiet" data-i18n="swapAB"></button>
+      <label class="field"><span data-i18n="compareMode"></span><select id="vcm-mode"><option value="side" data-i18n="compareSideBySide"></option><option value="slider" data-i18n="compareSlider"></option></select></label>
+      <label class="field"><span data-i18n="splitPosition"></span><input id="vcm-split-range" type="range" min="0" max="100" value="50"></label>
+    </div>
+    <div id="vcm-stage" class="compare-video-stage" data-compare-mode="side">
+      <video id="vcm-video-a" playsinline preload="auto"></video>
+      <video id="vcm-video-b" playsinline muted preload="auto"></video>
+      <div id="vcm-divider" class="compare-divider" hidden></div>
+    </div>
+    <div class="video-modal-controls">
+      <button id="vcm-play" type="button" class="secondary"></button>
+      <button id="vcm-prev-frame" type="button" class="quiet">‹</button>
+      <input id="vcm-seek" type="range" min="0" max="1000" value="0">
+      <button id="vcm-next-frame" type="button" class="quiet">›</button>
+      <span id="vcm-time" class="video-time-label">00:00.0</span>
+      <button id="vcm-mute-a" type="button" class="quiet"></button>
+      <button id="vcm-mute-b" type="button" class="quiet"></button>
+    </div>
+    <div class="node-field-pair">
+      <label class="field"><span data-i18n="bTimeOffset"></span><input id="vcm-offset" type="range" min="-10" max="10" step="0.05" value="0"></label>
+      <input id="vcm-offset-num" type="number" min="-10" max="10" step="0.05" value="0" style="width: 84px">
+      <span id="vcm-status" class="subtle"></span>
+    </div>
+  </dialog>
+
+  <dialog id="audio-inspector-dialog" class="image-dialog">
+    <header class="channel-header">
+      <div><h2 id="ai-title"></h2><p id="ai-meta" class="subtle"></p></div>
+      <button type="button" class="quiet" data-dismiss="audio-inspector-dialog" aria-label="Close">×</button>
+    </header>
+    <canvas id="ai-wave-canvas" class="audio-inspector-wave"></canvas>
+    <audio id="ai-audio" preload="none" hidden></audio>
+    <div class="video-modal-controls">
+      <button id="ai-play" type="button" class="secondary"></button>
+      <input id="ai-seek" type="range" min="0" max="1000" value="0">
+      <span id="ai-time" class="video-time-label">00:00.0</span>
+      <button id="ai-mute" type="button" class="quiet"></button>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="audio-inspector-dialog" data-i18n="close"></button>
+      <button id="ai-convert-btn" type="button" class="primary" data-i18n="convertFormat"></button>
+    </div>
+  </dialog>
+
+  <dialog id="asset-delete-dialog">
+    <header class="channel-header">
+      <h2 data-i18n="deleteAssetTitle"></h2>
+      <button type="button" class="quiet" data-dismiss="asset-delete-dialog" aria-label="Close">×</button>
+    </header>
+    <p><strong id="ad-name"></strong></p>
+    <p id="ad-storage" class="subtle"></p>
+    <p id="ad-path" class="path subtle"></p>
+    <p id="ad-active-warn" class="image-warning" hidden></p>
+    <div>
+      <strong data-i18n="assetDeleteCanvasRefs"></strong>
+      <ul id="ad-canvas-refs" class="delete-ref-list"></ul>
+      <label class="check-label"><input id="ad-detach-canvas" type="checkbox"><span data-i18n="assetDeleteDetachCanvas"></span></label>
+    </div>
+    <div>
+      <p id="ad-history-note" class="subtle"></p>
+      <label class="check-label"><input id="ad-detach-history" type="checkbox"><span data-i18n="assetDeleteDetachHistory"></span></label>
+    </div>
+    <label class="field"><span data-i18n="assetDeleteMode"></span><select id="ad-mode">
+      <option value="recycle" data-i18n="deleteModeRecycle"></option>
+      <option value="permanent" data-i18n="deleteModePermanent"></option>
+    </select></label>
+    <p id="ad-error-note" class="image-warning" hidden></p>
+    <div class="dialog-actions">
+      <button id="ad-cancel" type="button" class="quiet" data-dismiss="asset-delete-dialog" data-i18n="cancel"></button>
+      <button id="ad-confirm-permanent" type="button" class="danger" hidden data-i18n="confirmPermanentDelete"></button>
+      <button id="ad-confirm" type="button" class="danger" data-i18n="deleteAssetConfirm"></button>
     </div>
   </dialog>
 </body>

@@ -242,6 +242,127 @@ export const modelApiKeyPresets = {
   },
 };
 
+export const videoApiKeyPresets = {
+  bytedance_video: {
+    name: 'Volcengine Seedance Video',
+    url: 'https://ark.cn-beijing.volces.com/api/v3/',
+    header: 'Authorization',
+    submitPath: 'contents/generations/tasks',
+    modelsPath: '',
+    modelListPath: '',
+    resultPath: '/content/video_url',
+    resultExtension: '.mp4',
+    resultDataKey: '',
+    resultUrlKey: '',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      task_type: '{{taskType|text_to_video}}',
+      prompt: '{{prompt}}',
+      duration: '{{duration|5}}',
+      resolution: '{{resolution|720p}}',
+      ratio: '{{aspectRatio|16:9}}',
+      generate_audio: '{{withAudio|false}}',
+      first_frame: '{{firstFrame?}}',
+      last_frame: '{{lastFrame?}}',
+      video: '{{video?}}',
+      mask: '{{mask?}}',
+      audio: '{{audio?}}',
+    }, null, 2),
+    models: 'doubao-seedance-1-0-pro-250528 | Seedance 1.0 Pro\ndoubao-seedance-1-0-lite-t2v-250428 | Seedance 1.0 Lite T2V\ndoubao-seedance-1-0-lite-i2v-250428 | Seedance 1.0 Lite I2V',
+  },
+  aliyun_video: {
+    name: 'Alibaba Wanx Video',
+    url: 'https://dashscope.aliyuncs.com/api/v1/',
+    header: 'Authorization',
+    submitPath: 'services/aigc/video-generation/video-synthesis',
+    modelsPath: '',
+    modelListPath: '',
+    resultPath: '/output/video_url',
+    resultExtension: '.mp4',
+    resultDataKey: '',
+    resultUrlKey: '',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      task_type: '{{taskType|text_to_video}}',
+      input: {
+        prompt: '{{prompt}}',
+        first_frame_url: '{{firstFrame?}}',
+        last_frame_url: '{{lastFrame?}}',
+        audio_url: '{{audio?}}',
+      },
+      parameters: {
+        duration: '{{duration|5}}',
+        resolution: '{{resolution|720p}}',
+        audio: '{{withAudio|true}}',
+      },
+    }, null, 2),
+    models: 'wan2.1-t2v-turbo | Wan 2.1 T2V Turbo\nwan2.1-i2v-turbo | Wan 2.1 I2V Turbo\nwan2.1-kf2v-plus | Wan 2.1 KF2V Plus',
+  },
+  kling: {
+    name: 'Kling AI Video',
+    url: 'https://api.klingai.com/v1/',
+    header: 'Authorization',
+    submitPath: 'videos/generations',
+    modelsPath: '',
+    modelListPath: '',
+    resultPath: '/data/task_result/videos/0',
+    resultExtension: '.mp4',
+    resultDataKey: '',
+    resultUrlKey: 'url',
+    currency: 'CNY',
+    requestTemplate: JSON.stringify({
+      model_name: '{{model}}',
+      task_type: '{{taskType|text_to_video}}',
+      prompt: '{{prompt}}',
+      duration: '{{duration|5}}',
+      aspect_ratio: '{{aspectRatio|16:9}}',
+      mode: '{{resolution|1080p}}',
+      image: '{{firstFrame?}}',
+      image_tail: '{{lastFrame?}}',
+      video: '{{video?}}',
+      mask: '{{mask?}}',
+    }, null, 2),
+    models: 'kling-v2-master | Kling v2 Master\nkling-v1-6 | Kling v1.6',
+  },
+  runway_custom: {
+    name: 'Custom Video Gateway',
+    url: '',
+    header: 'Authorization',
+    submitPath: 'videos/generations',
+    modelsPath: 'models',
+    modelListPath: '/data',
+    resultPath: '/data',
+    resultExtension: '.mp4',
+    resultDataKey: 'base64',
+    resultUrlKey: 'url',
+    currency: 'USD',
+    requestTemplate: JSON.stringify({
+      model: '{{model}}',
+      task_type: '{{taskType|text_to_video}}',
+      prompt: '{{prompt}}',
+      duration: '{{duration|5}}',
+      resolution: '{{resolution|720p}}',
+      aspect_ratio: '{{aspectRatio|16:9}}',
+      fps: '{{fps|24}}',
+      with_audio: '{{withAudio|false}}',
+      motion_strength: '{{motionStrength|0.5}}',
+      extend_direction: '{{extendDirection|forward}}',
+      extend_seconds: '{{extendSeconds|5}}',
+      extend_segments: '{{extendSegments|1}}',
+      upscale_scale: '{{upscaleScale|2}}',
+      target_fps: '{{targetFps|60}}',
+      first_frame: '{{firstFrame?}}',
+      last_frame: '{{lastFrame?}}',
+      video: '{{video?}}',
+      audio: '{{audio?}}',
+      mask: '{{mask?}}',
+    }, null, 2),
+    models: 'gen-4-turbo | Gen-4 Turbo\nsora-video | Sora Video',
+  },
+};
+
 function defaultApiMapping(category) {
   const isImage = category === 'image';
   const isModel = category === 'model';
@@ -464,7 +585,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
   }
 
   function applyApiDefaults(presetKey = 'custom', { focusCredential = false } = {}) {
-    const presetMap = category === 'model' ? modelApiKeyPresets : apiKeyPresets;
+    const presetMap = category === 'model' ? modelApiKeyPresets : category === 'video' ? videoApiKeyPresets : apiKeyPresets;
     const preset = presetKey === 'custom' ? null : presetMap[presetKey];
     const defaults = preset ?? defaultApiMapping(category);
     nameAuto = !preset;
@@ -559,14 +680,16 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
 
   function renderMode() {
     const kind = adapter();
-    const isPresetCat = category === 'image' || category === 'model';
+    const isPresetCat = category === 'image' || category === 'model' || category === 'video';
     get('preset-field').hidden = !!editing || method !== 'api' || !isPresetCat || kind !== 'json-api';
     if (!get('preset-field').hidden) {
       const sel = get('preset');
       const items = category === 'model'
         ? [['custom', text('presetCustom')], ['tripo', 'Tripo3D'], ['tripo_cn', text('presetTripoCn')], ['tencent_hy', text('presetTencentHy')], ['meshy', 'Meshy 3D']]
-        : [['custom', text('presetCustom')], ['aliyun', text('presetAliyun')], ['qwen', text('presetQwen')],
-           ['bytedance', text('presetBytedance')], ['openai', text('presetOpenai')], ['google', text('presetGoogle')]];
+        : category === 'video'
+          ? [['custom', text('presetCustom')], ['bytedance_video', text('presetBytedanceVideo')], ['aliyun_video', text('presetAliyunVideo')], ['kling', text('presetKling')], ['runway_custom', text('presetRunwayCustom')]]
+          : [['custom', text('presetCustom')], ['aliyun', text('presetAliyun')], ['qwen', text('presetQwen')],
+             ['bytedance', text('presetBytedance')], ['openai', text('presetOpenai')], ['google', text('presetGoogle')]];
       if (sel.options.length !== items.length || items.some(([id], idx) => sel.options[idx].value !== id)) {
         sel.replaceChildren(...items.map(([id, label]) => option(id, label)));
       }

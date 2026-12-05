@@ -1,8 +1,20 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Apeiform.Contracts;
 
 namespace Apeiform.Storage;
+
+public sealed record ResolvedAssetFile(
+    Guid AssetId,
+    string FullPath,
+    string Extension,
+    string Kind,
+    string Sha256,
+    long SizeBytes,
+    string Name,
+    string ProjectRoot,
+    bool IsExternal);
 
 public sealed partial class ProjectStore
 {
@@ -28,6 +40,97 @@ public sealed partial class ProjectStore
         assetKind = result.Kind;
         return result.File;
     }
+
+    public ResolvedAssetFile ResolveAssetForProcessing(Guid assetId) => InProject(() =>
+    {
+        Recover();
+        var asset = FindAssetRow(assetId);
+        var path = ResolveAsset(asset);
+        Fingerprint current;
+        using (var verified = StoragePaths.OpenVerifiedRead(path))
+        {
+            var modified = File.GetLastWriteTimeUtc(verified.SafeFileHandle);
+            if (!fingerprints.TryGetValue(asset.Id, out var cached) || cached.Size != verified.Length || cached.ModifiedUtc != modified)
+            {
+                current = DigestFile(verified, modified);
+                fingerprints[asset.Id] = current;
+            }
+            else
+            {
+                current = cached;
+            }
+        }
+        return new ResolvedAssetFile(asset.Id, path, Path.GetExtension(path).ToLowerInvariant(), asset.Kind,
+            current.Sha, current.Size, asset.Name, root, asset.ExternalPath is not null);
+    });
+
+    public AssetDeletePlan InspectDeleteAsset(Guid assetId) => InProject(() =>
+    {
+        Recover();
+        return InspectDeleteAssetCore(assetId, out _, out _);
+    });
+
+    public DeleteAssetResult DeleteAsset(Guid assetId, bool detachCanvasRefs = false, bool detachHistoryRefs = false, string deleteMode = "recycle") => InProject(() =>
+    {
+        Recover();
+        if (deleteMode is not ("recycle" or "permanent"))
+            throw new ProjectException("invalid_request", "Delete mode must be recycle or permanent.");
+        var plan = InspectDeleteAssetCore(assetId, out var asset, out var fullPath);
+        if (plan.ActiveTaskCount > 0)
+            throw new ProjectException("asset_in_use", "This asset is used by queued or running tasks. Cancel or wait for those tasks first.");
+        if (plan.CanvasRefs.Length > 0 && !detachCanvasRefs)
+            throw new ProjectException("asset_referenced_canvas", "Confirm detaching canvas references before deleting this asset.");
+        if (plan.HistoryRefCount > 0 && !detachHistoryRefs)
+            throw new ProjectException("asset_referenced_history", "Confirm detaching task history references before deleting this asset.");
+
+        bool fileDeleted = false;
+        string disposition;
+        if (asset.ExternalPath is not null)
+        {
+            disposition = "unlinked-external";
+        }
+        else
+        {
+            string assetsRoot = Path.GetFullPath(Path.Combine(root, "assets")) + Path.DirectorySeparatorChar;
+            string verifiedFull = Path.GetFullPath(fullPath);
+            if (!verifiedFull.StartsWith(assetsRoot, StringComparison.OrdinalIgnoreCase))
+                throw new ProjectException("unsafe_path", "Asset file path leaves the project assets folder.");
+            if (!StoragePaths.FileExists(verifiedFull))
+            {
+                disposition = "already-missing";
+            }
+            else if (deleteMode == "recycle")
+            {
+                if (!TrySendToRecycleBin(verifiedFull))
+                    throw new ProjectException("recycle_bin_unavailable", "Could not move the file to the Recycle Bin. Confirm permanent deletion if you want to remove it directly.");
+                fileDeleted = true;
+                disposition = "recycled";
+            }
+            else
+            {
+                StoragePaths.Check(verifiedFull);
+                File.Delete(verifiedFull);
+                fileDeleted = true;
+                disposition = "deleted-permanent";
+            }
+        }
+
+        if (plan.CanvasRefs.Length > 0)
+            DetachAssetFromCanvases(assetId);
+
+        database.Transaction(() =>
+        {
+            if (detachHistoryRefs)
+                database.Execute("DELETE FROM history_asset_ref WHERE asset_id=?", Id(assetId));
+            database.Execute("DELETE FROM asset WHERE id=?", Id(assetId));
+        });
+        fingerprints.Remove(assetId);
+        TryDeleteAssetCaches(assetId, asset.ImportedSha);
+
+        var canvases = CanvasRows().Select(row => ReadIndexedCanvas(row).ToSnapshot()).ToArray();
+        var snapshot = new ProjectSnapshot(manifest.ProjectId, manifest.Name, ManifestPath, canvases, AssetSnapshots());
+        return new DeleteAssetResult(snapshot, fileDeleted, disposition);
+    });
 
     private AssetRow ImportAssetCore(string sourcePath, string kind, string mode)
     {
@@ -254,6 +357,171 @@ public sealed partial class ProjectStore
     }
 
     private string StagedAssetPath(Guid id) => Path.Combine(root, SystemDirectoryName, "incoming", Id(id) + ".tmp");
+
+    private AssetDeletePlan InspectDeleteAssetCore(Guid assetId, out AssetRow asset, out string fullPath)
+    {
+        asset = FindAssetRow(assetId);
+        fullPath = ResolveAsset(asset);
+        var tasks = database.Query(ReadTasksSql + " ORDER BY rowid", ReadStoredTask).ToArray();
+        var usages = new List<CanvasAssetUsage>();
+        foreach (var row in CanvasRows())
+        {
+            var doc = ReadIndexedCanvas(row);
+            var hidden = doc.Graph?.HiddenOutputIds.ToHashSet() ?? [];
+            int count = 0;
+            if (doc.Graph is { } graph)
+            {
+                foreach (var node in graph.Nodes)
+                {
+                    if (node.Kind == "asset" && node.AssetId == assetId) count++;
+                    if (node.MultiView?.Slots is { } slots)
+                        count += slots.Count(s => s?.AssetId == assetId);
+                    if (node.Keyframes is { } kf)
+                    {
+                        if (kf.FirstAssetId == assetId) count++;
+                        if (kf.LastAssetId == assetId) count++;
+                    }
+                }
+            }
+            foreach (var task in tasks)
+            {
+                if (task.CanvasId != doc.CanvasId) continue;
+                count += task.Outputs.Count(o => o.AssetId == assetId && !hidden.Contains(o.NodeId));
+            }
+            if (count == 0 && doc.AssetIds.Contains(assetId)) count = 1;
+            if (count > 0) usages.Add(new CanvasAssetUsage(doc.CanvasId, doc.Name, count));
+        }
+        int historyRefs = checked((int)database.Query("SELECT COUNT(*) FROM history_asset_ref WHERE asset_id=?",
+            row => row.Integer(0), Id(assetId)).Single());
+        int activeTasks = tasks.Count(t =>
+            t.Status is "queued" or "waiting" or "running" &&
+            (t.Inputs.Any(i => i.AssetId == assetId) || t.Outputs.Any(o => o.AssetId == assetId)));
+        bool supportsRecycle = OperatingSystem.IsWindows() && asset.ExternalPath is null;
+        return new AssetDeletePlan(
+            asset.Id, asset.Name, asset.Kind,
+            asset.ExternalPath is not null ? "reference" : "clone",
+            fullPath, [.. usages], historyRefs, activeTasks, supportsRecycle);
+    }
+
+    private void DetachAssetFromCanvases(Guid assetId)
+    {
+        var tasks = database.Query(ReadTasksSql + " ORDER BY rowid", ReadStoredTask).ToArray();
+        foreach (var row in CanvasRows())
+        {
+            var doc = ReadIndexedCanvas(row);
+            var matchingOutputs = tasks
+                .Where(t => t.CanvasId == doc.CanvasId)
+                .SelectMany(t => t.Outputs)
+                .Where(o => o.AssetId == assetId)
+                .Select(o => o.NodeId)
+                .ToHashSet();
+            bool hasInGraph = doc.Graph?.Nodes.Any(n =>
+                n.AssetId == assetId ||
+                n.MultiView?.Slots?.Any(s => s?.AssetId == assetId) == true ||
+                n.Keyframes?.FirstAssetId == assetId ||
+                n.Keyframes?.LastAssetId == assetId ||
+                (n.Kind == "task-output" && matchingOutputs.Contains(n.Id))) == true;
+            var existingHidden = doc.Graph?.HiddenOutputIds.ToHashSet() ?? [];
+            bool hasVisibleOutput = matchingOutputs.Any(id => !existingHidden.Contains(id));
+            if (!doc.AssetIds.Contains(assetId) && !hasInGraph && !hasVisibleOutput)
+                continue;
+
+            var graph = doc.Graph ?? LegacyGraph(doc.CanvasId, doc.AssetIds);
+            var updatedNodes = new List<CanvasNode>(graph.Nodes.Length);
+            foreach (var node in graph.Nodes)
+            {
+                if (node.Kind == "asset" && node.AssetId == assetId) continue;
+                if (node.Kind == "task-output" && matchingOutputs.Contains(node.Id)) continue;
+                var nextNode = node;
+                if (node.Kind == "multiview" && node.MultiView is { } mv)
+                {
+                    var nextSlots = mv.Slots.Where(s => s?.AssetId != assetId).ToArray();
+                    if (nextSlots.Length != mv.Slots.Length)
+                        nextNode = nextNode with { MultiView = mv with { Slots = nextSlots } };
+                }
+                if (node.Kind == "keyframe-pair" && node.Keyframes is { } kf &&
+                    (kf.FirstAssetId == assetId || kf.LastAssetId == assetId))
+                {
+                    nextNode = nextNode with
+                    {
+                        Keyframes = new KeyframesData(
+                            kf.FirstAssetId == assetId ? null : kf.FirstAssetId,
+                            kf.LastAssetId == assetId ? null : kf.LastAssetId),
+                    };
+                }
+                updatedNodes.Add(nextNode);
+            }
+            var nextHidden = graph.HiddenOutputIds.Concat(matchingOutputs).Distinct().ToArray();
+            var nextGraph = graph with { Nodes = [.. updatedNodes], HiddenOutputIds = nextHidden };
+            var nextAssetIds = doc.AssetIds.Where(id => id != assetId)
+                .Concat(CollectGraphAssetIds(nextGraph))
+                .Distinct()
+                .ToArray();
+            WriteCanvas(new CanvasDocument(CanvasSchemaVersion, doc.CanvasId, checked(doc.Revision + 1), doc.Name, nextAssetIds, nextGraph), row);
+        }
+    }
+
+    private void TryDeleteAssetCaches(Guid assetId, string sha256)
+    {
+        string cacheRoot = Path.Combine(root, SystemDirectoryName, "cache");
+        string idHex = Id(assetId);
+        foreach (string folder in new[] { "posters", "proxies", "waveforms" })
+        {
+            string dir = Path.Combine(cacheRoot, folder);
+            if (StoragePaths.Check(dir) is not FileAttributes attr || !attr.HasFlag(FileAttributes.Directory))
+                continue;
+            foreach (string file in Directory.EnumerateFiles(dir))
+            {
+                string name = Path.GetFileName(file);
+                if (name.Contains(idHex, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(sha256) && name.Contains(sha256, StringComparison.OrdinalIgnoreCase)))
+                {
+                    StoragePaths.TryDelete(file);
+                }
+            }
+        }
+    }
+
+    private static bool TrySendToRecycleBin(string fullPath)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        StoragePaths.Check(fullPath);
+        const uint FO_DELETE = 3;
+        const ushort FOF_SILENT = 0x0004;
+        const ushort FOF_NOCONFIRMATION = 0x0010;
+        const ushort FOF_ALLOWUNDO = 0x0040;
+        const ushort FOF_NOERRORUI = 0x0400;
+        var op = new SHFILEOPSTRUCTW
+        {
+            hwnd = IntPtr.Zero,
+            wFunc = FO_DELETE,
+            pFrom = fullPath + "\0",
+            pTo = null,
+            fFlags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI,
+            fAnyOperationsAborted = false,
+            hNameMappings = IntPtr.Zero,
+            lpszProgressTitle = null,
+        };
+        int result = SHFileOperationW(ref op);
+        return result == 0 && !op.fAnyOperationsAborted && !File.Exists(fullPath);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct SHFILEOPSTRUCTW
+    {
+        public IntPtr hwnd;
+        public uint wFunc;
+        public string pFrom;
+        public string? pTo;
+        public ushort fFlags;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fAnyOperationsAborted;
+        public IntPtr hNameMappings;
+        public string? lpszProgressTitle;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHFileOperationW(ref SHFILEOPSTRUCTW lpFileOp);
 
     private sealed record AssetRow(Guid Id, string Kind, string Name, string RelativePath, string ImportedSha, long ImportedSize, string? ExternalPath = null);
 

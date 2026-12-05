@@ -8,6 +8,7 @@ namespace Apeiform.Backend;
 internal sealed class ServiceState
 {
     private const int EventLimit = 256;
+    private readonly string _dataDirectory;
     private readonly RecentProjects _recents;
     private readonly GenerationScheduler _generation;
     private readonly ProviderRegistry _providers;
@@ -15,10 +16,13 @@ internal sealed class ServiceState
     private readonly string _stagingDirectory;
     private readonly Guid _instanceId = Guid.NewGuid();
     private readonly Queue<ServiceEvent> _events = new(EventLimit);
+    private readonly object _eventsLock = new();
+    private readonly SemaphoreSlim _mediaGate = new(2, 2);
     private long _sequence;
 
     internal ServiceState(string dataDirectory, ManagedComfy managed, CancellationToken lifetime)
     {
+        _dataDirectory = dataDirectory;
         _recents = new(dataDirectory);
         _providers = new(dataDirectory);
         _managed = managed;
@@ -46,6 +50,8 @@ internal sealed class ServiceState
                 "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
                 "assets.importFile" => ImportAssetFile(RequirePayload<ImportAssetRequest>(request)),
                 "assets.importBytes" => ImportAssetBytes(RequirePayload<ImportAssetBytesRequest>(request)),
+                "assets.inspectDelete" => InspectDeleteAsset(RequirePayload<AssetDeleteInspectRequest>(request)),
+                "assets.delete" => DeleteAsset(RequirePayload<DeleteAssetRequest>(request)),
                 "images.encodeRgba" => EncodeImageRgba(RequirePayload<EncodeImageRequest>(request)),
                 "models.inspect" => InspectModel(RequirePayload<ModelInspectRequest>(request)),
                 "models.preview" => PreviewModel(RequirePayload<ModelPreviewRequest>(request)),
@@ -177,6 +183,106 @@ internal sealed class ServiceState
             var mapped = ProviderHttp.RequestError(error);
             return WireResponse.Failure(request.RequestId, mapped.Code, mapped.Message);
         }
+    }
+
+    internal async Task<WireResponse> RunMediaAsync(WireRequest request, CancellationToken token)
+    {
+        if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
+            return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        if (request.Method == "media.ffmpegStatus")
+        {
+            try
+            {
+                var status = WithoutPayload(request, () => MediaCodec.GetFfmpegStatus(_dataDirectory));
+                return WireResponse.Success(request.RequestId, status);
+            }
+            catch (BackendException error) { return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable); }
+            catch (Exception error)
+            {
+                Trace.WriteLine($"Media status error: {error.GetType().Name}");
+                return WireResponse.Failure(request.RequestId, "internal-error", "Could not inspect FFmpeg status.");
+            }
+        }
+
+        await _mediaGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            object result = request.Method switch
+            {
+                "media.inspect" => await MediaCodec.InspectAsync(RequirePayload<MediaInspectRequest>(request), _dataDirectory, token).ConfigureAwait(false),
+                "videos.proxy" => await MediaCodec.EnsureProxyAsync(RequirePayload<VideoProxyRequest>(request), _dataDirectory, token).ConfigureAwait(false),
+                "videos.extractFrames" => await TrackMediaImport(
+                    RequirePayload<VideoExtractFramesRequest>(request).ManifestPath,
+                    () => MediaCodec.ExtractFramesAsync(RequirePayload<VideoExtractFramesRequest>(request), _dataDirectory, token)).ConfigureAwait(false),
+                "videos.extractAudio" => await TrackMediaImport(
+                    RequirePayload<VideoExtractAudioRequest>(request).ManifestPath,
+                    () => MediaCodec.ExtractAudioAsync(RequirePayload<VideoExtractAudioRequest>(request), _dataDirectory, token)).ConfigureAwait(false),
+                "videos.convert" => await TrackMediaImport(
+                    RequirePayload<ConvertMediaRequest>(request).ManifestPath,
+                    () => MediaCodec.ConvertMediaAsync(RequirePayload<ConvertMediaRequest>(request), _dataDirectory, token)).ConfigureAwait(false),
+                "videos.roughCut" => await TrackMediaImport(
+                    RequirePayload<VideoRoughCutRequest>(request).ManifestPath,
+                    () => MediaCodec.RoughCutAsync(RequirePayload<VideoRoughCutRequest>(request), _dataDirectory, token)).ConfigureAwait(false),
+                "videos.enhanceLocal" => await TrackMediaImport(
+                    RequirePayload<VideoEnhanceLocalRequest>(request).ManifestPath,
+                    () => MediaCodec.EnhanceLocalAsync(RequirePayload<VideoEnhanceLocalRequest>(request), _dataDirectory, token)).ConfigureAwait(false),
+                "videos.trackMask" => await TrackMediaImport(
+                    RequirePayload<VideoTrackMaskRequest>(request).ManifestPath,
+                    () => MediaCodec.TrackMaskAsync(RequirePayload<VideoTrackMaskRequest>(request), _dataDirectory, token)).ConfigureAwait(false),
+                _ => throw new BackendException("unknown-method", "Unknown media service method."),
+            };
+            return WireResponse.Success(request.RequestId, result);
+        }
+        catch (BackendException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (ProjectException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return WireResponse.Failure(request.RequestId, "access-denied", "The required media file could not be accessed.");
+        }
+        catch (IOException)
+        {
+            return WireResponse.Failure(request.RequestId, "io-error", "A local media operation could not be confirmed.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return WireResponse.Failure(request.RequestId, "ffmpeg-timeout", "Media processing timed out.", retryable: true);
+        }
+        catch (Exception error)
+        {
+            Trace.WriteLine($"Media background error: {error.GetType().Name}");
+            return WireResponse.Failure(request.RequestId, "internal-error", "The background media operation could not be confirmed.");
+        }
+        finally
+        {
+            _mediaGate.Release();
+        }
+    }
+
+    private async Task<T> TrackMediaImport<T>(string manifestPath, Func<Task<T>> action)
+    {
+        T res = await action().ConfigureAwait(false);
+        AppendEvent("asset.imported", manifestPath);
+        return res;
+    }
+
+    private AssetDeletePlan InspectDeleteAsset(AssetDeleteInspectRequest request)
+    {
+        using var project = ProjectStore.Open(RequireText(request.ManifestPath));
+        return project.InspectDeleteAsset(request.AssetId);
+    }
+
+    private DeleteAssetResult DeleteAsset(DeleteAssetRequest request)
+    {
+        using var project = ProjectStore.Open(RequireText(request.ManifestPath));
+        var result = project.DeleteAsset(request.AssetId, request.DetachCanvasRefs, request.DetachHistoryRefs, request.DeleteMode);
+        AppendEvent("asset.deleted", request.ManifestPath);
+        return result;
     }
 
     private ProjectSnapshot CreateProject(CreateProjectRequest request)
@@ -391,18 +497,24 @@ internal sealed class ServiceState
 
     private void AppendEvent(string eventType, string manifestPath, Guid? canvasId = null, Guid? taskId = null)
     {
-        if (_events.Count == EventLimit) _events.Dequeue();
-        _events.Enqueue(new ServiceEvent(++_sequence, eventType, manifestPath, canvasId, taskId));
+        lock (_eventsLock)
+        {
+            if (_events.Count == EventLimit) _events.Dequeue();
+            _events.Enqueue(new ServiceEvent(++_sequence, eventType, manifestPath, canvasId, taskId));
+        }
     }
 
     private ServiceEventBatch GetEvents(ServiceEventRequest request)
     {
         if (request.AfterSequence < 0) throw new BackendException("invalid-payload", "The event sequence cannot be negative.");
-        long earliest = _events.TryPeek(out ServiceEvent? first) ? first.Sequence : _sequence + 1;
-        bool reset = request.ServiceInstanceId is Guid id && id != _instanceId
-            || request.AfterSequence > _sequence || request.AfterSequence < earliest - 1;
-        ServiceEvent[] events = _events.Where(item => reset || item.Sequence > request.AfterSequence).ToArray();
-        return new ServiceEventBatch(_instanceId, _sequence, reset, events);
+        lock (_eventsLock)
+        {
+            long earliest = _events.TryPeek(out ServiceEvent? first) ? first.Sequence : _sequence + 1;
+            bool reset = request.ServiceInstanceId is Guid id && id != _instanceId
+                || request.AfterSequence > _sequence || request.AfterSequence < earliest - 1;
+            ServiceEvent[] events = _events.Where(item => reset || item.Sequence > request.AfterSequence).ToArray();
+            return new ServiceEventBatch(_instanceId, _sequence, reset, events);
+        }
     }
 
     private static T RequirePayload<T>(WireRequest request) where T : class

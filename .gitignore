@@ -1,5 +1,6 @@
 /Design_Docs/
 /.agent/
 /artifacts/
+/tools/ffmpeg/
 **/bin/
 **/obj/

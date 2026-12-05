@@ -8,10 +8,12 @@ public sealed record MultiViewData(string Mode, MultiViewSlot[] Slots);
 
 public sealed record MultiViewGenData(string Mode, string[] Views, Guid? TargetNodeId = null);
 
+public sealed record KeyframesData(Guid? FirstAssetId = null, Guid? LastAssetId = null);
+
 public sealed record CanvasNode(Guid Id, string Kind, double X, double Y, double Width, double Height,
     string? Title = null, string? Text = null, Guid? AssetId = null, Guid? GroupId = null,
     bool Collapsed = false, GeneratorSettings? Generator = null, Guid? TaskId = null, string? TextRole = null,
-    MultiViewData? MultiView = null, MultiViewGenData? MultiViewGen = null);
+    MultiViewData? MultiView = null, MultiViewGenData? MultiViewGen = null, KeyframesData? Keyframes = null);
 
 public sealed record CanvasGraph(CanvasViewport Viewport, CanvasNode[] Nodes, Guid[] HiddenOutputIds,
     string EdgeFilter = "all");

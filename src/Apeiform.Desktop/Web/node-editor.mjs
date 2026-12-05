@@ -1,6 +1,7 @@
 import { cardBounds, intersection } from './canvas-model.mjs';
 import { applyLanguage } from './locale.mjs';
 import { formatsForModelTask, getModelCapabilities, getVisibleModelFields } from './model-capabilities.mjs';
+import { getVideoCapabilities, getVisibleVideoFields } from './video-capabilities.mjs';
 import {
   defaultMultiViewData, defaultMultiViewGenData, filledMultiViewSlots,
   layoutForMode, normalizeMultiViewData, viewsForMode,
@@ -13,13 +14,14 @@ const scenarios = [
   ['success', 'scenarioSuccess'], ['offline', 'scenarioOffline'], ['rate-limit', 'scenarioRate'],
   ['low-balance', 'scenarioBalance'], ['partial', 'scenarioPartial'], ['cancel-failed', 'scenarioCancel'], ['unknown', 'scenarioUnknown'],
 ];
-const editableKinds = new Set(['text', 'generator', 'asset', 'group', 'task-output', 'multiview', 'director']);
+const editableKinds = new Set(['text', 'generator', 'asset', 'group', 'task-output', 'multiview', 'keyframe-pair', 'director']);
 export const nodeControlZoom = .55;
 
 export function newCanvasNode(kind) {
   if (kind === 'text') return { kind, text: '' };
   if (kind === 'asset') return { kind, assetId: null };
   if (kind === 'multiview') return { kind, multiView: defaultMultiViewData('mode1') };
+  if (kind === 'keyframe-pair') return { kind, keyframes: { firstAssetId: null, lastAssetId: null } };
   if (kind === 'multiview-gen') {
     return {
       kind: 'generator',
@@ -40,8 +42,10 @@ function setOptions(select, items, value) {
 
 export function createNodeEditor({
   byId, stage, text, canEdit, profiles, getNode, updateNode, getSelection, getAssets, getTasks,
-  getProviderBalance, ensureProviderBalance,
-  modelViewport, onOpenNodeHistory, onImageTool, onModelTool, onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
+  getProviderBalance, ensureProviderBalance, getVideoPlayback, onInspectAudioWave,
+  modelViewport, onOpenNodeHistory, onImageTool, onModelTool, onVideoTool, onAudioTool,
+  onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
+  onAssignKeyframeSlot, onDropFileToKeyframeSlot, onClearKeyframeSlot,
 }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
@@ -49,6 +53,46 @@ export function createNodeEditor({
   const views = new Map();
   let frame, composing = null;
   const mediaCaptionKeys = { image: 'kindImage', model: 'kindModel', video: 'kindVideo', audio: 'kindAudio', mask: 'kindMask' };
+
+  function buildMediaUrl(assetId, sha, { poster = false, proxy = false } = {}) {
+    const params = [];
+    if (poster) params.push('poster=1');
+    if (proxy) params.push('proxy=1');
+    if (sha) params.push(`v=${encodeURIComponent(sha)}`);
+    return `https://media.apeiform.local.invalid/${assetId}${params.length ? `?${params.join('&')}` : ''}`;
+  }
+
+  function formatMiniClock(sec) {
+    const safe = Number.isFinite(sec) && sec > 0 ? sec : 0;
+    return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(Math.floor(safe % 60)).padStart(2, '0')}`;
+  }
+
+  function paintMiniWave(canvas, peaks, ratio = 0) {
+    if (!canvas || !canvas.isConnected) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(160, canvas.clientWidth || 220);
+    const h = Math.max(40, canvas.clientHeight || 56);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const bars = Array.isArray(peaks) && peaks.length ? peaks : new Array(48).fill(0.18);
+    const step = w / bars.length;
+    const mid = h / 2;
+    const style = getComputedStyle(document.documentElement);
+    const activeColor = style.getPropertyValue('--accent')?.trim() || '#5ca8ff';
+    const idleColor = style.getPropertyValue('--muted')?.trim() || '#6c7788';
+    for (let i = 0; i < bars.length; i++) {
+      const amp = Math.max(0.08, Math.min(1, Number(bars[i]) || 0.08));
+      const bh = amp * (h - 8);
+      ctx.fillStyle = (i / bars.length) <= ratio ? activeColor : idleColor;
+      ctx.fillRect(i * step + 0.5, mid - bh / 2, Math.max(1, step - 1.2), bh);
+    }
+  }
 
   function mediaCaption(mediaKind, fallbackKey = 'assets') {
     return text(mediaCaptionKeys[mediaKind] ?? fallbackKey);
@@ -71,10 +115,26 @@ export function createNodeEditor({
     const card = template.content.firstElementChild.cloneNode(true);
     const field = (name) => card.querySelector(`[data-node-control="${name}"]`);
     const id = initialNode.id;
-    const imageToolbar = field('image-toolbar'), modelToolbar = field('model-toolbar'), historyBtn = field('history-btn');
+    const imageToolbar = field('image-toolbar'), modelToolbar = field('model-toolbar'), videoToolbar = field('video-toolbar'), audioToolbar = field('audio-toolbar'), historyBtn = field('history-btn');
     const kind = field('kind'), textRole = field('text-role'), titleText = field('title-text'), title = field('title'), rank = field('rank');
     const prompt = field('text'), assetSelect = field('asset'), assetHint = field('asset-hint');
     const mvFields = field('multiview-fields'), mvCountBadge = field('mv-count'), mvNet = field('mv-net');
+    const kfFields = field('keyframes-fields'), kfCountBadge = field('kf-count');
+    const kfFirstSlot = card.querySelector('[data-kf-slot="first"]'), kfLastSlot = card.querySelector('[data-kf-slot="last"]');
+    const kfSlotMap = {
+      first: {
+        el: kfFirstSlot,
+        img: card.querySelector('[data-kf-img="first"]'),
+        placeholder: card.querySelector('[data-kf-placeholder="first"]'),
+        clearBtn: card.querySelector('[data-kf-clear="first"]'),
+      },
+      last: {
+        el: kfLastSlot,
+        img: card.querySelector('[data-kf-img="last"]'),
+        placeholder: card.querySelector('[data-kf-placeholder="last"]'),
+        clearBtn: card.querySelector('[data-kf-clear="last"]'),
+      },
+    };
     const channel = field('channel'), model = field('model'), countLabel = field('count-label'), count = field('count'), scenario = field('scenario');
     const providerBalanceRow = field('provider-balance-row'), providerBalanceText = field('provider-balance-text'), providerBalanceRefresh = field('provider-balance-refresh');
     const mvGenPanel = field('mv-gen-panel'), mvGenAll = field('mv-gen-all'), mvGenNone = field('mv-gen-none'), mvGenViews = field('mv-gen-views');
@@ -99,11 +159,31 @@ export function createNodeEditor({
     const modelSegmentGranularityWrap = field('model-segment-granularity-wrap'), modelSegmentGranularity = field('model-segment-granularity');
     const modelSplitConnectivityWrap = field('model-split-connectivity-wrap'), modelSplitConnectivity = field('model-split-connectivity');
     const modelCostHint = field('model-cost-hint');
-    const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport'), videoEl = field('video'), audioEl = field('audio'), details = field('detail'), error = field('error');
+    const videoParams = field('video-params'), videoTaskType = field('video-task-type');
+    const videoDurationWrap = field('video-duration-wrap'), videoDuration = field('video-duration');
+    const videoResolutionWrap = field('video-resolution-wrap'), videoResolution = field('video-resolution');
+    const videoAspectRatioWrap = field('video-aspect-ratio-wrap'), videoAspectRatio = field('video-aspect-ratio');
+    const videoFpsWrap = field('video-fps-wrap'), videoFps = field('video-fps');
+    const videoMotionWrap = field('video-motion-wrap'), videoMotionStrength = field('video-motion-strength');
+    const videoExtendDirWrap = field('video-extend-dir-wrap'), videoExtendDir = field('video-extend-dir');
+    const videoExtendSecWrap = field('video-extend-sec-wrap'), videoExtendSec = field('video-extend-sec');
+    const videoExtendSegWrap = field('video-extend-seg-wrap'), videoExtendSeg = field('video-extend-seg');
+    const videoUpscaleWrap = field('video-upscale-wrap'), videoUpscaleScale = field('video-upscale-scale');
+    const videoTargetFpsWrap = field('video-target-fps-wrap'), videoTargetFps = field('video-target-fps');
+    const videoAudioWrap = field('video-audio-wrap'), videoWithAudio = field('video-with-audio');
+    const workflow = field('workflow'), media = field('image'), modelViewportEl = field('model-viewport');
+    const videoBox = field('video-box'), videoPoster = field('video-poster'), videoEl = field('video');
+    const videoPlayOverlay = field('video-play-overlay'), videoBadge = field('video-badge');
+    const videoPlayBtn = field('video-play'), videoPrevBtn = field('video-prev'), videoNextBtn = field('video-next');
+    const videoSeek = field('video-seek'), videoTime = field('video-time'), videoMuteBtn = field('video-mute');
+    const audioBox = field('audio-box'), audioWave = field('audio-wave'), audioEl = field('audio');
+    const audioPlayBtn = field('audio-play'), audioSeek = field('audio-seek'), audioTime = field('audio-time'), audioMuteBtn = field('audio-mute');
+    const details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
     const textNode = initialNode.kind === 'text';
     const assetNode = initialNode.kind === 'asset';
     const multiviewNode = initialNode.kind === 'multiview';
+    const keyframeNode = initialNode.kind === 'keyframe-pair';
     const generatorNode = initialNode.kind === 'generator';
     const previewNode = assetNode || initialNode.kind === 'task-output';
     if (!textNode) { prompt.remove(); textRole.remove(); }
@@ -111,14 +191,17 @@ export function createNodeEditor({
     if (!assetNode) field('asset-fields').remove();
     if (!multiviewNode) mvFields.remove();
     else mvFields.hidden = false;
+    if (!keyframeNode) kfFields?.remove();
+    else if (kfFields) kfFields.hidden = false;
     if (!generatorNode) field('generator-fields').remove();
-    if (!previewNode) { imageToolbar?.remove(); modelToolbar?.remove(); media.remove(); modelViewportEl.remove(); videoEl.remove(); audioEl.remove(); }
+    if (!previewNode) { imageToolbar?.remove(); modelToolbar?.remove(); videoToolbar?.remove(); audioToolbar?.remove(); media.remove(); modelViewportEl.remove(); videoBox?.remove(); audioBox?.remove(); }
     if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
     card.dataset.kind = initialNode.kind;
     applyLanguage(document.documentElement.lang, card);
 
-    let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl, videoUrl, audioUrl, currentTask = null;
+    let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl, videoUrl, videoPosterUrl, audioUrl, currentTask = null;
+    let videoActivated = false, videoUsingProxy = false, audioWaveKey = null, audioPeaks = null;
     let modelKey = null, modelViewHandle = null;
     let mvRendered = false, mvSlotViews = new Map();
     let mvGenRendered = false, mvGenCheckboxes = new Map();
@@ -148,7 +231,13 @@ export function createNodeEditor({
       if (!force && editable === enabled) return;
       editable = enabled;
       for (const control of card.querySelectorAll('input, textarea, select, button')) {
-        if (control === historyBtn || control.dataset.imgTool === 'img-preview' || control.dataset.modelTool === 'model-inspect') { control.disabled = false; continue; }
+        if (control === historyBtn || control.dataset.imgTool === 'img-preview' ||
+            control.dataset.modelTool === 'model-inspect' || control.dataset.videoTool === 'vid-inspect' ||
+            control.dataset.audioTool === 'aud-inspect' || control.closest('.video-card-controls') ||
+            control.closest('.audio-card-controls') || control === videoPlayOverlay) {
+          control.disabled = false;
+          continue;
+        }
         if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
         else if (control.classList.contains('workflow-reset-btn')) control.disabled = !enabled || control.dataset.clean === 'true';
         else control.disabled = !enabled;
@@ -327,6 +416,43 @@ export function createNodeEditor({
         modelCostHint.textContent = unit
           ? `${text('estimatedCost')}: ${(unit.perOutput * (settings.count || 1)).toFixed(2)} ${unit.currency} (${unit.version})`
           : text('modelNoPriceHint');
+      }
+      const showVideoParams = settings.category === 'video' && !selected?.workflow;
+      if (videoParams) {
+        videoParams.hidden = !showVideoParams;
+        if (showVideoParams) {
+          const vCaps = getVideoCapabilities(profile, settings.model);
+          let vParsed = {};
+          try { vParsed = JSON.parse(settings.parameters ?? '{}') || {}; } catch { vParsed = {}; }
+          const rawOp = typeof vParsed.taskType === 'string' && vParsed.taskType ? vParsed.taskType : vCaps.defaults.taskType;
+          const uiOp = vCaps.operations.includes(rawOp) ? rawOp : vCaps.operations[0];
+          const vis = getVisibleVideoFields(vCaps, uiOp);
+          setOptions(videoTaskType, vCaps.operations.map((op) => [op, text(`videoOp_${op}`)]), uiOp);
+          setOptions(videoDuration, vCaps.durations.map((d) => [String(d), `${d}s`]), String(vParsed.duration ?? vCaps.defaults.duration));
+          setOptions(videoResolution, vCaps.resolutions.map((r) => [r, r.toUpperCase()]), String(vParsed.resolution ?? vCaps.defaults.resolution));
+          setOptions(videoAspectRatio, vCaps.aspectRatios.map((a) => [a, a]), String(vParsed.aspectRatio ?? vCaps.defaults.aspectRatio));
+          setOptions(videoFps, vCaps.fpsOptions.map((f) => [String(f), `${f} fps`]), String(vParsed.fps ?? vCaps.defaults.fps));
+          if (document.activeElement !== videoMotionStrength) {
+            videoMotionStrength.value = vParsed.motionStrength != null ? String(vParsed.motionStrength) : String(vCaps.defaults.motionStrength ?? 0.5);
+          }
+          videoExtendDir.value = vParsed.extendDirection === 'backward' ? 'backward' : 'forward';
+          if (document.activeElement !== videoExtendSec) videoExtendSec.value = String(vParsed.extendSeconds ?? 5);
+          if (document.activeElement !== videoExtendSeg) videoExtendSeg.value = String(vParsed.extendSegments ?? 1);
+          videoUpscaleScale.value = String(vParsed.upscaleScale ?? 2);
+          videoTargetFps.value = String(vParsed.targetFps ?? 60);
+          videoWithAudio.checked = vParsed.withAudio === true;
+          if (videoDurationWrap) videoDurationWrap.hidden = !vis.showDuration;
+          if (videoResolutionWrap) videoResolutionWrap.hidden = !vis.showResolution;
+          if (videoAspectRatioWrap) videoAspectRatioWrap.hidden = !vis.showAspectRatio;
+          if (videoFpsWrap) videoFpsWrap.hidden = !vis.showFps;
+          if (videoMotionWrap) videoMotionWrap.hidden = !vis.showMotionStrength;
+          if (videoExtendDirWrap) videoExtendDirWrap.hidden = !vis.showExtendDirection;
+          if (videoExtendSecWrap) videoExtendSecWrap.hidden = !vis.showExtendSeconds;
+          if (videoExtendSegWrap) videoExtendSegWrap.hidden = !vis.showExtendSegments;
+          if (videoUpscaleWrap) videoUpscaleWrap.hidden = !vis.showUpscaleScale;
+          if (videoTargetFpsWrap) videoTargetFpsWrap.hidden = !vis.showTargetFps;
+          if (videoAudioWrap) videoAudioWrap.hidden = !vis.showWithAudio;
+        }
       }
       const parameters = settings.parameters ?? null;
       const selectedNodes = getSelection?.() ?? [];
@@ -539,10 +665,39 @@ export function createNodeEditor({
       updateTitleDisplay();
       let mvFilled = 0;
       if (multiviewNode) mvFilled = syncMultiViewNode(node, assetMap);
+      if (keyframeNode && kfFields) {
+        let filled = 0;
+        const kf = node.keyframes ?? { firstAssetId: null, lastAssetId: null };
+        for (const [slotKey, mappingKey] of [['first', 'firstAssetId'], ['last', 'lastAssetId']]) {
+          const slotUi = kfSlotMap[slotKey];
+          const assetId = kf[mappingKey] ?? null;
+          const slotAsset = assetId ? assetMap.get(assetId) : null;
+          if (slotAsset && !slotAsset.missing) {
+            filled++;
+            const nextSrc = buildMediaUrl(assetId, slotAsset.sha256);
+            if (slotUi.img.getAttribute('src') !== nextSrc) slotUi.img.src = nextSrc;
+            slotUi.img.hidden = false;
+            slotUi.placeholder.hidden = true;
+            slotUi.clearBtn.hidden = false;
+            slotUi.el.dataset.filled = 'true';
+          } else {
+            slotUi.img.hidden = true;
+            slotUi.img.removeAttribute('src');
+            slotUi.placeholder.hidden = false;
+            slotUi.clearBtn.hidden = !assetId;
+            slotUi.el.dataset.filled = 'false';
+          }
+          slotUi.el.dataset.kfNodeId = id;
+          slotUi.el.dataset.kfSlot = slotKey;
+        }
+        if (kfCountBadge) kfCountBadge.textContent = `${filled}/2`;
+      }
       currentTask = previewNode ? resolveSourceTask(node) : null;
       if (historyBtn) historyBtn.hidden = multiviewNode ? mvFilled === 0 : !currentTask;
       if (imageToolbar) imageToolbar.hidden = !(previewNode && !!info && !info.missing && (info.kind === 'image' || info.kind === 'mask'));
       if (modelToolbar) modelToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'model');
+      if (videoToolbar) videoToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'video');
+      if (audioToolbar) audioToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'audio');
       if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
       if (textNode && textRole.value !== (node.textRole ?? 'normal')) textRole.value = node.textRole ?? 'normal';
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
@@ -567,18 +722,61 @@ export function createNodeEditor({
         else media.removeAttribute('src');
       }
       const nextVideoUrl = basePreviewUrl && mediaKind === 'video' ? basePreviewUrl : null;
-      if (previewNode && videoEl.isConnected && nextVideoUrl !== videoUrl) {
+      if (previewNode && videoBox?.isConnected && nextVideoUrl !== videoUrl) {
         videoUrl = nextVideoUrl;
-        videoEl.hidden = !nextVideoUrl;
-        if (nextVideoUrl) videoEl.src = nextVideoUrl;
-        else { videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); }
+        videoUsingProxy = false;
+        videoActivated = false;
+        videoBox.hidden = !nextVideoUrl;
+        if (videoBadge) videoBadge.hidden = true;
+        try { videoEl.pause(); } catch {}
+        videoEl.removeAttribute('src');
+        videoEl.load();
+        videoEl.hidden = true;
+        if (nextVideoUrl) {
+          const nextPoster = buildMediaUrl(node.assetId, info?.sha256, { poster: true });
+          if (nextPoster !== videoPosterUrl) {
+            videoPosterUrl = nextPoster;
+            videoPoster.src = nextPoster;
+          }
+          videoPoster.hidden = false;
+          if (videoPlayOverlay) videoPlayOverlay.hidden = false;
+          if (videoPlayBtn) videoPlayBtn.textContent = '▶';
+          if (videoTime) videoTime.textContent = '00:00';
+          if (videoSeek) videoSeek.value = '0';
+        } else {
+          videoPosterUrl = null;
+          videoPoster.removeAttribute('src');
+          videoPoster.hidden = true;
+          if (videoPlayOverlay) videoPlayOverlay.hidden = true;
+        }
       }
       const nextAudioUrl = basePreviewUrl && mediaKind === 'audio' ? basePreviewUrl : null;
-      if (previewNode && audioEl.isConnected && nextAudioUrl !== audioUrl) {
+      if (previewNode && audioBox?.isConnected && nextAudioUrl !== audioUrl) {
         audioUrl = nextAudioUrl;
-        audioEl.hidden = !nextAudioUrl;
-        if (nextAudioUrl) audioEl.src = nextAudioUrl;
-        else { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
+        audioBox.hidden = !nextAudioUrl;
+        try { audioEl.pause(); } catch {}
+        audioEl.removeAttribute('src');
+        audioEl.load();
+        if (nextAudioUrl && info) {
+          if (audioPlayBtn) audioPlayBtn.textContent = '▶';
+          if (audioTime) audioTime.textContent = '00:00';
+          if (audioSeek) audioSeek.value = '0';
+          const nextWaveKey = `${info.assetId}:${info.sha256 ?? ''}`;
+          if (nextWaveKey !== audioWaveKey) {
+            audioWaveKey = nextWaveKey;
+            audioPeaks = null;
+            paintMiniWave(audioWave, null, 0);
+            void onInspectAudioWave?.(info.assetId, info.sha256).then((peaks) => {
+              if (audioWaveKey === nextWaveKey && Array.isArray(peaks)) {
+                audioPeaks = peaks;
+                paintMiniWave(audioWave, audioPeaks, 0);
+              }
+            });
+          }
+        } else {
+          audioWaveKey = null;
+          audioPeaks = null;
+        }
       }
       if (previewNode && modelViewportEl.isConnected) {
         const isModel = mediaKind === 'model' && !!info && !info.missing;
@@ -698,6 +896,29 @@ export function createNodeEditor({
       updateGenerator({ parameters: Object.keys(next).length ? JSON.stringify(next) : null }, control);
     }
 
+    function applyVideoParameters(control) {
+      if (!canEdit() || !current?.generator || current.generator.category !== 'video') return;
+      const settings = current.generator;
+      const simulated = !settings.providerId || settings.channel === 'local-simulation';
+      const profile = simulated ? null : profiles('video').find((entry) => entry.id === settings.providerId);
+      const vCaps = getVideoCapabilities(profile, settings.model);
+      const vis = getVisibleVideoFields(vCaps, videoTaskType.value || vCaps.defaults.taskType);
+      const next = { taskType: vis.taskType };
+      if (vis.showDuration && videoDuration.value) next.duration = Number(videoDuration.value);
+      if (vis.showResolution && videoResolution.value) next.resolution = videoResolution.value;
+      if (vis.showAspectRatio && videoAspectRatio.value) next.aspectRatio = videoAspectRatio.value;
+      if (vis.showFps && videoFps.value) next.fps = Number(videoFps.value);
+      if (vis.showMotionStrength && videoMotionStrength.value !== '') next.motionStrength = Math.max(0, Math.min(1, Number(videoMotionStrength.value) || 0.5));
+      if (vis.showExtendDirection) next.extendDirection = videoExtendDir.value || 'forward';
+      if (vis.showExtendSeconds) next.extendSeconds = Math.max(1, Math.min(30, Number(videoExtendSec.value) || 5));
+      if (vis.showExtendSegments) next.extendSegments = Math.max(1, Math.min(8, Math.round(Number(videoExtendSeg.value) || 1)));
+      if (vis.showUpscaleScale) next.upscaleScale = Number(videoUpscaleScale.value) || 2;
+      if (vis.showTargetFps) next.targetFps = Number(videoTargetFps.value) || 60;
+      if (vis.showWithAudio && videoWithAudio.checked) next.withAudio = true;
+      setError();
+      updateGenerator({ parameters: JSON.stringify(next) }, control);
+    }
+
     card.addEventListener('focusin', () => { focusEdit = {}; });
     card.addEventListener('compositionstart', (event) => { composing = event.target; });
     card.addEventListener('compositionend', () => { composing = null; }, true);
@@ -789,6 +1010,15 @@ export function createNodeEditor({
         ctrl.addEventListener('change', () => applyModelParameters(ctrl));
       }
       modelFaceLimit.addEventListener('input', () => applyModelParameters(modelFaceLimit));
+      for (const ctrl of [
+        videoTaskType, videoDuration, videoResolution, videoAspectRatio, videoFps,
+        videoExtendDir, videoUpscaleScale, videoTargetFps, videoWithAudio,
+      ]) {
+        ctrl?.addEventListener('change', () => applyVideoParameters(ctrl));
+      }
+      for (const ctrl of [videoMotionStrength, videoExtendSec, videoExtendSeg]) {
+        ctrl?.addEventListener('input', () => applyVideoParameters(ctrl));
+      }
     }
     assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
     channel.addEventListener('change', () => {
@@ -854,6 +1084,206 @@ export function createNodeEditor({
       const latest = getNode(id) ?? current;
       if (latest) onModelTool?.(btn.dataset.modelTool, latest);
     });
+    videoToolbar?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
+    videoToolbar?.addEventListener('click', (event) => {
+      const btn = event.target instanceof Element ? event.target.closest('[data-video-tool]') : null;
+      if (!btn || btn.disabled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const latest = getNode(id) ?? current;
+      if (latest) onVideoTool?.(btn.dataset.videoTool, latest);
+    });
+    audioToolbar?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
+    audioToolbar?.addEventListener('click', (event) => {
+      const btn = event.target instanceof Element ? event.target.closest('[data-audio-tool]') : null;
+      if (!btn || btn.disabled) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const latest = getNode(id) ?? current;
+      if (latest) onAudioTool?.(btn.dataset.audioTool, latest);
+    });
+    if (keyframeNode && kfFields) {
+      for (const [slotKey, slotUi] of Object.entries(kfSlotMap)) {
+        slotUi.clearBtn?.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+        slotUi.clearBtn?.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (canEdit()) onClearKeyframeSlot?.(id, slotKey);
+        });
+        slotUi.el?.addEventListener('dragover', (e) => {
+          if (!canEdit()) return;
+          if (e.dataTransfer?.types?.includes('application/x-apeiform-asset') || e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'copy';
+            slotUi.el.dataset.dropHover = 'true';
+          }
+        });
+        slotUi.el?.addEventListener('dragleave', (e) => {
+          if (!slotUi.el.contains(e.relatedTarget)) delete slotUi.el.dataset.dropHover;
+        });
+        slotUi.el?.addEventListener('drop', (e) => {
+          delete slotUi.el.dataset.dropHover;
+          if (!canEdit()) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const droppedAssetId = e.dataTransfer?.getData('application/x-apeiform-asset');
+          if (droppedAssetId) {
+            onAssignKeyframeSlot?.(id, slotKey, droppedAssetId);
+            return;
+          }
+          if (e.dataTransfer?.files?.length) {
+            onDropFileToKeyframeSlot?.(id, slotKey, [...e.dataTransfer.files]);
+          }
+        });
+      }
+    }
+    if (previewNode && videoBox) {
+      const activateVideo = (autoPlay = true) => {
+        if (!videoUrl) return false;
+        const latestInfo = assets?.get(current?.assetId);
+        const targetSrc = videoUsingProxy
+          ? buildMediaUrl(current.assetId, latestInfo?.sha256, { proxy: true })
+          : videoUrl;
+        videoActivated = true;
+        videoPoster.hidden = true;
+        if (videoPlayOverlay) videoPlayOverlay.hidden = true;
+        videoEl.hidden = false;
+        if (videoEl.getAttribute('src') !== targetSrc) {
+          videoEl.src = targetSrc;
+        }
+        if (autoPlay) void videoEl.play().catch(() => {});
+        return true;
+      };
+      const releaseVideo = () => {
+        videoActivated = false;
+        try { videoEl.pause(); } catch {}
+        videoEl.removeAttribute('src');
+        videoEl.load();
+        videoEl.hidden = true;
+        if (videoPosterUrl) {
+          videoPoster.hidden = false;
+          if (videoPlayOverlay) videoPlayOverlay.hidden = false;
+        }
+        if (videoPlayBtn) videoPlayBtn.textContent = '▶';
+      };
+      const syncVideoClock = () => {
+        const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
+        if (videoSeek) videoSeek.value = dur > 0 ? String(Math.round((videoEl.currentTime / dur) * 1000)) : '0';
+        if (videoTime) videoTime.textContent = dur > 0 ? `${formatMiniClock(videoEl.currentTime)}/${formatMiniClock(dur)}` : '00:00';
+        if (videoPlayBtn) videoPlayBtn.textContent = videoEl.paused ? '▶' : '❚❚';
+        if (videoMuteBtn) videoMuteBtn.textContent = videoEl.muted ? '🔇' : '🔊';
+      };
+      videoEl.addEventListener('timeupdate', syncVideoClock);
+      videoEl.addEventListener('loadedmetadata', syncVideoClock);
+      videoEl.addEventListener('play', syncVideoClock);
+      videoEl.addEventListener('pause', syncVideoClock);
+      videoEl.addEventListener('error', () => {
+        if (videoActivated && !videoUsingProxy && current?.assetId) {
+          videoUsingProxy = true;
+          const latestInfo = assets?.get(current.assetId);
+          videoEl.src = buildMediaUrl(current.assetId, latestInfo?.sha256, { proxy: true });
+          if (videoBadge) {
+            videoBadge.textContent = text('videoProxyBadge');
+            videoBadge.hidden = false;
+          }
+        }
+      });
+      videoBox.addEventListener('pointerenter', () => {
+        if (getVideoPlayback?.() === 'hover' && videoUrl) activateVideo(true);
+      });
+      videoBox.addEventListener('pointerleave', () => {
+        if (getVideoPlayback?.() === 'hover' && videoActivated) releaseVideo();
+      });
+      videoPlayOverlay?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activateVideo(true);
+      });
+      videoPlayBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!videoActivated) { activateVideo(true); return; }
+        if (videoEl.paused) void videoEl.play().catch(() => {});
+        else videoEl.pause();
+      });
+      videoPrevBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!videoActivated) activateVideo(false);
+        videoEl.pause();
+        videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - (1 / 24));
+        syncVideoClock();
+      });
+      videoNextBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!videoActivated) activateVideo(false);
+        videoEl.pause();
+        const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : Infinity;
+        videoEl.currentTime = Math.min(dur, (videoEl.currentTime || 0) + (1 / 24));
+        syncVideoClock();
+      });
+      videoSeek?.addEventListener('input', (e) => {
+        e.stopPropagation();
+        if (!videoActivated) activateVideo(false);
+        const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 0;
+        if (dur > 0) videoEl.currentTime = (Number(videoSeek.value) / 1000) * dur;
+      });
+      videoMuteBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        videoEl.muted = !videoEl.muted;
+        syncVideoClock();
+      });
+    }
+    if (previewNode && audioBox) {
+      const syncAudioClock = () => {
+        const dur = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
+        const ratio = dur > 0 ? audioEl.currentTime / dur : 0;
+        if (audioSeek) audioSeek.value = String(Math.round(ratio * 1000));
+        if (audioTime) audioTime.textContent = dur > 0 ? `${formatMiniClock(audioEl.currentTime)}/${formatMiniClock(dur)}` : '00:00';
+        if (audioPlayBtn) audioPlayBtn.textContent = audioEl.paused ? '▶' : '❚❚';
+        if (audioMuteBtn) audioMuteBtn.textContent = audioEl.muted ? '🔇' : '🔊';
+        paintMiniWave(audioWave, audioPeaks, ratio);
+      };
+      const ensureAudioSrc = () => {
+        if (!audioUrl) return false;
+        if (audioEl.getAttribute('src') !== audioUrl) audioEl.src = audioUrl;
+        return true;
+      };
+      audioEl.addEventListener('timeupdate', syncAudioClock);
+      audioEl.addEventListener('loadedmetadata', syncAudioClock);
+      audioEl.addEventListener('play', syncAudioClock);
+      audioEl.addEventListener('pause', syncAudioClock);
+      audioPlayBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!ensureAudioSrc()) return;
+        if (audioEl.paused) void audioEl.play().catch(() => {});
+        else audioEl.pause();
+      });
+      audioMuteBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        audioEl.muted = !audioEl.muted;
+        syncAudioClock();
+      });
+      audioSeek?.addEventListener('input', (e) => {
+        e.stopPropagation();
+        if (!ensureAudioSrc()) return;
+        const dur = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
+        if (dur > 0) audioEl.currentTime = (Number(audioSeek.value) / 1000) * dur;
+      });
+      audioWave?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!ensureAudioSrc()) return;
+        const dur = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration : 0;
+        if (dur <= 0) return;
+        const rect = audioWave.getBoundingClientRect();
+        audioEl.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * dur;
+      });
+    }
     historyBtn?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
     historyBtn?.addEventListener('click', (event) => {
       event.preventDefault();
@@ -872,7 +1302,13 @@ export function createNodeEditor({
     setEditable();
     return {
       card, setEditable, sync, beginRename,
-      destroy() { modelViewHandle?.destroy(); modelViewHandle = null; modelKey = null; },
+      destroy() {
+        modelViewHandle?.destroy();
+        modelViewHandle = null;
+        modelKey = null;
+        try { videoEl?.pause(); videoEl?.removeAttribute('src'); videoEl?.load(); } catch {}
+        try { audioEl?.pause(); audioEl?.removeAttribute('src'); audioEl?.load(); } catch {}
+      },
       focus() {
         if (initialNode.kind === 'text') {
           prompt.focus({ preventScroll: true });

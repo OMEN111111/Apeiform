@@ -154,8 +154,10 @@ public sealed partial class ProjectStore : IDisposable
         var currentGraph = current.Graph ?? LegacyGraph(canvasId, current.AssetIds);
         var nextGraph = graph ?? SyncLegacyAssets(canvasId, currentGraph, current.AssetIds, assetIds);
         ValidateGraph(nextGraph);
-        var nextAssetIds = assetIds.Concat(nextGraph.Nodes.Where(node => node.AssetId.HasValue)
-            .Select(node => node.AssetId!.Value)).Distinct().ToArray();
+        var nextAssetIds = assetIds
+            .Concat(CollectGraphAssetIds(nextGraph))
+            .Distinct()
+            .ToArray();
         if (!nextAssetIds.SequenceEqual(assetIds))
             CheckAssetIds(nextAssetIds);
         ValidateTaskGraphReferences(canvasId, nextGraph);
@@ -165,6 +167,23 @@ public sealed partial class ProjectStore : IDisposable
         WriteCanvas(new CanvasDocument(CanvasSchemaVersion, canvasId, checked(expectedRevision + 1), canvasName, nextAssetIds, nextGraph), canvas);
         return true;
     });
+
+    private static IEnumerable<Guid> CollectGraphAssetIds(CanvasGraph graph)
+    {
+        foreach (var node in graph.Nodes)
+        {
+            if (node.AssetId is Guid assetId) yield return assetId;
+            if (node.MultiView?.Slots is { } slots)
+            {
+                foreach (var slot in slots)
+                {
+                    if (slot?.AssetId is Guid slotAssetId) yield return slotAssetId;
+                }
+            }
+            if (node.Keyframes?.FirstAssetId is Guid firstId) yield return firstId;
+            if (node.Keyframes?.LastAssetId is Guid lastId) yield return lastId;
+        }
+    }
 
     private void AddCanvas(string name)
     {

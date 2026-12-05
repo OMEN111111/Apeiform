@@ -448,6 +448,27 @@ internal sealed partial class GenerationScheduler
                     if (mvAdded == 0)
                         throw Error("invalid-selection", "The selected multi-view node has no images in its slots.");
                     break;
+                case "keyframe-pair" when node.Keyframes is { } kf:
+                    int kfAdded = 0;
+                    if (kf.FirstAssetId is Guid firstAssetId)
+                    {
+                        AssetSnapshot firstAsset = RequireAsset(assets, firstAssetId);
+                        inputs.Add(new FrozenInput(id, "asset", AssetId: firstAssetId, AssetHash: firstAsset.Sha256, AssetKind: firstAsset.Kind, Slot: "first_frame"));
+                        kfAdded++;
+                    }
+                    if (kf.LastAssetId is Guid lastAssetId)
+                    {
+                        AssetSnapshot lastAsset = RequireAsset(assets, lastAssetId);
+                        inputs.Add(new FrozenInput(id, "asset", AssetId: lastAssetId, AssetHash: lastAsset.Sha256, AssetKind: lastAsset.Kind, Slot: "last_frame"));
+                        kfAdded++;
+                    }
+                    if (kfAdded == 0)
+                        throw Error("invalid-selection", "The selected keyframe-pair node has no images in its slots.");
+                    break;
+                case "director" when node.AssetId is Guid dirAssetId:
+                    AssetSnapshot dirAsset = RequireAsset(assets, dirAssetId);
+                    inputs.Add(new FrozenInput(id, "asset", AssetId: dirAssetId, AssetHash: dirAsset.Sha256, AssetKind: dirAsset.Kind, Slot: "director"));
+                    break;
                 case "group":
                     break;
                 default:
@@ -645,7 +666,8 @@ internal sealed partial class GenerationScheduler
 
     private static (string Category, string Model, string TaskType) TaskDurationKey(GeneratorSettings settings) =>
         (settings.Category, settings.Model ?? "",
-            string.Equals(settings.Category, "model", StringComparison.Ordinal) ? CustomJsonApi.ResolveModelTaskType(settings.Parameters) : "");
+            string.Equals(settings.Category, "model", StringComparison.Ordinal) ? CustomJsonApi.ResolveModelTaskType(settings.Parameters) :
+            string.Equals(settings.Category, "video", StringComparison.Ordinal) ? CustomJsonApi.ResolveVideoTaskType(settings.Parameters) : "");
 
     private static long LookupBaselineSeconds(Dictionary<(string Category, string Model, string TaskType), long> stats, GeneratorSettings settings)
     {
@@ -658,7 +680,12 @@ internal sealed partial class GenerationScheduler
             string mode = CustomJsonApi.ResolveModelTaskType(settings.Parameters);
             return mode is "text_to_model" or "image_to_model" or "multiview_to_model" ? 60 : 35;
         }
-        return settings.Category == "video" ? 90 : 18;
+        if (string.Equals(settings.Category, "video", StringComparison.Ordinal))
+        {
+            string vMode = CustomJsonApi.ResolveVideoTaskType(settings.Parameters);
+            return vMode is "video_extend" or "video_upscale" or "video_interpolate" ? 75 : 90;
+        }
+        return 18;
     }
 
     private DateTimeOffset UpdateTime(GenerationTask task)

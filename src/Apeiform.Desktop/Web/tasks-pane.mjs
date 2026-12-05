@@ -77,6 +77,14 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
         const opLabel = text(opKey);
         if (opLabel && opLabel !== opKey) return `${base} · ${opLabel}`;
       } catch {}
+    } else if (task.settings.category === 'video' && task.settings.parameters) {
+      try {
+        const p = JSON.parse(task.settings.parameters);
+        const op = p?.taskType || p?.operation || 'text_to_video';
+        const opKey = `videoOp_${op}`;
+        const opLabel = text(opKey);
+        if (opLabel && opLabel !== opKey) return `${base} · ${opLabel}`;
+      } catch {}
     }
     return base;
   }
