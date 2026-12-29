@@ -14,7 +14,7 @@ const scenarios = [
   ['success', 'scenarioSuccess'], ['offline', 'scenarioOffline'], ['rate-limit', 'scenarioRate'],
   ['low-balance', 'scenarioBalance'], ['partial', 'scenarioPartial'], ['cancel-failed', 'scenarioCancel'], ['unknown', 'scenarioUnknown'],
 ];
-const editableKinds = new Set(['text', 'generator', 'asset', 'group', 'task-output', 'multiview', 'keyframe-pair', 'director']);
+const editableKinds = new Set(['text', 'generator', 'asset', 'group', 'task-output', 'multiview', 'keyframe-pair', 'director', 'manifest', 'stage', 'gate']);
 export const nodeControlZoom = .55;
 
 export function newCanvasNode(kind) {
@@ -22,6 +22,9 @@ export function newCanvasNode(kind) {
   if (kind === 'asset') return { kind, assetId: null };
   if (kind === 'multiview') return { kind, multiView: defaultMultiViewData('mode1') };
   if (kind === 'keyframe-pair') return { kind, keyframes: { firstAssetId: null, lastAssetId: null } };
+  if (kind === 'manifest') return { kind, manifest: null };
+  if (kind === 'stage') return { kind, stageTag: 'reference', stage: { stageType: 'reference', status: 'pending', manifestId: null, notes: '' } };
+  if (kind === 'gate') return { kind, stageTag: 'gate-g4', gate: { gateCode: 'G4', status: 'pending', manifestId: null, notes: '', lastDecidedAt: null, lastDecidedBy: null } };
   if (kind === 'multiview-gen') {
     return {
       kind: 'generator',
@@ -46,6 +49,7 @@ export function createNodeEditor({
   modelViewport, onOpenNodeHistory, onImageTool, onModelTool, onVideoTool, onAudioTool,
   onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
   onAssignKeyframeSlot, onDropFileToKeyframeSlot, onClearKeyframeSlot,
+  getManifestOverview, onOpenManifest, onGateDecide, onOpenGateHistory,
 }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
@@ -178,6 +182,14 @@ export function createNodeEditor({
     const videoSeek = field('video-seek'), videoTime = field('video-time'), videoMuteBtn = field('video-mute');
     const audioBox = field('audio-box'), audioWave = field('audio-wave'), audioEl = field('audio');
     const audioPlayBtn = field('audio-play'), audioSeek = field('audio-seek'), audioTime = field('audio-time'), audioMuteBtn = field('audio-mute');
+    const manifestFields = field('manifest-fields'), manifestTotal = field('manifest-total'), manifestCats = field('manifest-cats');
+    const manifestPending = field('manifest-pending'), manifestDist = field('manifest-dist'), manifestPreview = field('manifest-preview');
+    const manifestOpenBtn = field('manifest-open-btn');
+    const stageFields = field('stage-fields'), stageTypeSelect = field('stage-type'), stageStatusSelect = field('stage-status');
+    const stageStatusPill = field('stage-status-pill'), stageNotes = field('stage-notes');
+    const gateFields = field('gate-fields'), gateCodeSelect = field('gate-code'), gateStatusPill = field('gate-status-pill');
+    const gateLastMeta = field('gate-last-meta'), gateNotes = field('gate-notes');
+    const gateApproveBtn = field('gate-approve-btn'), gateRejectBtn = field('gate-reject-btn'), gateHistoryBtn = field('gate-history-btn');
     const details = field('detail'), error = field('error');
     const resizeHandle = field('resize');
     const textNode = initialNode.kind === 'text';
@@ -185,6 +197,9 @@ export function createNodeEditor({
     const multiviewNode = initialNode.kind === 'multiview';
     const keyframeNode = initialNode.kind === 'keyframe-pair';
     const generatorNode = initialNode.kind === 'generator';
+    const manifestNode = initialNode.kind === 'manifest';
+    const stageNode = initialNode.kind === 'stage';
+    const gateNode = initialNode.kind === 'gate';
     const previewNode = assetNode || initialNode.kind === 'task-output';
     if (!textNode) { prompt.remove(); textRole.remove(); }
     else textRole.hidden = false;
@@ -194,6 +209,12 @@ export function createNodeEditor({
     if (!keyframeNode) kfFields?.remove();
     else if (kfFields) kfFields.hidden = false;
     if (!generatorNode) field('generator-fields').remove();
+    if (!manifestNode) manifestFields?.remove();
+    else if (manifestFields) manifestFields.hidden = false;
+    if (!stageNode) stageFields?.remove();
+    else if (stageFields) stageFields.hidden = false;
+    if (!gateNode) gateFields?.remove();
+    else if (gateFields) gateFields.hidden = false;
     if (!previewNode) { imageToolbar?.remove(); modelToolbar?.remove(); videoToolbar?.remove(); audioToolbar?.remove(); media.remove(); modelViewportEl.remove(); videoBox?.remove(); audioBox?.remove(); }
     if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
@@ -231,7 +252,8 @@ export function createNodeEditor({
       if (!force && editable === enabled) return;
       editable = enabled;
       for (const control of card.querySelectorAll('input, textarea, select, button')) {
-        if (control === historyBtn || control.dataset.imgTool === 'img-preview' ||
+        if (control === historyBtn || control === manifestOpenBtn || control === gateHistoryBtn ||
+            control.dataset.imgTool === 'img-preview' ||
             control.dataset.modelTool === 'model-inspect' || control.dataset.videoTool === 'vid-inspect' ||
             control.dataset.audioTool === 'aud-inspect' || control.closest('.video-card-controls') ||
             control.closest('.audio-card-controls') || control === videoPlayOverlay) {
@@ -710,6 +732,102 @@ export function createNodeEditor({
         assetHint.hidden = assets.size > 0;
       }
       if (generatorNode) syncGenerator(node.generator);
+      if (manifestNode && manifestFields) {
+        const mfId = node.manifest?.manifestId ?? null;
+        const ov = mfId ? getManifestOverview?.(mfId) : null;
+        const total = ov?.totalItems ?? ov?.items?.length ?? 0;
+        const cats = ov?.categoryCounts ?? { A: 0, B: 0, M: 0 };
+        const stCounts = ov?.statusCounts ?? {};
+        const pendingCount = ov?.pendingApprovalCount ?? 0;
+        if (manifestTotal) manifestTotal.textContent = text('manifestItemCount').replace('{count}', String(total));
+        if (manifestCats) manifestCats.textContent = `A:${cats.A ?? 0} · B:${cats.B ?? 0} · M:${cats.M ?? 0}`;
+        if (manifestPending) {
+          manifestPending.hidden = pendingCount <= 0;
+          manifestPending.textContent = text('manifestPendingBadge').replace('{count}', String(pendingCount));
+        }
+        if (manifestDist) {
+          const distGroups = [
+            ['planned', (stCounts.planned ?? 0) + (stCounts.concept ?? 0) + (stCounts.orthographic ?? 0), 'manifestSt_planned'],
+            ['active', (stCounts.generating ?? 0) + (stCounts.modeling ?? 0), 'manifestSt_generating'],
+            ['review', stCounts.review ?? 0, 'manifestSt_review'],
+            ['approved', stCounts.approved ?? 0, 'manifestSt_approved'],
+            ['assembled', (stCounts.assembled ?? 0) + (stCounts.exported ?? 0), 'manifestSt_assembled'],
+          ];
+          const chips = distGroups.filter(([, n]) => n > 0).map(([cls, n, key]) => {
+            const sp = document.createElement('span');
+            sp.className = 'mf-stat-chip';
+            sp.dataset.tone = cls;
+            sp.textContent = `${text(key)} ${n}`;
+            return sp;
+          });
+          if (!chips.length) {
+            const empty = document.createElement('span');
+            empty.className = 'subtle';
+            empty.textContent = mfId ? text('manifestCardEmpty') : text('manifestUnboundHint');
+            chips.push(empty);
+          }
+          manifestDist.replaceChildren(...chips);
+        }
+        if (manifestPreview) {
+          const previewItems = Array.isArray(ov?.items) ? ov.items.slice(0, 4) : [];
+          manifestPreview.hidden = previewItems.length === 0;
+          const rows = previewItems.map((item) => {
+            const row = document.createElement('div');
+            row.className = 'mf-preview-row';
+            const codeEl = document.createElement('span');
+            codeEl.className = 'mf-code-pill';
+            codeEl.dataset.cat = item.category;
+            codeEl.textContent = item.code;
+            const nameEl = document.createElement('span');
+            nameEl.className = 'mf-preview-name';
+            nameEl.textContent = item.name;
+            const stEl = document.createElement('span');
+            stEl.className = 'mf-status-pill';
+            stEl.dataset.status = item.pendingApproval ? 'review' : item.status;
+            stEl.textContent = item.pendingApproval ? text('manifestAgentPendingShort') : text(`manifestSt_${item.status}`);
+            row.append(codeEl, nameEl, stEl);
+            return row;
+          });
+          manifestPreview.replaceChildren(...rows);
+        }
+        if (manifestOpenBtn) {
+          manifestOpenBtn.textContent = mfId ? text('manifestOpenEditor') : text('manifestCreateAndOpen');
+        }
+      }
+      if (stageNode && stageFields) {
+        const st = node.stage ?? { stageType: 'reference', status: 'pending', manifestId: null, notes: '' };
+        if (stageTypeSelect && stageTypeSelect.value !== st.stageType) stageTypeSelect.value = st.stageType;
+        if (stageStatusSelect && stageStatusSelect.value !== st.status) stageStatusSelect.value = st.status;
+        if (stageStatusPill) {
+          stageStatusPill.dataset.stageStatus = st.status;
+          stageStatusPill.textContent = text(`stageStatus_${st.status}`);
+        }
+        if (stageNotes && composing !== stageNotes && stageNotes.value !== (st.notes ?? '')) {
+          stageNotes.value = st.notes ?? '';
+        }
+        card.dataset.workflowStatus = st.status;
+      }
+      if (gateNode && gateFields) {
+        const gt = node.gate ?? { gateCode: 'G4', status: 'pending', manifestId: null, notes: '', lastDecidedAt: null, lastDecidedBy: null };
+        if (gateCodeSelect && gateCodeSelect.value !== gt.gateCode) gateCodeSelect.value = gt.gateCode;
+        if (gateStatusPill) {
+          gateStatusPill.dataset.gateStatus = gt.status;
+          gateStatusPill.textContent = text(`gateStatus_${gt.status}`);
+        }
+        if (gateLastMeta) {
+          if (gt.lastDecidedAt) {
+            const stamp = new Date(gt.lastDecidedAt).toLocaleString();
+            gateLastMeta.textContent = `${text('gateLastDecided')}: ${stamp}`;
+            gateLastMeta.hidden = false;
+          } else {
+            gateLastMeta.hidden = true;
+          }
+        }
+        if (gateNotes && composing !== gateNotes && gateNotes.value !== (gt.notes ?? '')) {
+          gateNotes.value = gt.notes ?? '';
+        }
+        card.dataset.workflowStatus = gt.status;
+      }
       const problem = info?.missing ? text('missing') : info?.changedOnDisk ? text('changed') : '';
       const status = node.outputStatus ?? node.taskStatus ?? '';
       const warningStatus = status === 'partial' || status === 'partial-success' || status === 'unknown';
@@ -1291,6 +1409,89 @@ export function createNodeEditor({
         if (dur <= 0) return;
         const rect = audioWave.getBoundingClientRect();
         audioEl.currentTime = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))) * dur;
+      });
+    }
+    if (manifestNode && manifestFields) {
+      manifestOpenBtn?.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      manifestOpenBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const latest = getNode(id) ?? current;
+        if (latest) onOpenManifest?.(latest);
+      });
+    }
+    if (stageNode && stageFields) {
+      stageTypeSelect?.addEventListener('change', () => {
+        const latest = getNode(id) ?? current;
+        if (!latest) return;
+        const nextType = stageTypeSelect.value;
+        updateNode(id, {
+          stageTag: nextType,
+          title: text(`stage_${nextType}`),
+          stage: { ...(latest.stage ?? { status: 'pending' }), stageType: nextType },
+        });
+      });
+      stageStatusSelect?.addEventListener('change', () => {
+        const latest = getNode(id) ?? current;
+        if (!latest) return;
+        updateNode(id, {
+          stage: { ...(latest.stage ?? { stageType: 'reference' }), status: stageStatusSelect.value },
+        });
+      });
+      stageNotes?.addEventListener('compositionstart', () => { composing = stageNotes; });
+      stageNotes?.addEventListener('compositionend', () => {
+        if (composing === stageNotes) composing = null;
+        const latest = getNode(id) ?? current;
+        if (latest) updateNode(id, { stage: { ...(latest.stage ?? { stageType: 'reference', status: 'pending' }), notes: stageNotes.value } }, `stage-note:${id}`);
+      });
+      stageNotes?.addEventListener('input', () => {
+        if (composing === stageNotes) return;
+        const latest = getNode(id) ?? current;
+        if (latest) updateNode(id, { stage: { ...(latest.stage ?? { stageType: 'reference', status: 'pending' }), notes: stageNotes.value } }, `stage-note:${id}`);
+      });
+    }
+    if (gateNode && gateFields) {
+      gateCodeSelect?.addEventListener('change', () => {
+        const latest = getNode(id) ?? current;
+        if (!latest) return;
+        const code = gateCodeSelect.value;
+        updateNode(id, {
+          stageTag: `gate-${code.toLowerCase()}`,
+          title: text(`gateTitle_${code}`),
+          gate: { ...(latest.gate ?? { status: 'pending' }), gateCode: code },
+        });
+      });
+      gateNotes?.addEventListener('compositionstart', () => { composing = gateNotes; });
+      gateNotes?.addEventListener('compositionend', () => {
+        if (composing === gateNotes) composing = null;
+        const latest = getNode(id) ?? current;
+        if (latest) updateNode(id, { gate: { ...(latest.gate ?? { gateCode: 'G4', status: 'pending' }), notes: gateNotes.value } }, `gate-note:${id}`);
+      });
+      gateNotes?.addEventListener('input', () => {
+        if (composing === gateNotes) return;
+        const latest = getNode(id) ?? current;
+        if (latest) updateNode(id, { gate: { ...(latest.gate ?? { gateCode: 'G4', status: 'pending' }), notes: gateNotes.value } }, `gate-note:${id}`);
+      });
+      gateApproveBtn?.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      gateApproveBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const latest = getNode(id) ?? current;
+        if (latest && canEdit()) onGateDecide?.(latest, 'approve', gateNotes?.value ?? '');
+      });
+      gateRejectBtn?.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      gateRejectBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const latest = getNode(id) ?? current;
+        if (latest && canEdit()) onGateDecide?.(latest, 'reject', gateNotes?.value ?? '');
+      });
+      gateHistoryBtn?.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      gateHistoryBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const latest = getNode(id) ?? current;
+        if (latest) onOpenGateHistory?.(latest);
       });
     }
     historyBtn?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });

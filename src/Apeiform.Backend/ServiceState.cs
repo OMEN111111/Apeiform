@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Apeiform.Backend.Agents;
+using Apeiform.Backend.Manifests;
 using Apeiform.Contracts;
 using Apeiform.Storage;
 
@@ -15,29 +16,42 @@ internal sealed class ServiceState : IAsyncDisposable
     private readonly ProviderRegistry _providers;
     private readonly ManagedComfy _managed;
     private readonly AgentSessionManager _agents;
+    private readonly ManifestManager _manifests;
     private readonly CancellationToken _lifetime;
     private readonly string _stagingDirectory;
     private readonly Guid _instanceId = Guid.NewGuid();
     private readonly Queue<ServiceEvent> _events = new(EventLimit);
     private readonly object _eventsLock = new();
     private readonly SemaphoreSlim _mediaGate = new(2, 2);
+    private readonly bool _uiAuthenticationAvailable;
+    private string? _activeUiProjectPath;
+    private string? _authorizedAgentProjectPath;
     private long _sequence;
 
-    internal ServiceState(string dataDirectory, ManagedComfy managed, CancellationToken lifetime)
+    internal ServiceState(string dataDirectory, ManagedComfy managed, CancellationToken lifetime, string? authorizedAgentProjectPath = null, bool uiAuthenticationAvailable = false)
     {
         _dataDirectory = dataDirectory;
         _recents = new(dataDirectory);
         _providers = new(dataDirectory);
         _managed = managed;
         _agents = new();
+        _manifests = new();
         _lifetime = lifetime;
+        _uiAuthenticationAvailable = uiAuthenticationAvailable;
+        _authorizedAgentProjectPath = string.IsNullOrWhiteSpace(authorizedAgentProjectPath)
+            ? null
+            : Path.GetFullPath(authorizedAgentProjectPath.Trim());
         _stagingDirectory = Path.Combine(dataDirectory, "asset-staging");
         _generation = new(dataDirectory, _providers, managed, lifetime);
     }
 
-    public ValueTask DisposeAsync() => _agents.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        _manifests.Dispose();
+        await _agents.DisposeAsync().ConfigureAwait(false);
+    }
 
-    internal WireResponse Dispatch(WireRequest request)
+    internal WireResponse Dispatch(WireRequest request, bool isAuthenticatedUi = false)
     {
         if (request.RequestId == Guid.Empty || string.IsNullOrWhiteSpace(request.Method) || request.Method.Length > 80)
             return WireResponse.Failure(request.RequestId, "invalid-request", "A request ID and method are required.");
@@ -48,21 +62,21 @@ internal sealed class ServiceState : IAsyncDisposable
         {
             object result = request.Method switch
             {
-                "projects.create" => CreateProject(RequirePayload<CreateProjectRequest>(request)),
-                "projects.open" => OpenProject(RequirePayload<OpenProjectRequest>(request)),
+                "projects.create" => RequireUiChannel(isAuthenticatedUi, () => TrackUiProject(CreateProject(RequirePayload<CreateProjectRequest>(request)))),
+                "projects.open" => RequireUiChannel(isAuthenticatedUi, () => TrackUiProject(OpenProject(RequirePayload<OpenProjectRequest>(request)))),
                 "projects.recent" => WithoutPayload(request, _recents.Read),
-                "projects.removeRecent" => _recents.Remove(RequireText(RequirePayload<OpenProjectRequest>(request).ManifestPath)),
-                "canvases.create" => CreateCanvas(RequirePayload<CreateCanvasRequest>(request)),
-                "canvases.save" => SaveCanvas(RequirePayload<SaveCanvasRequest>(request)),
-                "assets.import" => ImportAsset(RequirePayload<ImportAssetRequest>(request)),
-                "assets.importFile" => ImportAssetFile(RequirePayload<ImportAssetRequest>(request)),
-                "assets.importBytes" => ImportAssetBytes(RequirePayload<ImportAssetBytesRequest>(request)),
+                "projects.removeRecent" => RequireUiChannel(isAuthenticatedUi, () => _recents.Remove(RequireText(RequirePayload<OpenProjectRequest>(request).ManifestPath))),
+                "canvases.create" => RequireUiChannel(isAuthenticatedUi, () => CreateCanvas(RequirePayload<CreateCanvasRequest>(request))),
+                "canvases.save" => RequireUiChannel(isAuthenticatedUi, () => SaveCanvas(RequirePayload<SaveCanvasRequest>(request))),
+                "assets.import" => RequireUiChannel(isAuthenticatedUi, () => ImportAsset(RequirePayload<ImportAssetRequest>(request))),
+                "assets.importFile" => RequireUiChannel(isAuthenticatedUi, () => ImportAssetFile(RequirePayload<ImportAssetRequest>(request))),
+                "assets.importBytes" => RequireUiChannel(isAuthenticatedUi, () => ImportAssetBytes(RequirePayload<ImportAssetBytesRequest>(request))),
                 "assets.inspectDelete" => InspectDeleteAsset(RequirePayload<AssetDeleteInspectRequest>(request)),
-                "assets.delete" => DeleteAsset(RequirePayload<DeleteAssetRequest>(request)),
-                "images.encodeRgba" => EncodeImageRgba(RequirePayload<EncodeImageRequest>(request)),
+                "assets.delete" => RequireUiChannel(isAuthenticatedUi, () => DeleteAsset(RequirePayload<DeleteAssetRequest>(request))),
+                "images.encodeRgba" => RequireUiChannel(isAuthenticatedUi, () => EncodeImageRgba(RequirePayload<EncodeImageRequest>(request))),
                 "models.inspect" => InspectModel(RequirePayload<ModelInspectRequest>(request)),
                 "models.preview" => PreviewModel(RequirePayload<ModelPreviewRequest>(request)),
-                "models.convert" => ConvertModel(RequirePayload<ConvertModelRequest>(request)),
+                "models.convert" => RequireUiChannel(isAuthenticatedUi, () => ConvertModel(RequirePayload<ConvertModelRequest>(request))),
                 "providers.list" => WithoutPayload(request, _providers.List),
                 "providers.detectComfy" => WithoutPayload(request, ManagedComfy.DetectLocal),
                 "providers.save" => _providers.Save(RequirePayload<SaveProviderRequest>(request)),
@@ -75,9 +89,9 @@ internal sealed class ServiceState : IAsyncDisposable
                 "tasks.costSummary" => _generation.CostSummary(RequirePayload<OpenProjectRequest>(request)),
                 "tasks.priority" => _generation.Reorder(RequirePayload<GenerationPriorityRequest>(request), NotifyTask),
                 "tasks.pause" => PauseTasks(RequirePayload<CanvasPauseRequest>(request)),
-                "service.status" => WithoutPayload(request, () => new ServiceStatus(_instanceId, _generation.PendingCount)),
+                "service.status" => WithoutPayload(request, () => new ServiceStatus(_instanceId, _generation.PendingCount, _uiAuthenticationAvailable)),
                 "service.events" => GetEvents(RequirePayload<ServiceEventRequest>(request)),
-                "service.shutdown" => WithoutPayload(request, () => true),
+                "service.shutdown" => RequireUiChannel(isAuthenticatedUi, () => WithoutPayload(request, () => true)),
                 _ => throw new BackendException("unknown-method", "Unknown background service method.")
             };
             return WireResponse.Success(request.RequestId, result);
@@ -192,10 +206,12 @@ internal sealed class ServiceState : IAsyncDisposable
         }
     }
 
-    internal async Task<WireResponse> RunMediaAsync(WireRequest request, CancellationToken token)
+    internal async Task<WireResponse> RunMediaAsync(WireRequest request, bool isAuthenticatedUi, CancellationToken token)
     {
         if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
             return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        if (!isAuthenticatedUi && request.Method is not ("media.ffmpegStatus" or "media.inspect"))
+            return WireResponse.Failure(request.RequestId, "ui-auth-required", "此操作仅允许经认证的 Apeiform 桌面 UI 通道调用。");
         if (request.Method == "media.ffmpegStatus")
         {
             try
@@ -271,10 +287,12 @@ internal sealed class ServiceState : IAsyncDisposable
         }
     }
 
-    internal async Task<WireResponse> RunAgentAsync(WireRequest request, CancellationToken token)
+    internal async Task<WireResponse> RunAgentAsync(WireRequest request, bool isAuthenticatedUi, CancellationToken token)
     {
         if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
             return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        if (!isAuthenticatedUi)
+            return WireResponse.Failure(request.RequestId, "ui-auth-required", "Agent 会话与审批仅允许经认证的 Apeiform 桌面 UI 通道访问。");
         try
         {
             object result = request.Method switch
@@ -352,6 +370,145 @@ internal sealed class ServiceState : IAsyncDisposable
         if (deleted)
             AppendEvent("agent.updated", request.ManifestPath);
         return deleted;
+    }
+
+    internal async Task<WireResponse> RunManifestAsync(WireRequest request, bool isAuthenticatedUi, CancellationToken token)
+    {
+        if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
+            return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        // Actor identity is assigned strictly by the server from channel authentication, never trusted from request payload.
+        string verifiedActor = isAuthenticatedUi ? "ui" : "agent";
+        try
+        {
+            object result = request.Method switch
+            {
+                "manifest.list" => await ExecuteManifestAsync(
+                    RequirePayload<ManifestListRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.ListAsync(r, token)).ConfigureAwait(false),
+                "manifest.get" => await ExecuteManifestAsync(
+                    RequirePayload<ManifestGetRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.GetAsync(r, token)).ConfigureAwait(false),
+                "manifest.create" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestCreateRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.CreateAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.update" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestUpdateRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.UpdateAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.delete" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestDeleteRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.DeleteAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.nextCode" => await ExecuteManifestAsync(
+                    RequirePayload<ManifestNextCodeRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.NextCodeAsync(r, token)).ConfigureAwait(false),
+                "manifest.item.get" => await ExecuteManifestAsync(
+                    RequirePayload<ManifestItemGetRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.GetItemAsync(r, token)).ConfigureAwait(false),
+                "manifest.item.create" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestItemCreateRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.CreateItemAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.item.update" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestItemUpdateRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.UpdateItemAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.item.delete" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestItemDeleteRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.DeleteItemAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.item.decide" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestItemDecideRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.DecideItemAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.exportJson" => await ExecuteManifestAsync(
+                    RequirePayload<ManifestExportRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.ExportJsonAsync(r, token)).ConfigureAwait(false),
+                "manifest.importJson" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestImportRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.ImportJsonAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.gate.decide" => await ExecuteManifestChangeAsync(
+                    RequirePayload<ManifestGateDecideRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.DecideGateAsync(r, verifiedActor, token)).ConfigureAwait(false),
+                "manifest.audit.list" => await ExecuteManifestAsync(
+                    RequirePayload<ManifestAuditListRequest>(request), r => r.ManifestPath, isAuthenticatedUi,
+                    r => _manifests.ListAuditAsync(r, token)).ConfigureAwait(false),
+                _ => throw new BackendException("unknown-method", "Unknown manifest service method."),
+            };
+            return WireResponse.Success(request.RequestId, result);
+        }
+        catch (BackendException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (ProjectException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return WireResponse.Failure(request.RequestId, "access-denied", "The required manifest resource could not be accessed.");
+        }
+        catch (IOException)
+        {
+            return WireResponse.Failure(request.RequestId, "io-error", "A local manifest operation could not be confirmed.");
+        }
+        catch (Exception error)
+        {
+            Trace.WriteLine($"Manifest background error: {error.GetType().Name}");
+            return WireResponse.Failure(request.RequestId, "internal-error", "The background manifest operation could not be confirmed.");
+        }
+    }
+
+    private static T RequireUiChannel<T>(bool isAuthenticatedUi, Func<T> action)
+    {
+        if (!isAuthenticatedUi)
+            throw new BackendException("ui-auth-required", "此操作仅允许经认证的 Apeiform 桌面 UI 通道调用。");
+        return action();
+    }
+
+    private ProjectSnapshot TrackUiProject(ProjectSnapshot snapshot)
+    {
+        // UI active project is tracked strictly separate from explicit Agent authorization;
+        // opening a project in UI never grants implicit Agent channel access.
+        if (!string.IsNullOrWhiteSpace(snapshot.ManifestPath))
+            Volatile.Write(ref _activeUiProjectPath, Path.GetFullPath(snapshot.ManifestPath));
+        return snapshot;
+    }
+
+    private void EnforceAgentProjectBinding(string requestedManifestPath, bool isAuthenticatedUi)
+    {
+        if (isAuthenticatedUi)
+            return;
+        string? boundAgentProject = Volatile.Read(ref _authorizedAgentProjectPath);
+        // Fail-closed: unauthenticated/agent channels have ZERO Manifest access unless an explicit Agent project authorization exists.
+        if (string.IsNullOrWhiteSpace(boundAgentProject))
+            throw new BackendException("agent-project-unauthorized", "当前未建立 Agent 项目显式授权，已拒绝未认证通道访问 Manifest。");
+        string normalized;
+        try { normalized = Path.GetFullPath(RequireText(requestedManifestPath).Trim()); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new BackendException("invalid-payload", "项目清单路径格式无效。");
+        }
+        if (!string.Equals(normalized, boundAgentProject, StringComparison.OrdinalIgnoreCase))
+            throw new BackendException("manifest-project-mismatch", "Agent 通道只能访问显式授权的项目，跨项目路径访问已拒绝。");
+    }
+
+    private Task<TResult> ExecuteManifestAsync<TRequest, TResult>(
+        TRequest request,
+        Func<TRequest, string> pathSelector,
+        bool isAuthenticatedUi,
+        Func<TRequest, Task<TResult>> action)
+    {
+        EnforceAgentProjectBinding(pathSelector(request), isAuthenticatedUi);
+        return action(request);
+    }
+
+    private async Task<TResult> ExecuteManifestChangeAsync<TRequest, TResult>(
+        TRequest request,
+        Func<TRequest, string> pathSelector,
+        bool isAuthenticatedUi,
+        Func<TRequest, Task<TResult>> action)
+    {
+        string path = pathSelector(request);
+        EnforceAgentProjectBinding(path, isAuthenticatedUi);
+        TResult result = await action(request).ConfigureAwait(false);
+        AppendEvent("manifest.updated", path);
+        return result;
     }
 
     private static Task<T> WithoutPayloadAsync<T>(WireRequest request, Func<Task<T>> function)

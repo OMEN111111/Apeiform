@@ -10,12 +10,18 @@ export function legacyGraph(assetIds = []) {
     })),
     hiddenOutputIds: [],
     edgeFilter: 'all',
+    edges: [],
   };
 }
 
 export function canvasGraph(canvas) {
   const graph = canvas?.graph ?? legacyGraph(canvas?.assetIds);
-  return { ...graph, hiddenOutputIds: graph.hiddenOutputIds ?? [], edgeFilter: graph.edgeFilter ?? 'all' };
+  return {
+    ...graph,
+    hiddenOutputIds: graph.hiddenOutputIds ?? [],
+    edgeFilter: graph.edgeFilter ?? 'all',
+    edges: Array.isArray(graph.edges) ? graph.edges : [],
+  };
 }
 
 export function sceneFrom(graph, tasks) {
@@ -74,6 +80,12 @@ export function sceneFrom(graph, tasks) {
       if (task.generatorId && !inputIds.has(task.generatorId)) {
         pushEdge(task.generatorId, output.nodeId, 'generator');
       }
+    }
+  }
+  for (const edge of graph.edges ?? []) {
+    if (!edge || !edge.from || !edge.to || edge.from === edge.to) continue;
+    if (nodes.has(edge.from) && nodes.has(edge.to)) {
+      pushEdge(edge.from, edge.to, edge.kind || 'workflow');
     }
   }
   const memo = new Map();
@@ -227,9 +239,11 @@ export function removeNodes(graph, scene, ids) {
     }
   }
   const updated = editNodes(graph, scene, changes);
+  const nextEdges = (updated.edges ?? []).filter((edge) => edge && !removed.has(edge.from) && !removed.has(edge.to));
   return {
     ...updated,
     nodes: updated.nodes.filter(({ id }) => !removed.has(id)),
     hiddenOutputIds: [...hidden],
+    edges: nextEdges,
   };
 }

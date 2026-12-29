@@ -93,6 +93,7 @@ function readCanvasTokens() {
     accentBorder: v('--accent-border'),
     fault: v('--error-text'),
     warning: v('--warning-border'),
+    success: v('--success-border'),
     info: v('--info-border'),
     gridDot: v('--canvas-grid-dot'),
     gridMajor: v('--canvas-grid-major'),
@@ -105,6 +106,8 @@ function readCanvasTokens() {
       text: v('--edge-text'),
       reference: v('--edge-reference'),
       generator: v('--edge-generator'),
+      workflow: v('--edge-workflow') || v('--edge-default'),
+      gate: v('--edge-gate') || v('--warning-border'),
       selected: v('--edge-selected'),
       flow: v('--edge-flow'),
       error: v('--edge-error'),
@@ -117,6 +120,8 @@ function readCanvasTokens() {
       multiview: v('--node-cat-multiview'),
       'keyframe-pair': v('--node-cat-multiview'),
       manifest: v('--node-cat-manifest'),
+      stage: v('--node-cat-stage') || v('--node-cat-dcc'),
+      gate: v('--node-cat-gate') || v('--warning-text'),
       'dcc-task': v('--node-cat-dcc'),
       assembly: v('--node-cat-dcc'),
     },
@@ -336,16 +341,17 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
     for (const [node, rect] of visible) {
       const { x, y, width: w, height: h } = rect;
       const rank = selection.get(node.id);
-      const status = node.outputStatus ?? node.taskStatus;
-      const failed = FAILED_STATES.has(status);
-      const warning = WARNING_STATES.has(status);
-      const running = RUNNING_STATES.has(status);
+      const status = node.outputStatus ?? node.taskStatus ?? node.stage?.status ?? node.gate?.status;
+      const failed = FAILED_STATES.has(status) || status === 'rejected' || status === 'blocked';
+      const warning = WARNING_STATES.has(status) || status === 'awaiting_review' || (node.kind === 'gate' && status === 'pending');
+      const running = RUNNING_STATES.has(status) || status === 'in_progress';
       const queued = QUEUED_STATES.has(status);
+      const approved = status === 'approved' || status === 'completed';
       const catColor = colors.categories[node.kind] || colors.categories.text;
 
       labels.strokeStyle = rank
         ? colors.accentBorder
-        : (failed ? colors.fault : (warning ? colors.warning : (running ? colors.accentBorder : (queued ? colors.info : (node.kind === 'group' ? colors.groupBorder : colors.borderDefault)))));
+        : (failed ? colors.fault : (approved ? colors.success : (warning ? colors.warning : (running ? colors.accentBorder : (queued ? colors.info : (node.kind === 'group' ? colors.groupBorder : colors.borderDefault))))));
       labels.lineWidth = rank || running ? 1.8 : 1;
       labels.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
       if (controlIds?.has(node.id)) continue;

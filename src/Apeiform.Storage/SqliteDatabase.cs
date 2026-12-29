@@ -65,6 +65,13 @@ internal sealed class SqliteDatabase : IDisposable
         Check(Native.sqlite3_step(statement.Handle), Done);
     }
 
+    internal int ExecuteChanges(string sql, params object?[] values)
+    {
+        using var statement = Prepare(sql, values);
+        Check(Native.sqlite3_step(statement.Handle), Done);
+        return Native.sqlite3_changes(handle);
+    }
+
     internal List<T> Query<T>(string sql, Func<Statement, T> read, params object?[] values)
     {
         using var statement = Prepare(sql, values);
@@ -107,6 +114,7 @@ internal sealed class SqliteDatabase : IDisposable
                     string text => Native.sqlite3_bind_text(statementHandle, i + 1, text, -1, -1),
                     int number => Native.sqlite3_bind_int64(statementHandle, i + 1, number),
                     long number => Native.sqlite3_bind_int64(statementHandle, i + 1, number),
+                    double number => Native.sqlite3_bind_double(statementHandle, i + 1, number),
                     _ => throw new ArgumentException("Unsupported SQLite parameter type.")
                 };
                 Check(code);
@@ -152,6 +160,8 @@ internal sealed class SqliteDatabase : IDisposable
             ?? throw new ProjectException("project_corrupt", "The project database has an unexpected empty field.");
 
         internal long Integer(int ordinal) => Native.sqlite3_column_int64(Handle, ordinal);
+
+        internal double Real(int ordinal) => Native.sqlite3_column_double(Handle, ordinal);
 
         public void Dispose()
         {
@@ -207,6 +217,9 @@ internal sealed class SqliteDatabase : IDisposable
         internal static extern int sqlite3_bind_int64(nint statement, int index, long value);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int sqlite3_bind_double(nint statement, int index, double value);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int sqlite3_bind_text(nint statement, int index, [MarshalAs(UnmanagedType.LPUTF8Str)] string value, int length, nint destructor);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
@@ -219,7 +232,13 @@ internal sealed class SqliteDatabase : IDisposable
         internal static extern long sqlite3_column_int64(nint statement, int index);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern double sqlite3_column_double(nint statement, int index);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int sqlite3_get_autocommit(nint db);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int sqlite3_changes(nint db);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int sqlite3_finalize(nint statement);

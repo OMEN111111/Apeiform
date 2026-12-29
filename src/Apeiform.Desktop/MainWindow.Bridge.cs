@@ -266,6 +266,36 @@ internal sealed partial class MainWindow
                 return await CanvasCommand<AgentPollEventsRequest, AgentEventBatch>(call, request => request.ManifestPath);
             case "agents.sessions.permission":
                 return await CanvasCommand<AgentPermissionDecisionRequest, bool>(call, request => request.ManifestPath);
+            case "manifest.list":
+                return await CanvasCommand<ManifestListRequest, ManifestSummary[]>(call, request => request.ManifestPath);
+            case "manifest.get":
+                return await CanvasCommand<ManifestGetRequest, ManifestDocument>(call, request => request.ManifestPath);
+            case "manifest.create":
+                return await CanvasCommand<ManifestCreateRequest, ManifestDocument>(call, request => request.ManifestPath);
+            case "manifest.update":
+                return await CanvasCommand<ManifestUpdateRequest, ManifestDocument>(call, request => request.ManifestPath);
+            case "manifest.delete":
+                return await CanvasCommand<ManifestDeleteRequest, bool>(call, request => request.ManifestPath);
+            case "manifest.nextCode":
+                return await CanvasCommand<ManifestNextCodeRequest, ManifestNextCodeResult>(call, request => request.ManifestPath);
+            case "manifest.item.get":
+                return await CanvasCommand<ManifestItemGetRequest, ManifestItemDetail>(call, request => request.ManifestPath);
+            case "manifest.item.create":
+                return await CanvasCommand<ManifestItemCreateRequest, ManifestItem>(call, request => request.ManifestPath);
+            case "manifest.item.update":
+                return await CanvasCommand<ManifestItemUpdateRequest, ManifestItem>(call, request => request.ManifestPath);
+            case "manifest.item.delete":
+                return await CanvasCommand<ManifestItemDeleteRequest, ManifestItemDeleteResult>(call, request => request.ManifestPath);
+            case "manifest.item.decide":
+                return await CanvasCommand<ManifestItemDecideRequest, ManifestItem>(call, request => request.ManifestPath);
+            case "manifest.exportJson":
+                return await CanvasCommand<ManifestExportRequest, ManifestExportResult>(call, request => request.ManifestPath);
+            case "manifest.importJson":
+                return await CanvasCommand<ManifestImportRequest, ManifestImportResult>(call, request => request.ManifestPath);
+            case "manifest.gate.decide":
+                return await CanvasCommand<ManifestGateDecideRequest, ManifestGateDecideResult>(call, request => request.ManifestPath);
+            case "manifest.audit.list":
+                return await CanvasCommand<ManifestAuditListRequest, ManifestAuditEntry[]>(call, request => request.ManifestPath);
             case "service.status":
                 return await BackendCall<ServiceStatus>(call.Method);
             default:

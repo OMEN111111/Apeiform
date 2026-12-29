@@ -1,6 +1,6 @@
 # Apeiform
 
-Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流，以及内嵌式本机 Agent 会话窗口。`v0.6.4` 在 `v0.6.3` 会话面板 UI 之上打通 **Codex 渠道端到端对话**：通过官方 `codex app-server` JSON-RPC（`thread/start` / `thread/resume` / `turn/start` / `turn/interrupt` / `model/list`）实现会话续接、流式消息/思考/计划/工具调用事件、带 GUID + SHA-256 绑定与超时默认拒绝的命令/文件修改审批卡，以及真正生效的 **Plan / Ask / Auto-Safe 三档权限模式**（Codex 沙箱 + 审批策略 + Apeiform PermissionGate 裁决，持久化到会话）。
+Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流、内嵌式本机 Agent 会话窗口，以及模块化建模资产清单（Manifest）与生产阶段工作流节点。`v0.6.5` 在 `v0.6.4` 之上引入 **Manifest 一等公民数据模型、生产阶段节点、人工确认门与一键流程模板**：SQLite 无损升级至 Schema v7 持久化 A/B/M 资产条目（含自动编号与项目内唯一校验、修订号乐观并发、尺寸/枢轴/材质槽引用环路/来源与许可/依赖/Blender 预留变换/关联画布节点与路径安全校验）及追加式审计留痕（删除清单仍保留历史）；UI 通道由桌面端通过 stdin 注入一次性 32 字节随机密钥并在每帧以「单调序号 + HMAC-SHA256」证明身份（滑窗防重放永久拒绝过期旧序号），服务端严格按通道赋予 actor 并区分「UI 当前项目」与「Agent 显式授权项目」（本阶段无显式 Agent 授权机制，未认证通道默认 fail-closed 拒绝 `projects.open` 与全部 `manifest.*` 访问，正式授权将于 `v0.6.7` MCP 阶段接入）；审批绑定修订号与内容哈希防 TOCTOU，确认门原子联动画布与留痕并校验完整幂等请求摘要；画布遵循极简主界面原则，仅在既有「添加节点」菜单并入新节点与一键流程模板入口。
 
 ## 安装和使用
 

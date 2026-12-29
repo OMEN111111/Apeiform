@@ -120,6 +120,32 @@ export function extractNodeContext(node, assetsById, text) {
     const kf = node.keyframes || {};
     const filled = [kf.firstAssetId ? 'first' : null, kf.lastAssetId ? 'last' : null].filter(Boolean);
     summary = `keyframes=${filled.join(', ') || 'empty'}`;
+  } else if (kind === 'manifest') {
+    if (!title) title = text('node-manifest');
+    const ov = node._manifestOverview;
+    if (ov) {
+      const cats = ov.categoryCounts || {};
+      const parts = [
+        `items=${ov.totalItems ?? 0}`,
+        `A=${cats.A ?? 0}/B=${cats.B ?? 0}/M=${cats.M ?? 0}`,
+      ];
+      if (ov.pendingApprovalCount > 0) parts.push(`pendingApproval=${ov.pendingApprovalCount}`);
+      summary = truncateText(parts.join(', '), MAX_SUMMARY_CHARS);
+    } else {
+      summary = node.manifest?.manifestId ? `manifestId=${node.manifest.manifestId}` : 'unbound manifest';
+    }
+  } else if (kind === 'stage') {
+    const st = node.stage || {};
+    if (!title) title = text(`stage_${st.stageType || 'reference'}`);
+    const parts = [`stage=${st.stageType || 'reference'}`, `status=${st.status || 'pending'}`];
+    if (st.notes) parts.push(`notes=${truncateText(st.notes, 160)}`);
+    summary = truncateText(parts.join(', '), MAX_SUMMARY_CHARS);
+  } else if (kind === 'gate') {
+    const gt = node.gate || {};
+    if (!title) title = `${gt.gateCode || 'G4'} ${text('node-gate')}`;
+    const parts = [`gate=${gt.gateCode || 'G4'}`, `status=${gt.status || 'pending'}`];
+    if (gt.notes) parts.push(`notes=${truncateText(gt.notes, 160)}`);
+    summary = truncateText(parts.join(', '), MAX_SUMMARY_CHARS);
   } else if (kind === 'group') {
     if (!title) title = text('node-group');
     summary = `group (collapsed=${Boolean(node.collapsed)})`;
@@ -133,6 +159,36 @@ export function extractNodeContext(node, assetsById, text) {
     kind: truncateText(redactLocalText(String(kind)).replace(/[\[\]]/g, ' '), MAX_KIND_CHARS) || 'node',
     title: redactLocalText(title),
     summary: redactLocalText(summary),
+  };
+}
+
+export function extractManifestItemContext(item, manifestName = '') {
+  if (!item || !item.itemId) return null;
+  const dims = item.dimensions ? `${item.dimensions.length}x${item.dimensions.width}x${item.dimensions.height}${item.dimensions.unit || 'm'}` : '';
+  const pivot = item.pivot?.convention || 'bottom_center';
+  const route = item.source?.route || 'custom_modeling';
+  const lic = item.source?.licenseType ? `(${item.source.licenseType})` : '';
+  const deps = Array.isArray(item.dependsOnCodes) && item.dependsOnCodes.length ? `deps=[${item.dependsOnCodes.join(',')}]` : '';
+  const tr = item.transform?.position ? `pos=[${item.transform.position.join(',')}]` : '';
+  const pending = item.pendingApproval ? 'pendingApproval=true' : '';
+  const parts = [
+    manifestName ? `manifest=${truncateText(manifestName, 40)}` : '',
+    `cat=${item.category}`,
+    `status=${item.status}`,
+    dims ? `dim=${dims}` : '',
+    `pivot=${pivot}`,
+    `source=${route}${lic}`,
+    item.materialSlots?.length ? `matSlots=${item.materialSlots.length}` : '',
+    deps,
+    tr,
+    pending,
+    item.notes ? `notes=${truncateText(item.notes, 80)}` : '',
+  ].filter(Boolean);
+  return {
+    nodeId: `manifest-item:${String(item.itemId)}`,
+    kind: 'manifest-item',
+    title: truncateText(redactLocalText(`${item.code} ${item.name}`), MAX_TITLE_CHARS),
+    summary: truncateText(redactLocalText(parts.join(', ')), MAX_SUMMARY_CHARS),
   };
 }
 
@@ -172,6 +228,7 @@ export function createAgentPane({
   getCanvasId,
   getAssets,
   getSelectedNodes,
+  getManifestOverview,
   getPanelWidth,
   savePanelWidth,
   openDialog,
@@ -1729,7 +1786,10 @@ export function createAgentPane({
     for (const node of nodes) {
       if (attachedNodes.length >= MAX_ATTACHED_NODES) break;
       if (existingIds.has(node.id)) continue;
-      const item = extractNodeContext(node, assetsById, text);
+      const enriched = node.kind === 'manifest' && node.manifest?.manifestId
+        ? { ...node, _manifestOverview: getManifestOverview?.(node.manifest.manifestId) }
+        : node;
+      const item = extractNodeContext(enriched, assetsById, text);
       if (item) {
         attachedNodes.push(item);
         existingIds.add(item.nodeId);
@@ -1891,12 +1951,25 @@ export function createAgentPane({
   applyWidth(panelWidth);
   renderComposerState();
 
+  function attachManifestItems(items, manifestName = '') {
+    if (!Array.isArray(items) || !items.length) return;
+    const byKey = new Map(attachedNodes.map((n) => [n.nodeId, n]));
+    for (const item of items) {
+      const ctx = extractManifestItemContext(item, manifestName);
+      if (ctx) byKey.set(ctx.nodeId, ctx);
+    }
+    attachedNodes = [...byKey.values()].slice(0, MAX_ATTACHED_NODES);
+    renderContextChips();
+    if (!open) setOpen(true);
+  }
+
   return {
     isOpen: () => open,
     setOpen,
     toggle,
     applyWidth,
     refreshProviders,
+    attachManifestItems,
     onProjectChanged: () => {
       attachedNodes = [];
       activeTurnsBySession.clear();

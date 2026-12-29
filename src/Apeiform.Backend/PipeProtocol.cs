@@ -63,9 +63,49 @@ internal static class PipeProtocol
         await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
         return JsonSerializer.Deserialize<T>(bytes, Json) ?? throw new JsonException("An IPC object is required.");
     }
+    internal static string ComputeUiProof(byte[] uiAuthKey, int version, Guid requestId, long uiSequence, string method, JsonElement? payload)
+    {
+        byte[] payloadBytes = payload is JsonElement elem
+            ? JsonSerializer.SerializeToUtf8Bytes(elem, Json)
+            : [];
+        string payloadHash = Convert.ToHexStringLower(SHA256.HashData(payloadBytes));
+        byte[] canonical = Encoding.UTF8.GetBytes($"v{version}|{requestId:N}|{uiSequence}|{method}|{payloadHash}");
+        byte[] mac = HMACSHA256.HashData(uiAuthKey, canonical);
+        return Convert.ToBase64String(mac);
+    }
+
+    internal static bool VerifyUiProof(byte[]? uiAuthKey, WireRequest request)
+    {
+        if (uiAuthKey is not { Length: 32 } ||
+            string.IsNullOrWhiteSpace(request.UiProof) ||
+            request.RequestId == Guid.Empty ||
+            request.UiSequence is not long seq ||
+            seq <= 0)
+        {
+            return false;
+        }
+        byte[] provided;
+        try { provided = Convert.FromBase64String(request.UiProof); }
+        catch (FormatException) { return false; }
+        if (provided.Length != 32)
+            return false;
+        byte[] payloadBytes = request.Payload is JsonElement elem
+            ? JsonSerializer.SerializeToUtf8Bytes(elem, Json)
+            : [];
+        string payloadHash = Convert.ToHexStringLower(SHA256.HashData(payloadBytes));
+        byte[] canonical = Encoding.UTF8.GetBytes($"v{request.Version}|{request.RequestId:N}|{seq}|{request.Method}|{payloadHash}");
+        byte[] expected = HMACSHA256.HashData(uiAuthKey, canonical);
+        return CryptographicOperations.FixedTimeEquals(provided, expected);
+    }
 }
 
-internal sealed record WireRequest(int Version, Guid RequestId, string Method, JsonElement? Payload = null);
+internal sealed record WireRequest(
+    int Version,
+    Guid RequestId,
+    string Method,
+    JsonElement? Payload = null,
+    string? UiProof = null,
+    long? UiSequence = null);
 
 internal sealed record WireError(string Code, string Message, bool Retryable = false);
 

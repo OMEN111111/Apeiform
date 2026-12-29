@@ -10,7 +10,10 @@ public sealed partial class ProjectStore : IDisposable
     private const int LegacySchemaVersion = 1;
     private const int CanvasSchemaVersion = 2;
     private const int AssetRefSchemaVersion = 3;
-    private const int SchemaVersion = 4;
+    private const int AgentSchemaVersion = 4;
+    private const int ManifestV5SchemaVersion = 5;
+    private const int ManifestV6SchemaVersion = 6;
+    private const int SchemaVersion = 7;
     private const int ApplicationId = 0x41504549;
     private const string SystemDirectoryName = ".apeiform";
     private const string IndexName = "project.sqlite";
@@ -191,13 +194,14 @@ public sealed partial class ProjectStore : IDisposable
         WriteCanvas(new CanvasDocument(CanvasSchemaVersion, Guid.NewGuid(), 0, name, [], new CanvasGraph(new(0, 0, 1), [], [])), previous: null);
     }
 
-    private void WriteCanvas(CanvasDocument document, CanvasRow? previous)
+    private void WriteCanvas(CanvasDocument document, CanvasRow? previous, PendingGateAudit? gateAudit = null)
     {
         var payload = System.Text.Encoding.UTF8.GetString(Encode(document));
-        var intent = new CanvasIntent(document.CanvasId, previous?.Revision ?? -1, previous?.Sha, StoragePaths.Digest(System.Text.Encoding.UTF8.GetBytes(payload)), payload);
+        string? auditJson = gateAudit is null ? null : JsonSerializer.Serialize(gateAudit, Json);
+        var intent = new CanvasIntent(document.CanvasId, previous?.Revision ?? -1, previous?.Sha, StoragePaths.Digest(System.Text.Encoding.UTF8.GetBytes(payload)), payload, auditJson);
         database.Transaction(() => database.Execute(
-            "INSERT INTO canvas_intent(id, previous_revision, previous_sha, next_sha, document) VALUES(?, ?, ?, ?, ?)",
-            Id(intent.Id), intent.PreviousRevision, intent.PreviousSha, intent.NextSha, intent.Document));
+            "INSERT INTO canvas_intent(id, previous_revision, previous_sha, next_sha, document, audit_json) VALUES(?, ?, ?, ?, ?, ?)",
+            Id(intent.Id), intent.PreviousRevision, intent.PreviousSha, intent.NextSha, intent.Document, intent.AuditJson));
         ApplyCanvasIntent(intent, retryableSave: true);
     }
 
@@ -255,6 +259,12 @@ public sealed partial class ProjectStore : IDisposable
             database.Execute("DELETE FROM canvas_ref WHERE canvas_id=?", Id(intent.Id));
             for (var index = 0; index < document.AssetIds.Length; index++)
                 database.Execute("INSERT INTO canvas_ref(canvas_id, position, asset_id) VALUES(?, ?, ?)", Id(intent.Id), index, Id(document.AssetIds[index]));
+            if (!string.IsNullOrWhiteSpace(intent.AuditJson))
+            {
+                PendingGateAudit? pendingAudit = JsonSerializer.Deserialize<PendingGateAudit>(intent.AuditJson, Json);
+                if (pendingAudit is not null)
+                    InsertAuditRowIdempotent(pendingAudit);
+            }
             database.Execute("DELETE FROM canvas_intent WHERE id=?", Id(intent.Id));
         });
     }
@@ -299,8 +309,8 @@ public sealed partial class ProjectStore : IDisposable
 
     private void Recover()
     {
-        foreach (var intent in database.Query("SELECT id, previous_revision, previous_sha, next_sha, document FROM canvas_intent ORDER BY rowid",
-            row => new CanvasIntent(ReadId(row.Text(0)), row.Integer(1), row.TextOrNull(2), row.Text(3), row.Text(4))))
+        foreach (var intent in database.Query("SELECT id, previous_revision, previous_sha, next_sha, document, audit_json FROM canvas_intent ORDER BY rowid",
+            row => new CanvasIntent(ReadId(row.Text(0)), row.Integer(1), row.TextOrNull(2), row.Text(3), row.Text(4), row.TextOrNull(5))))
         {
             ApplyCanvasIntent(intent, retryableSave: false);
         }
@@ -355,7 +365,7 @@ public sealed partial class ProjectStore : IDisposable
                 ) STRICT;
                 CREATE TABLE canvas_intent(
                     id TEXT PRIMARY KEY, previous_revision INTEGER NOT NULL, previous_sha TEXT,
-                    next_sha TEXT NOT NULL, document TEXT NOT NULL
+                    next_sha TEXT NOT NULL, document TEXT NOT NULL, audit_json TEXT
                 ) STRICT;
                 CREATE TABLE asset_intent(
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, relative_path TEXT NOT NULL UNIQUE,
@@ -366,6 +376,7 @@ public sealed partial class ProjectStore : IDisposable
             database.Execute("INSERT INTO project(id, name) VALUES(?, ?)", Id(manifest.ProjectId), manifest.Name);
             CreateTaskTables(database);
             CreateAgentTables(database);
+            CreateManifestTables(database);
         });
     }
 
@@ -374,7 +385,7 @@ public sealed partial class ProjectStore : IDisposable
     private static void CheckDatabase(SqliteDatabase database, Manifest manifest)
     {
         var version = ReadPragma(database, "PRAGMA user_version");
-        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or AssetRefSchemaVersion or SchemaVersion))
+        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or AssetRefSchemaVersion or AgentSchemaVersion or ManifestV5SchemaVersion or ManifestV6SchemaVersion or SchemaVersion))
             throw new ProjectException("unsupported_schema", "This project index version is unsupported. Its files were preserved.");
         if (ReadPragma(database, "PRAGMA application_id") != ApplicationId ||
             database.Query("SELECT name FROM project WHERE id=?", row => row.Text(0), Id(manifest.ProjectId)).SingleOrDefault() != manifest.Name)
@@ -389,15 +400,26 @@ public sealed partial class ProjectStore : IDisposable
         bool needsVersionUpgrade = version != SchemaVersion;
         bool needsAssetColumn = !HasColumn(database, "asset", "external_path");
         bool needsIntentColumn = !HasColumn(database, "asset_intent", "external_path");
+        bool needsCanvasIntentAuditColumn = !HasColumn(database, "canvas_intent", "audit_json");
         bool needsAgentTables = !HasTable(database, "agent_session") || !HasTable(database, "agent_message");
-        if (!needsVersionUpgrade && !needsAssetColumn && !needsIntentColumn && !needsAgentTables)
+        bool needsManifestTables = !HasTable(database, "modular_manifest") || !HasTable(database, "manifest_item") || !HasTable(database, "manifest_audit_log");
+        bool needsItemRevision = HasTable(database, "manifest_item") && !HasColumn(database, "manifest_item", "revision");
+        bool needsAuditAppendOnly = HasTable(database, "manifest_audit_log") && !HasColumn(database, "manifest_audit_log", "manifest_name_snapshot");
+        bool needsAuditRequestDigest = HasTable(database, "manifest_audit_log") && !needsAuditAppendOnly && !HasColumn(database, "manifest_audit_log", "request_digest");
+        if (!needsVersionUpgrade && !needsAssetColumn && !needsIntentColumn && !needsCanvasIntentAuditColumn &&
+            !needsAgentTables && !needsManifestTables && !needsItemRevision && !needsAuditAppendOnly && !needsAuditRequestDigest)
             return;
         database.Transaction(() =>
         {
             if (version == LegacySchemaVersion) CreateTaskTables(database);
             if (needsAssetColumn) database.Execute("ALTER TABLE asset ADD COLUMN external_path TEXT");
             if (needsIntentColumn) database.Execute("ALTER TABLE asset_intent ADD COLUMN external_path TEXT");
+            if (needsCanvasIntentAuditColumn) database.Execute("ALTER TABLE canvas_intent ADD COLUMN audit_json TEXT");
             if (needsAgentTables) CreateAgentTables(database);
+            if (needsManifestTables) CreateManifestTables(database);
+            if (needsItemRevision) database.Execute("ALTER TABLE manifest_item ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
+            if (needsAuditAppendOnly) MigrateAuditLogToAppendOnly(database);
+            if (needsAuditRequestDigest) database.Execute("ALTER TABLE manifest_audit_log ADD COLUMN request_digest TEXT");
             if (needsVersionUpgrade) database.Execute($"PRAGMA user_version={SchemaVersion}");
         });
     }
@@ -510,7 +532,7 @@ public sealed partial class ProjectStore : IDisposable
 
     private sealed record CanvasRow(Guid Id, long Revision, string Sha);
 
-    private sealed record CanvasIntent(Guid Id, long PreviousRevision, string? PreviousSha, string NextSha, string Document);
+    private sealed record CanvasIntent(Guid Id, long PreviousRevision, string? PreviousSha, string NextSha, string Document, string? AuditJson = null);
 
     private static bool IsCanvasSchemaSupported(CanvasDocument document) =>
         document.SchemaVersion == LegacySchemaVersion && document.Graph is null ||

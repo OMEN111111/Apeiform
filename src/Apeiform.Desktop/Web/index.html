@@ -358,6 +358,64 @@
                   <button type="button" class="quiet" data-node-control="audio-mute" data-label="mute">🔊</button>
                 </div>
               </div>
+              <div data-node-control="manifest-fields" class="mf-card-body" hidden>
+                <div class="mf-card-stats">
+                  <strong data-node-control="manifest-total">0</strong>
+                  <span data-node-control="manifest-cats" class="mf-mono subtle">A:0 · B:0 · M:0</span>
+                </div>
+                <div data-node-control="manifest-pending" class="mf-pending-pill" hidden></div>
+                <div data-node-control="manifest-dist" class="mf-card-dist"></div>
+                <div data-node-control="manifest-preview" class="mf-card-preview" hidden></div>
+                <div class="mf-card-actions">
+                  <button type="button" class="primary mf-card-btn" data-node-control="manifest-open-btn" data-i18n="manifestOpenEditor"></button>
+                </div>
+              </div>
+              <div data-node-control="stage-fields" class="stage-card-body" hidden>
+                <div class="stage-card-row">
+                  <select data-node-control="stage-type" data-label="stageTypeLabel">
+                    <option value="reference" data-i18n="stage_reference"></option>
+                    <option value="concept" data-i18n="stage_concept"></option>
+                    <option value="orthographic" data-i18n="stage_orthographic"></option>
+                    <option value="modular_split" data-i18n="stage_modular_split"></option>
+                    <option value="asset_production" data-i18n="stage_asset_production"></option>
+                    <option value="material" data-i18n="stage_material"></option>
+                    <option value="assembly_preview" data-i18n="stage_assembly_preview"></option>
+                  </select>
+                </div>
+                <div class="stage-card-row">
+                  <select data-node-control="stage-status" data-label="stageStatusLabel">
+                    <option value="pending" data-i18n="stageStatus_pending"></option>
+                    <option value="in_progress" data-i18n="stageStatus_in_progress"></option>
+                    <option value="awaiting_review" data-i18n="stageStatus_awaiting_review"></option>
+                    <option value="completed" data-i18n="stageStatus_completed"></option>
+                    <option value="blocked" data-i18n="stageStatus_blocked"></option>
+                  </select>
+                  <span data-node-control="stage-status-pill" class="stage-status-pill"></span>
+                </div>
+                <textarea data-node-control="stage-notes" class="stage-notes-input" rows="2" maxlength="500" data-placeholder="stageNotesPlaceholder"></textarea>
+              </div>
+              <div data-node-control="gate-fields" class="gate-card-body" hidden>
+                <div class="gate-card-top">
+                  <select data-node-control="gate-code" data-label="gateCodeLabel">
+                    <option value="G1">G1 · 参考锚定</option>
+                    <option value="G2">G2 · 概念定稿</option>
+                    <option value="G3">G3 · 三视图审核</option>
+                    <option value="G4">G4 · 清单审批</option>
+                    <option value="G5">G5 · 生成审批</option>
+                    <option value="G6">G6 · 单模块质检</option>
+                    <option value="G7">G7 · 拼装确认</option>
+                    <option value="G8">G8 · 验收导出</option>
+                  </select>
+                  <span data-node-control="gate-status-pill" class="gate-status-pill"></span>
+                </div>
+                <p data-node-control="gate-last-meta" class="gate-last-meta subtle mf-mono" hidden></p>
+                <textarea data-node-control="gate-notes" class="gate-notes-input" rows="2" maxlength="500" data-placeholder="gateNotesPlaceholder"></textarea>
+                <div class="gate-card-actions">
+                  <button type="button" class="primary gate-btn" data-node-control="gate-approve-btn" data-i18n="gateApprove"></button>
+                  <button type="button" class="danger gate-btn" data-node-control="gate-reject-btn" data-i18n="gateReject"></button>
+                  <button type="button" class="quiet gate-btn" data-node-control="gate-history-btn" data-i18n="gateHistoryBtn"></button>
+                </div>
+              </div>
               <p data-node-control="error" class="issue" role="status" hidden></p>
             </div>
             <span data-node-control="resize" aria-hidden="true" hidden></span>
@@ -372,6 +430,11 @@
           <button type="button" class="quiet" data-add-kind="multiview-gen" data-i18n="generator-multiview"></button>
           <button type="button" class="quiet" data-add-kind="model" data-i18n="generator-model"></button>
           <button type="button" class="quiet" data-add-kind="video" data-i18n="generator-video"></button>
+          <div class="context-divider"></div>
+          <button type="button" class="quiet" data-add-kind="manifest" data-i18n="node-manifest"></button>
+          <button type="button" class="quiet" data-add-kind="stage" data-i18n="node-stage"></button>
+          <button type="button" class="quiet" data-add-kind="gate" data-i18n="node-gate"></button>
+          <button type="button" class="quiet node-picker-template-btn" id="add-workflow-template" data-i18n="createWorkflowTemplate"></button>
           <section id="registered-workflows" class="registered-workflows" hidden>
             <h2 data-i18n="registeredWorkflows"></h2>
             <div id="registered-workflow-list"></div>
@@ -1545,6 +1608,282 @@
     <div class="dialog-actions">
       <button type="button" class="quiet" data-dismiss="agent-delete-dialog" data-i18n="cancel"></button>
       <button id="agent-delete-confirm" type="button" class="danger" data-i18n="agentDeleteSessionConfirm"></button>
+    </div>
+  </dialog>
+
+  <dialog id="manifest-dialog" class="manifest-dialog">
+    <header class="mf-dialog-header">
+      <div class="mf-header-left">
+        <span class="mf-badge-title" data-i18n="node-manifest"></span>
+        <input id="mf-name-input" class="mf-title-input" maxlength="100" autocomplete="off" data-label="manifestName">
+        <label class="mf-inline-field"><span data-i18n="manifestGridUnit"></span><input id="mf-grid-input" type="number" step="0.05" min="0.01" max="100" class="mf-grid-input"></label>
+        <label class="mf-inline-field"><span data-i18n="manifestCoordPreset"></span><select id="mf-preset-select"><option value="blender">Blender (Z-up)</option><option value="apeiform">Apeiform (Y-up)</option></select></label>
+        <button id="mf-save-meta-btn" type="button" class="secondary mf-sm-btn" data-i18n="save"></button>
+      </div>
+      <div class="mf-header-actions">
+        <button id="mf-export-btn" type="button" class="quiet mf-sm-btn" data-i18n="manifestExportBtn"></button>
+        <button id="mf-import-open-btn" type="button" class="quiet mf-sm-btn" data-i18n="manifestImportBtn"></button>
+        <button id="mf-audit-toggle-btn" type="button" class="quiet mf-sm-btn" aria-pressed="false" data-i18n="manifestAuditBtn"></button>
+        <button type="button" class="quiet mf-sm-btn" data-dismiss="manifest-dialog" data-label="close">×</button>
+      </div>
+    </header>
+
+    <div id="mf-summary-bar" class="mf-summary-bar"></div>
+
+    <div class="mf-workbench">
+      <section class="mf-list-pane">
+        <div class="mf-list-toolbar">
+          <input id="mf-search" type="search" data-placeholder="manifestSearchPlaceholder" autocomplete="off">
+          <div class="mf-filter-row">
+            <select id="mf-filter-cat" data-label="manifestCategory">
+              <option value="all" data-i18n="assetKindAll"></option>
+              <option value="A">A · 主结构</option>
+              <option value="B">B · 次构件</option>
+              <option value="M">M · 道具/材质</option>
+            </select>
+            <select id="mf-filter-status" data-label="manifestStatus">
+              <option value="all" data-i18n="assetKindAll"></option>
+              <option value="planned" data-i18n="manifestSt_planned"></option>
+              <option value="concept" data-i18n="manifestSt_concept"></option>
+              <option value="orthographic" data-i18n="manifestSt_orthographic"></option>
+              <option value="generating" data-i18n="manifestSt_generating"></option>
+              <option value="modeling" data-i18n="manifestSt_modeling"></option>
+              <option value="review" data-i18n="manifestSt_review"></option>
+              <option value="approved" data-i18n="manifestSt_approved"></option>
+              <option value="assembled" data-i18n="manifestSt_assembled"></option>
+              <option value="exported" data-i18n="manifestSt_exported"></option>
+            </select>
+          </div>
+          <div class="mf-list-actions">
+            <button id="mf-add-item-btn" type="button" class="primary mf-sm-btn" data-i18n="manifestAddItem"></button>
+            <button id="mf-attach-agent-btn" type="button" class="secondary mf-sm-btn" disabled data-i18n="manifestAttachToAgent"></button>
+          </div>
+        </div>
+        <div id="mf-item-list" class="mf-item-list"></div>
+        <p id="mf-item-list-empty" class="subtle mf-empty-hint" data-i18n="manifestListEmpty"></p>
+      </section>
+
+      <section class="mf-detail-pane">
+        <div id="mf-detail-empty" class="mf-detail-empty">
+          <p class="subtle" data-i18n="manifestSelectOrCreate"></p>
+        </div>
+
+        <form id="mf-detail-form" class="mf-detail-form" hidden>
+          <div class="mf-detail-header">
+            <h3 id="mf-detail-heading"></h3>
+          </div>
+
+          <div id="mf-pending-banner" class="mf-pending-banner" hidden>
+            <p id="mf-pending-text"></p>
+            <div class="mf-pending-actions">
+              <button id="mf-item-approve-btn" type="button" class="primary mf-sm-btn" data-i18n="manifestApproveItem"></button>
+              <button id="mf-item-reject-btn" type="button" class="danger mf-sm-btn" data-i18n="manifestRejectItem"></button>
+            </div>
+          </div>
+
+          <p id="mf-detail-error" class="issue" role="alert" hidden></p>
+
+          <fieldset class="mf-section">
+            <legend data-i18n="manifestSecBasic"></legend>
+            <div class="mf-grid-3">
+              <label class="field"><span data-i18n="manifestCategory"></span>
+                <select id="mf-f-category">
+                  <option value="A">A · 主结构 (Architecture)</option>
+                  <option value="B">B · 次构件 (Building Detail)</option>
+                  <option value="M">M · 道具/材质 (Modular Prop/Mat)</option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="manifestCode"></span>
+                <div class="mf-code-row">
+                  <input id="mf-f-code" class="mf-mono" maxlength="8" placeholder="A01" autocomplete="off">
+                  <button id="mf-f-autocode-btn" type="button" class="quiet mf-sm-btn" data-i18n="manifestAutoCode"></button>
+                </div>
+              </label>
+              <label class="field"><span data-i18n="manifestStatus"></span>
+                <select id="mf-f-status">
+                  <option value="planned" data-i18n="manifestSt_planned"></option>
+                  <option value="concept" data-i18n="manifestSt_concept"></option>
+                  <option value="orthographic" data-i18n="manifestSt_orthographic"></option>
+                  <option value="generating" data-i18n="manifestSt_generating"></option>
+                  <option value="modeling" data-i18n="manifestSt_modeling"></option>
+                  <option value="review" data-i18n="manifestSt_review"></option>
+                  <option value="approved" data-i18n="manifestSt_approved"></option>
+                  <option value="assembled" data-i18n="manifestSt_assembled"></option>
+                  <option value="exported" data-i18n="manifestSt_exported"></option>
+                </select>
+              </label>
+            </div>
+            <div class="mf-grid-2">
+              <label class="field"><span data-i18n="manifestItemName"></span><input id="mf-f-name" maxlength="120" required autocomplete="off"></label>
+              <label class="field"><span data-i18n="manifestSubCategory"></span><input id="mf-f-subcat" maxlength="80" placeholder="wall_bay / window_frame / prop" autocomplete="off"></label>
+            </div>
+          </fieldset>
+
+          <fieldset class="mf-section">
+            <legend data-i18n="manifestSecGeom"></legend>
+            <div class="mf-grid-4">
+              <label class="field"><span data-i18n="manifestLength"></span><input id="mf-f-len" class="mf-mono" type="number" step="0.01" min="0.001" required></label>
+              <label class="field"><span data-i18n="manifestWidth"></span><input id="mf-f-wid" class="mf-mono" type="number" step="0.01" min="0.001" required></label>
+              <label class="field"><span data-i18n="manifestHeight"></span><input id="mf-f-hei" class="mf-mono" type="number" step="0.01" min="0.001" required></label>
+              <label class="field"><span data-i18n="manifestUnit"></span>
+                <select id="mf-f-unit">
+                  <option value="m">m (米)</option>
+                  <option value="cm">cm (厘米)</option>
+                  <option value="mm">mm (毫米)</option>
+                </select>
+              </label>
+            </div>
+            <div class="mf-grid-4">
+              <label class="field"><span data-i18n="manifestPivotConv"></span>
+                <select id="mf-f-pivot-conv">
+                  <option value="bottom_center" data-i18n="pivot_bottom_center"></option>
+                  <option value="bottom_left_back" data-i18n="pivot_bottom_left_back"></option>
+                  <option value="center" data-i18n="pivot_center"></option>
+                  <option value="origin" data-i18n="pivot_origin"></option>
+                  <option value="custom" data-i18n="pivot_custom"></option>
+                </select>
+              </label>
+              <label class="field"><span>Pivot X</span><input id="mf-f-pivot-x" class="mf-mono" type="number" step="0.01"></label>
+              <label class="field"><span>Pivot Y</span><input id="mf-f-pivot-y" class="mf-mono" type="number" step="0.01"></label>
+              <label class="field"><span>Pivot Z</span><input id="mf-f-pivot-z" class="mf-mono" type="number" step="0.01"></label>
+            </div>
+          </fieldset>
+
+          <fieldset class="mf-section">
+            <legend data-i18n="manifestSecSource"></legend>
+            <div class="mf-grid-2">
+              <label class="field"><span data-i18n="manifestSourceRoute"></span>
+                <select id="mf-f-route">
+                  <option value="local_library" data-i18n="manifestRoute_local_library"></option>
+                  <option value="online" data-i18n="manifestRoute_online"></option>
+                  <option value="cc0" data-i18n="manifestRoute_cc0"></option>
+                  <option value="custom_modeling" data-i18n="manifestRoute_custom_modeling"></option>
+                  <option value="image_to_3d" data-i18n="manifestRoute_image_to_3d"></option>
+                </select>
+              </label>
+              <label class="field"><span data-i18n="manifestOriginNote"></span><input id="mf-f-origin-note" maxlength="200" autocomplete="off"></label>
+            </div>
+            <p id="mf-f-license-hint" class="mf-license-hint" hidden></p>
+            <div class="mf-grid-2">
+              <label class="field"><span data-i18n="manifestLicenseType"></span><input id="mf-f-license-type" maxlength="100" placeholder="CC0-1.0 / CC-BY-4.0 / project-original" autocomplete="off"></label>
+              <label class="field"><span data-i18n="manifestAuthor"></span><input id="mf-f-author" maxlength="100" autocomplete="off"></label>
+              <label class="field"><span data-i18n="manifestSourceUrl"></span><input id="mf-f-source-url" class="mf-mono" maxlength="512" placeholder="https://..." autocomplete="off"></label>
+              <label class="field"><span data-i18n="manifestLicenseUrl"></span><input id="mf-f-license-url" class="mf-mono" maxlength="512" placeholder="https://..." autocomplete="off"></label>
+            </div>
+          </fieldset>
+
+          <fieldset class="mf-section">
+            <legend class="mf-legend-row">
+              <span data-i18n="manifestSecMaterials"></span>
+              <button id="mf-mat-slot-add" type="button" class="quiet mf-sm-btn" data-i18n="manifestAddMatSlot"></button>
+            </legend>
+            <div id="mf-mat-slots-list" class="mf-slots-list"></div>
+          </fieldset>
+
+          <fieldset class="mf-section">
+            <legend data-i18n="manifestSecDeps"></legend>
+            <label class="field"><span data-i18n="manifestDependsOn"></span>
+              <input id="mf-f-deps" class="mf-mono" placeholder="M01, M02" autocomplete="off">
+            </label>
+            <p id="mf-f-deps-help" class="subtle mf-mono"></p>
+            <p id="mf-f-dependents-note" class="mf-warn-note" hidden></p>
+          </fieldset>
+
+          <fieldset class="mf-section">
+            <legend data-i18n="manifestSecTransform"></legend>
+            <div class="mf-vec-grid">
+              <span class="mf-vec-label" data-i18n="manifestPos"></span>
+              <input id="mf-f-pos-x" class="mf-mono" type="number" step="0.05" placeholder="X">
+              <input id="mf-f-pos-y" class="mf-mono" type="number" step="0.05" placeholder="Y">
+              <input id="mf-f-pos-z" class="mf-mono" type="number" step="0.05" placeholder="Z">
+              <span class="mf-vec-label" data-i18n="manifestRot"></span>
+              <input id="mf-f-rot-x" class="mf-mono" type="number" step="1" placeholder="RX">
+              <input id="mf-f-rot-y" class="mf-mono" type="number" step="1" placeholder="RY">
+              <input id="mf-f-rot-z" class="mf-mono" type="number" step="1" placeholder="RZ">
+              <span class="mf-vec-label" data-i18n="manifestScale"></span>
+              <input id="mf-f-scl-x" class="mf-mono" type="number" step="0.05" min="0.001" placeholder="SX">
+              <input id="mf-f-scl-y" class="mf-mono" type="number" step="0.05" min="0.001" placeholder="SY">
+              <input id="mf-f-scl-z" class="mf-mono" type="number" step="0.05" min="0.001" placeholder="SZ">
+            </div>
+          </fieldset>
+
+          <fieldset class="mf-section">
+            <legend data-i18n="manifestSecLinks"></legend>
+            <div class="mf-grid-2">
+              <label class="field"><span data-i18n="manifestLinkedAsset"></span><select id="mf-f-asset"></select></label>
+              <label class="field"><span data-i18n="manifestLinkedNodes"></span><input id="mf-f-linked-nodes" class="mf-mono" placeholder="UUID, ..." autocomplete="off"></label>
+            </div>
+            <label class="field"><span data-i18n="manifestFileRefs"></span><textarea id="mf-f-file-refs" class="mf-mono" rows="2" placeholder=".apeiform/mcp-work/modules/A01/A01.blend"></textarea></label>
+            <label class="field"><span data-i18n="manifestNotes"></span><textarea id="mf-f-notes" rows="2" maxlength="2000"></textarea></label>
+          </fieldset>
+
+          <footer class="mf-detail-footer">
+            <button id="mf-detail-delete-btn" type="button" class="danger mf-sm-btn" data-i18n="manifestDeleteItem"></button>
+            <div class="grow"></div>
+            <button id="mf-detail-attach-btn" type="button" class="secondary mf-sm-btn" data-i18n="manifestAttachThisToAgent"></button>
+            <button id="mf-detail-save-btn" type="submit" class="primary mf-sm-btn" data-i18n="manifestSaveItemBtn"></button>
+          </footer>
+        </form>
+      </section>
+
+      <aside id="mf-audit-panel" class="mf-audit-panel" hidden>
+        <h3 data-i18n="manifestAuditTitle"></h3>
+        <div id="mf-audit-list" class="mf-audit-list"></div>
+      </aside>
+    </div>
+  </dialog>
+
+  <dialog id="manifest-delete-dialog">
+    <h2 data-i18n="manifestDeleteTitle"></h2>
+    <p><strong id="mfd-item-label"></strong></p>
+    <p id="mfd-deps-warn" class="image-warning" hidden></p>
+    <ul id="mfd-deps-list" class="delete-ref-list" hidden></ul>
+    <label id="mfd-detach-row" class="check-label" hidden>
+      <input id="mfd-detach-check" type="checkbox">
+      <span data-i18n="manifestDeleteDetachConfirm"></span>
+    </label>
+    <p id="mfd-error" class="issue" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="manifest-delete-dialog" data-i18n="cancel"></button>
+      <button id="mfd-confirm-btn" type="button" class="danger" data-i18n="manifestDeleteConfirmBtn"></button>
+    </div>
+  </dialog>
+
+  <dialog id="manifest-import-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 id="mfio-title"></h2>
+      <button type="button" class="quiet" data-dismiss="manifest-import-dialog" data-label="close">×</button>
+    </header>
+    <div id="mfio-strategy-wrap" class="mf-io-controls">
+      <label class="field"><span data-i18n="manifestImportStrategy"></span>
+        <select id="mfio-strategy">
+          <option value="reject" data-i18n="manifestConflictReject"></option>
+          <option value="skip" data-i18n="manifestConflictSkip"></option>
+          <option value="overwrite" data-i18n="manifestConflictOverwrite"></option>
+          <option value="rename" data-i18n="manifestConflictRename"></option>
+        </select>
+      </label>
+      <input id="mfio-file-input" type="file" accept=".json,application/json" hidden>
+      <button id="mfio-file-btn" type="button" class="secondary mf-sm-btn" data-i18n="manifestPickJsonFile"></button>
+    </div>
+    <textarea id="mfio-json" class="mf-io-textarea mf-mono" rows="14" spellcheck="false"></textarea>
+    <p id="mfio-error" class="issue" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="manifest-import-dialog" data-i18n="close"></button>
+      <button id="mfio-copy-btn" type="button" class="secondary" data-i18n="agentCopyCode" hidden></button>
+      <button id="mfio-download-btn" type="button" class="primary" data-i18n="manifestDownloadJson" hidden></button>
+      <button id="mfio-run-import-btn" type="button" class="primary" data-i18n="manifestRunImport" hidden></button>
+    </div>
+  </dialog>
+
+  <dialog id="gate-history-dialog" class="image-dialog">
+    <header class="channel-header">
+      <div><h2 id="gh-title"></h2><p id="gh-meta" class="subtle"></p></div>
+      <button type="button" class="quiet" data-dismiss="gate-history-dialog" data-label="close">×</button>
+    </header>
+    <div id="gh-list" class="mf-audit-list"></div>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="gate-history-dialog" data-i18n="close"></button>
     </div>
   </dialog>
 </body>

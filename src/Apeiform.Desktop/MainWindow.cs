@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Apeiform.Backend;
 using Apeiform.Contracts;
@@ -21,6 +22,7 @@ internal sealed partial class MainWindow : Form
     private readonly Preferences preferences;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim connectGate = new(1);
+    private readonly byte[] uiChannelKey = RandomNumberGenerator.GetBytes(32);
     private readonly HashSet<string> openable = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> authorizedDropPaths = new(StringComparer.OrdinalIgnoreCase);
     private BackendClient? backend;
@@ -31,6 +33,7 @@ internal sealed partial class MainWindow : Form
     private bool? closeRequest;
     private bool allowClose;
     private bool reloading;
+    private bool uiAuthUnavailableShown;
 
     public MainWindow(LaunchOptions launch)
     {
@@ -144,6 +147,22 @@ internal sealed partial class MainWindow : Form
         }
         catch (BackendException error)
         {
+            if (error.Code == "ui-auth-unavailable")
+            {
+                PostError(call.Id, error.Code, error.Message, error.Retryable);
+                if (!uiAuthUnavailableShown)
+                {
+                    uiAuthUnavailableShown = true;
+                    MessageBox.Show(this, NativeText(
+                        "正在运行的 Apeiform 后台服务未启用桌面认证。请退出旧后台服务（service 模式）后重新打开 Apeiform。",
+                        "The running Apeiform background service does not have desktop authentication enabled. Exit the old background service (service mode), then reopen Apeiform."),
+                        "Apeiform", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    allowClose = true;
+                    if (!IsDisposed)
+                        BeginInvoke(Close);
+                }
+                return;
+            }
             PostError(call.Id, error.Code, error.Message, error.Retryable);
         }
         catch (Exception error) when (error is ArgumentException or JsonException)
@@ -182,7 +201,7 @@ internal sealed partial class MainWindow : Form
         {
             if (backend is null)
             {
-                backend = await BackendClient.ConnectAsync(launch.DataDirectory, StartService, lifetime.Token);
+                backend = await BackendClient.ConnectAsync(launch.DataDirectory, StartService, lifetime.Token, uiChannelKey);
                 StartTaskObservation();
             }
             return backend;
@@ -196,13 +215,23 @@ internal sealed partial class MainWindow : Form
     private void StartService()
     {
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Unknown executable path.");
-        var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardInput = true,
+        };
         if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
         start.ArgumentList.Add("--service");
         start.ArgumentList.Add("--data-dir");
         start.ArgumentList.Add(launch.DataDirectory);
+        start.ArgumentList.Add("--ui-auth-stdin");
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Apeiform service.");
+        process.StandardInput.WriteLine(Convert.ToBase64String(uiChannelKey));
+        process.StandardInput.Flush();
+        process.StandardInput.Close();
     }
 
     private void UpdateTray()

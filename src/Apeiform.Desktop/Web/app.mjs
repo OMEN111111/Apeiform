@@ -16,6 +16,8 @@ import { createVideoTools } from './video-tools.mjs';
 import { resolveWorkflowSlots } from './workflow-utils.mjs';
 import { initDialogWindows, prepareDialogWindow } from './dialog-window.mjs';
 import { createAgentPane } from './agent-pane.mjs';
+import { createManifestPane } from './manifest-pane.mjs';
+import { buildModularWorkflowTemplate } from './workflow-template.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
@@ -128,7 +130,30 @@ const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: p
     if (!canEdit()) return;
     void run(() => handleDropFilesToKeyframeSlot(kfNodeId, slotKey, files));
   },
-  onClearKeyframeSlot: clearKeyframeSlot });
+  onClearKeyframeSlot: clearKeyframeSlot,
+  getManifestOverview: (manifestId) => manifestPane.getOverview(manifestId),
+  onOpenManifest: (node) => void handleOpenManifestNode(node),
+  onGateDecide: (node, decision, note) => void handleGateDecide(node, decision, note),
+  onOpenGateHistory: (node) => void manifestPane.openGateHistory(node) });
+
+const manifestPane = createManifestPane({
+  byId,
+  text: t,
+  element,
+  call,
+  getProject: () => state.project,
+  getCanvasId: () => state.selectedCanvas,
+  getAssets: () => state.assetsById,
+  openDialog,
+  showNotice: (msg, kind = 'info') => {
+    if (kind === 'error') delete byId('notice').dataset.kind;
+    else byId('notice').dataset.kind = kind;
+    byId('notice-message').textContent = msg;
+    byId('notice').hidden = false;
+  },
+  onManifestChanged: () => refreshNodes(),
+  onAttachItemsToAgent: (items, manifestName) => agentPane.attachManifestItems(items, manifestName),
+});
 
 const agentPane = createAgentPane({
   byId,
@@ -139,6 +164,7 @@ const agentPane = createAgentPane({
   getCanvasId: () => state.selectedCanvas,
   getAssets: () => state.assetsById,
   getSelectedNodes: () => chosenNodes,
+  getManifestOverview: (manifestId) => manifestPane.getOverview(manifestId),
   getPanelWidth: () => state.settings.agentPanelWidth,
   savePanelWidth: async (width) => {
     state.settings = { ...state.settings, agentPanelWidth: width };
@@ -216,6 +242,81 @@ function handleAudioToolAction(action, node) {
   if (!node) return;
   if (action === 'aud-inspect') void videoTools.openAudioInspector(node);
   else if (action === 'aud-convert') { if (canEdit()) videoTools.openMediaConvert(node, null, 'convert'); }
+}
+
+async function handleOpenManifestNode(node) {
+  if (!state.project || !node) return;
+  try {
+    let manifestId = node.manifest?.manifestId ?? null;
+    if (!manifestId) {
+      const existingCount = manifestPane.listCached().length;
+      const defaultTitle = node.title?.trim() || `${t('manifestDefaultName')} #${existingCount + 1}`;
+      const created = await manifestPane.createManifest(defaultTitle, state.selectedCanvas);
+      manifestId = created.manifestId;
+      editor.updateNode(node.id, { title: created.name, manifest: { manifestId } });
+    }
+    await manifestPane.openForManifest(manifestId);
+  } catch (err) {
+    showError(err);
+  }
+}
+
+async function handleGateDecide(node, decision, note) {
+  if (!state.project || !node || !canEdit()) return;
+  const gt = node.gate ?? { gateCode: 'G4', status: 'pending', manifestId: null, notes: '' };
+  await run(async () => {
+    if (isDirty()) await save();
+    const canvas = current();
+    if (!canvas) return;
+    const result = await call('manifest.gate.decide', {
+      manifestPath: state.project.manifestPath,
+      canvasId: canvas.canvasId,
+      expectedCanvasRevision: canvas.revision,
+      requestId: crypto.randomUUID(),
+      gateNodeId: node.id,
+      gateCode: gt.gateCode || 'G4',
+      decision,
+      note: note ?? '',
+    });
+    if (result?.project) {
+      loadProject(result.project, canvas.canvasId);
+    }
+    if (gt.manifestId) void manifestPane.refreshAll();
+    const noticeEl = byId('notice');
+    noticeEl.dataset.kind = decision === 'approve' ? 'success' : 'warning';
+    byId('notice-message').textContent = t(decision === 'approve' ? 'gateApprovedNotice' : 'gateRejectedNotice')
+      .replace('{code}', gt.gateCode || 'G4');
+    noticeEl.hidden = false;
+  });
+}
+
+async function instantiateModularWorkflowTemplate() {
+  if (!state.project || !canEdit()) return;
+  closeNodePicker();
+  await run(async () => {
+    const existingNodes = state.draft?.graph?.nodes ?? [];
+    const instanceIds = new Set(
+      existingNodes
+        .map((n) => n.stage?.templateInstanceId || n.gate?.templateInstanceId)
+        .filter(Boolean),
+    );
+    const instanceNumber = instanceIds.size + 1;
+    const manifestName = `${t('manifestDefaultName')} #${instanceNumber}`;
+    const created = await manifestPane.createManifest(manifestName, state.selectedCanvas);
+    const built = buildModularWorkflowTemplate({
+      manifestId: created.manifestId,
+      manifestName: created.name,
+      existingNodes,
+      instanceNumber,
+      text: t,
+    });
+    editor.addNodesWithEdges(built.nodes, built.edges, [built.groupId], true);
+    editor.fit(built.nodes.map((n) => n.id));
+    const noticeEl = byId('notice');
+    noticeEl.dataset.kind = 'success';
+    byId('notice-message').textContent = t('workflowTemplateCreated').replace('{index}', String(instanceNumber));
+    noticeEl.hidden = false;
+  });
 }
 
 function detachDeletedAsset(assetId) {
@@ -505,6 +606,7 @@ function loadProject(project, preferredCanvas) {
   selectCanvas(exists ? preferredCanvas : project?.canvases[0]?.canvasId ?? null);
   if ((project?.manifestPath ?? null) !== prevManifest) {
     agentPane.onProjectChanged();
+    void manifestPane.refreshAll();
   }
 }
 
@@ -1805,8 +1907,23 @@ byId('collapse-group').addEventListener('click', () => {
   if (node) editor.updateNode(node.id, { collapsed: !node.collapsed });
 });
 for (const option of document.querySelectorAll('[data-add-kind]')) {
-  option.addEventListener('click', () => insertNode(newCanvasNode(option.dataset.addKind)));
+  option.addEventListener('click', () => {
+    const kind = option.dataset.addKind;
+    if (kind === 'manifest') {
+      closeNodePicker();
+      void run(async () => {
+        const count = manifestPane.listCached().length + 1;
+        const created = await manifestPane.createManifest(`${t('manifestDefaultName')} #${count}`, state.selectedCanvas);
+        const point = newNodePosition ?? editor.center();
+        const node = editor.addNode({ kind: 'manifest', title: created.name, stageTag: 'manifest', manifest: { manifestId: created.manifestId } }, point);
+        if (node) editor.reveal(node, nodeControlZoom);
+      });
+      return;
+    }
+    insertNode(newCanvasNode(kind));
+  });
 }
+byId('add-workflow-template')?.addEventListener('click', () => void instantiateModularWorkflowTemplate());
 document.addEventListener('pointerdown', (event) => {
   if (!(event.target instanceof Element)) return;
   if (!event.target.closest('#node-picker, #add-node')) closeNodePicker();

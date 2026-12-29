@@ -26,7 +26,7 @@ function isCardScrollbar(event) {
   const localY = (event.clientY - rect.top) / (scaleY || 1);
   return (hasVertical && localX >= el.clientWidth) || (hasHorizontal && localY >= el.clientHeight);
 }
-const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], 'keyframe-pair': [260, 176], group: [180, 90] };
+const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], 'keyframe-pair': [260, 176], manifest: [280, 200], stage: [216, 150], gate: [224, 170], group: [180, 90] };
 
 export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles, onAssignMultiViewSlot, onAssignKeyframeSlot }) {
   const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
@@ -137,13 +137,26 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     choose(selectIds);
   }
 
+  function addNodesWithEdges(nodes, edges = [], selectIds = nodes.map((node) => node.id), force = false) {
+    if (!force && !canEdit()) return;
+    const existingEdges = Array.isArray(graph.edges) ? graph.edges : [];
+    commit({ ...graph, nodes: [...graph.nodes, ...nodes], edges: [...existingEdges, ...edges] });
+    choose(selectIds);
+  }
+
   function addNode(data, point = worldPoint(center(), graph.viewport)) {
     if (!canEdit()) return;
     const width = data.kind === 'multiview' ? 480
+      : data.kind === 'manifest' ? 336
+      : data.kind === 'stage' ? 248
+      : data.kind === 'gate' ? 256
       : data.kind === 'keyframe-pair' ? 300
       : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 316 : data.generator?.category === 'video' ? 336 : 296)
       : data.kind === 'text' ? 256 : 224;
     const height = data.kind === 'multiview' ? 372
+      : data.kind === 'manifest' ? 252
+      : data.kind === 'stage' ? 186
+      : data.kind === 'gate' ? 214
       : data.kind === 'keyframe-pair' ? 210
       : data.kind === 'generator' ? (data.multiViewGen ? 392 : data.generator?.category === 'image' ? 252 : data.generator?.category === 'video' ? 324 : 236)
       : data.kind === 'text' ? 156 : 164;
@@ -199,6 +212,10 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       ...(node.multiView ? { multiView: JSON.parse(JSON.stringify(node.multiView)) } : {}),
       ...(node.keyframes ? { keyframes: JSON.parse(JSON.stringify(node.keyframes)) } : {}),
       ...(node.multiViewGen ? { multiViewGen: JSON.parse(JSON.stringify(node.multiViewGen)) } : {}),
+      ...(node.stageTag ? { stageTag: node.stageTag } : {}),
+      ...(node.manifest ? { manifest: JSON.parse(JSON.stringify(node.manifest)) } : {}),
+      ...(node.stage ? { stage: JSON.parse(JSON.stringify(node.stage)) } : {}),
+      ...(node.gate ? { gate: JSON.parse(JSON.stringify(node.gate)) } : {}),
     };
     return copy;
   }
@@ -222,7 +239,10 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       minX = Math.min(minX, item.x);
       minY = Math.min(minY, item.y);
     }
-    clipboard = { nodes: cloned, origin: { x: minX, y: minY }, pasteCount: 0 };
+    const copiedEdges = (graph.edges ?? [])
+      .filter((e) => e && validIds.has(e.from) && validIds.has(e.to))
+      .map((e) => ({ from: e.from, to: e.to, kind: e.kind || 'workflow' }));
+    clipboard = { nodes: cloned, edges: copiedEdges, origin: { x: minX, y: minY }, pasteCount: 0 };
     return cloned.length;
   }
 
@@ -256,13 +276,19 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
         ...(rest.generator ? { generator: JSON.parse(JSON.stringify(rest.generator)) } : {}),
         ...(rest.multiView ? { multiView: JSON.parse(JSON.stringify(rest.multiView)) } : {}),
         ...(clonedMvGen ? { multiViewGen: clonedMvGen } : {}),
+        ...(rest.manifest ? { manifest: JSON.parse(JSON.stringify(rest.manifest)) } : {}),
+        ...(rest.stage ? { stage: JSON.parse(JSON.stringify(rest.stage)) } : {}),
+        ...(rest.gate ? { gate: JSON.parse(JSON.stringify(rest.gate)) } : {}),
         id: idMap.get(sourceId),
         x: rounded(rest.x + dx),
         y: rounded(rest.y + dy),
         ...(groupId && idMap.has(groupId) ? { groupId: idMap.get(groupId) } : {}),
       };
     });
-    addNodes(created, created.map((n) => n.id));
+    const pastedEdges = (clipboard.edges ?? [])
+      .filter((e) => idMap.has(e.from) && idMap.has(e.to))
+      .map((e) => ({ from: idMap.get(e.from), to: idMap.get(e.to), kind: e.kind }));
+    addNodesWithEdges(created, pastedEdges, created.map((n) => n.id));
     return created;
   }
 
@@ -589,7 +615,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   }
 
   return {
-    bind, draw, addNode, addNodes, updateNode, erase, choose, fit, group, reveal,
+    bind, draw, addNode, addNodes, addNodesWithEdges, updateNode, erase, choose, fit, group, reveal,
     copySelection, cutSelection, pasteSelection, hasClipboard: () => Boolean(clipboard?.nodes?.length),
     selection: () => [...selected],
     nodes: () => scene.nodes,

@@ -35,7 +35,8 @@ public sealed partial class ProjectStore
 
     private static bool GraphEquals(CanvasGraph current, CanvasGraph next) =>
         current.Viewport == next.Viewport && current.EdgeFilter == next.EdgeFilter &&
-        current.Nodes.SequenceEqual(next.Nodes) && current.HiddenOutputIds.SequenceEqual(next.HiddenOutputIds);
+        current.Nodes.SequenceEqual(next.Nodes) && current.HiddenOutputIds.SequenceEqual(next.HiddenOutputIds) &&
+        (current.Edges ?? []).SequenceEqual(next.Edges ?? []);
 
     private static void ValidateStoredGraph(CanvasGraph graph, Guid[] assets)
     {
@@ -75,7 +76,7 @@ public sealed partial class ProjectStore
         foreach (var node in graph.Nodes)
         {
             if (node is null || node.Id == Guid.Empty || !nodes.TryAdd(node.Id, node) ||
-                node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "keyframe-pair" or "director" or "task-output") ||
+                node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "keyframe-pair" or "director" or "task-output" or "manifest" or "stage" or "gate") ||
                 !BoundedCoordinate(node.X) || !BoundedCoordinate(node.Y) ||
                 !BoundedCoordinate(node.Width) || node.Width <= 0 || !BoundedCoordinate(node.Height) || node.Height <= 0 ||
                 node.AssetId == Guid.Empty ||
@@ -85,6 +86,15 @@ public sealed partial class ProjectStore
                 (node.Kind != "text" && node.TextRole is not null) ||
                 (node.Kind != "multiview" && node.MultiView is not null) ||
                 (node.Kind != "keyframe-pair" && node.Keyframes is not null) ||
+                (node.Kind != "manifest" && node.Manifest is not null) ||
+                (node.Kind != "stage" && node.Stage is not null) ||
+                (node.Kind != "gate" && node.Gate is not null) ||
+                (node.Manifest is { } mf && mf.ManifestId == Guid.Empty) ||
+                (node.Stage is { } st && (!ManifestCatalog.IsValidStageType(st.StageType) ||
+                    !ManifestCatalog.IsValidStageStatus(st.Status) || st.ManifestId == Guid.Empty || st.TemplateInstanceId == Guid.Empty)) ||
+                (node.Gate is { } gt && (!ManifestCatalog.GateCodes.Contains(gt.GateCode, StringComparer.Ordinal) ||
+                    !ManifestCatalog.IsValidGateStatus(gt.Status) || gt.ManifestId == Guid.Empty || gt.TemplateInstanceId == Guid.Empty)) ||
+                (node.StageTag is { Length: > 48 }) ||
                 (node.Keyframes is { } kf && (kf.FirstAssetId == Guid.Empty || kf.LastAssetId == Guid.Empty)) ||
                 (node.MultiView is { } mv && (mv.Mode is not ("mode1" or "mode2" or "all") || mv.Slots is null ||
                     mv.Slots.Any(slot => slot is null || !MultiViewCatalog.IsValidView(slot.View) ||
@@ -99,6 +109,21 @@ public sealed partial class ProjectStore
                     string.IsNullOrWhiteSpace(generator.Channel) || generator.Count < 1)))
             {
                 throw InvalidGraph("A canvas node has invalid coordinates, type, or references.");
+            }
+        }
+
+        if (graph.Edges is { } edges)
+        {
+            var seenEdges = new HashSet<(Guid From, Guid To, string Kind)>();
+            foreach (var edge in edges)
+            {
+                if (edge is null || edge.From == Guid.Empty || edge.To == Guid.Empty || edge.From == edge.To ||
+                    edge.Kind is not ("workflow" or "gate" or "reference" or "text" or "generator") ||
+                    !nodes.ContainsKey(edge.From) || !nodes.ContainsKey(edge.To) ||
+                    !seenEdges.Add((edge.From, edge.To, edge.Kind)))
+                {
+                    throw InvalidGraph("A canvas edge has invalid endpoints, kind, or duplicates.");
+                }
             }
         }
 

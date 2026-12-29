@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Apeiform.Contracts;
 
@@ -19,20 +20,29 @@ public sealed class BackendClient : IAsyncDisposable
     private static readonly TimeSpan AgentSendTimeout = TimeSpan.FromMinutes(6);
     private readonly string _pipeName;
     private readonly Action _startService;
+    private readonly byte[]? _uiAuthKey;
+    private readonly UiSequenceCounter? _uiSequenceCounter;
     private readonly SemaphoreSlim _startup = new(1);
     private volatile bool _disposed;
 
-    private BackendClient(string dataDirectory, Action startService)
+    private BackendClient(string dataDirectory, Action startService, byte[]? uiAuthKey)
     {
         ArgumentNullException.ThrowIfNull(startService);
         _pipeName = PipeProtocol.PipeName(dataDirectory);
         _startService = startService;
+        _uiAuthKey = uiAuthKey is { Length: 32 } ? [.. uiAuthKey] : null;
+        _uiSequenceCounter = _uiAuthKey is null ? null : UiSequenceCounters.ForKey(_uiAuthKey);
     }
 
-    public static async Task<BackendClient> ConnectAsync(string dataDirectory, Action startService, CancellationToken token = default)
+    public static async Task<BackendClient> ConnectAsync(string dataDirectory, Action startService, CancellationToken token = default, byte[]? uiAuthKey = null)
     {
-        var client = new BackendClient(dataDirectory, startService);
-        await client.CallAsync<ServiceStatus>("service.status", token: token).ConfigureAwait(false);
+        var client = new BackendClient(dataDirectory, startService, uiAuthKey);
+        ServiceStatus status = await client.CallAsync<ServiceStatus>("service.status", token: token).ConfigureAwait(false);
+        if (uiAuthKey is not null && !status.UiAuthenticationAvailable)
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+            throw new BackendException("ui-auth-unavailable", "正在运行的后台服务未启用桌面 UI 认证。请退出旧后台服务后重新打开 Apeiform。", retryable: true);
+        }
         return client;
     }
 
@@ -41,31 +51,43 @@ public sealed class BackendClient : IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         token.ThrowIfCancellationRequested();
-        var request = new WireRequest(PipeProtocol.Version, Guid.NewGuid(), method,
-            payload is null ? null : JsonSerializer.SerializeToElement(payload, PipeProtocol.Json));
-        byte[] requestBytes;
-        try
-        {
-            requestBytes = PipeProtocol.Encode(request);
-        }
-        catch (InvalidDataException)
-        {
-            throw new BackendException("request-too-large", "The request exceeds the IPC size limit.");
-        }
+        JsonElement? payloadElement = payload is null ? null : JsonSerializer.SerializeToElement(payload, PipeProtocol.Json);
 
         bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list" or "tasks.costSummary" or
             "providers.list" or "providers.diagnose" or "providers.discoverModels" or "providers.balance" or "providers.detectComfy" or "providers.nodeInfo" or
             "models.inspect" or "models.preview" or "media.ffmpegStatus" or "media.inspect" or "videos.proxy" or "assets.inspectDelete" or
-            "agents.providers" or "agents.models" or "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events";
+            "agents.providers" or "agents.models" or "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events" or
+            "manifest.list" or "manifest.get" or "manifest.nextCode" or "manifest.item.get" or "manifest.exportJson" or "manifest.audit.list";
         try
         {
+            var (request, requestBytes) = BuildRequestFrame(method, payloadElement);
             return await ExchangeAsync<T>(request, requestBytes, readOnly, token).ConfigureAwait(false);
         }
         catch (BackendException error) when (readOnly && error.Code == "service-disconnected")
         {
             // Windows can briefly accept connections to a pipe whose owning process has exited.
+            // Generate a fresh RequestId + monotonic UiSequence + HMAC proof for the retry so it never collides with replay protection.
             await Task.Delay(TimeSpan.FromMilliseconds(100), token).ConfigureAwait(false);
-            return await ExchangeAsync<T>(request, requestBytes, readOnly, token).ConfigureAwait(false);
+            var (retryRequest, retryBytes) = BuildRequestFrame(method, payloadElement);
+            return await ExchangeAsync<T>(retryRequest, retryBytes, readOnly, token).ConfigureAwait(false);
+        }
+    }
+
+    private (WireRequest Request, byte[] Bytes) BuildRequestFrame(string method, JsonElement? payloadElement)
+    {
+        Guid requestId = Guid.NewGuid();
+        long? uiSequence = _uiSequenceCounter?.Next();
+        string? uiProof = _uiAuthKey is not null && uiSequence is long seq
+            ? PipeProtocol.ComputeUiProof(_uiAuthKey, PipeProtocol.Version, requestId, seq, method, payloadElement)
+            : null;
+        var request = new WireRequest(PipeProtocol.Version, requestId, method, payloadElement, uiProof, uiSequence);
+        try
+        {
+            return (request, PipeProtocol.Encode(request));
+        }
+        catch (InvalidDataException)
+        {
+            throw new BackendException("request-too-large", "The request exceeds the IPC size limit.");
         }
     }
 
@@ -165,4 +187,46 @@ public sealed class BackendClient : IAsyncDisposable
     private static BackendException ResponseMissing(bool readOnly) => readOnly
         ? new("service-disconnected", "The background service disconnected or returned an invalid response.", retryable: true)
         : new("outcome-unknown", "The background service did not confirm the result. Refresh the project before repeating the operation.");
+
+    private static class UiSequenceCounters
+    {
+        private const int MaxEntries = 64;
+        private static readonly object Sync = new();
+        private static readonly Dictionary<string, LinkedListNode<(string KeyHash, UiSequenceCounter Counter)>> ByHash = new(StringComparer.Ordinal);
+        private static readonly LinkedList<(string KeyHash, UiSequenceCounter Counter)> Lru = new();
+
+        internal static UiSequenceCounter ForKey(byte[] key)
+        {
+            // Key by SHA-256 digest (never retain raw secret key material in static cache) and keep a bounded strong-ref LRU
+            // so same-key reconnects across GC retain monotonic sequence without unbounded memory growth.
+            string hash = Convert.ToHexString(SHA256.HashData(key));
+            lock (Sync)
+            {
+                if (ByHash.TryGetValue(hash, out LinkedListNode<(string KeyHash, UiSequenceCounter Counter)>? existing))
+                {
+                    Lru.Remove(existing);
+                    Lru.AddFirst(existing);
+                    return existing.Value.Counter;
+                }
+
+                var counter = new UiSequenceCounter();
+                var node = new LinkedListNode<(string, UiSequenceCounter)>((hash, counter));
+                Lru.AddFirst(node);
+                ByHash[hash] = node;
+                while (Lru.Count > MaxEntries && Lru.Last is { } oldest)
+                {
+                    Lru.RemoveLast();
+                    ByHash.Remove(oldest.Value.KeyHash);
+                }
+                return counter;
+            }
+        }
+    }
+
+    private sealed class UiSequenceCounter
+    {
+        private long _sequence;
+
+        internal long Next() => Interlocked.Increment(ref _sequence);
+    }
 }
