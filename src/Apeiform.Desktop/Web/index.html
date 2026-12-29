@@ -571,26 +571,6 @@
             <button id="agent-rename-save" type="button" class="primary agent-mini-btn" data-i18n="save"></button>
             <button id="agent-rename-cancel" type="button" class="quiet agent-mini-btn" data-i18n="cancel"></button>
           </div>
-          <div class="agent-controls-row">
-            <div class="agent-channel-picker">
-              <select id="agent-channel-select" class="agent-channel-select" data-label="agentChannelLabel"></select>
-              <button id="agent-channel-refresh" type="button" class="icon-button agent-ctrl-btn" data-label="agentRefreshProviders" data-title="agentRefreshProviders">↻</button>
-              <button id="agent-channel-details-toggle" type="button" class="quiet agent-mini-btn" aria-expanded="false" aria-controls="agent-channel-details" data-i18n="agentChannelStatusBtn"></button>
-            </div>
-            <div class="agent-subcontrols-row">
-              <div id="agent-model-wrap" class="agent-model-wrap">
-                <select id="agent-model-select" class="agent-model-select" data-label="model"></select>
-                <button id="agent-model-refresh" type="button" class="icon-button agent-ctrl-btn" data-label="agentRefreshModels" data-title="agentRefreshModels">↻</button>
-              </div>
-              <div class="agent-perm-mode-wrap">
-                <label class="agent-perm-mode-label" for="agent-perm-mode-select" data-i18n="agentPermModeLabel"></label>
-                <select id="agent-perm-mode-select" class="agent-perm-mode-select" data-label="agentPermModeLabel"></select>
-              </div>
-            </div>
-            <p id="agent-perm-mode-note" class="agent-perm-mode-note" hidden></p>
-            <p id="agent-model-note" class="agent-model-note" hidden></p>
-          </div>
-          <div id="agent-channel-details" class="agent-channel-details" hidden></div>
           <div id="agent-channel-banner" class="agent-channel-banner" hidden></div>
         </header>
 
@@ -599,6 +579,10 @@
         <div id="agent-perm-slot" class="agent-perm-slot" hidden></div>
 
         <footer class="agent-composer-wrap">
+          <div id="agent-no-channel-bar" class="agent-no-channel-bar" hidden>
+            <span data-i18n="agentNoEnabledChannelsHint"></span>
+            <button id="agent-open-settings-btn" type="button" class="primary agent-mini-btn" data-i18n="agentGoToSettingsBtn"></button>
+          </div>
           <div class="agent-composer">
             <div id="agent-context-bar" class="agent-context-bar">
               <button id="agent-attach-btn" type="button" class="quiet agent-attach-btn" data-i18n="agentAttachSelected"></button>
@@ -606,12 +590,17 @@
             </div>
             <textarea id="agent-prompt-input" class="agent-prompt-input" rows="2" maxlength="16000" data-placeholder="agentPromptPlaceholder"></textarea>
             <div class="agent-composer-footer">
-              <span id="agent-composer-note" class="agent-composer-note"></span>
+              <div id="agent-composer-pickers" class="agent-composer-pickers">
+                <select id="agent-composer-channel" class="agent-composer-select" data-label="agentChannelLabel"></select>
+                <select id="agent-composer-model" class="agent-composer-select agent-composer-model-select" data-label="model"></select>
+                <select id="agent-perm-mode-select" class="agent-composer-select agent-composer-mode-select" data-label="agentPermModeLabel"></select>
+              </div>
               <div class="agent-composer-actions">
                 <button id="agent-stop-btn" type="button" class="danger agent-mini-btn" hidden data-i18n="agentStopTurn"></button>
                 <button id="agent-send-btn" type="button" class="primary agent-mini-btn" disabled data-i18n="agentSend"></button>
               </div>
             </div>
+            <span id="agent-composer-note" class="agent-composer-note"></span>
           </div>
         </footer>
       </div>
@@ -656,41 +645,179 @@
     </form>
   </dialog>
 
-  <dialog id="settings-dialog">
-    <form id="settings-form">
-      <h2 data-i18n="preferences"></h2>
-      <label data-i18n="language" for="setting-language"></label>
-      <select id="setting-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
-      <label data-i18n="theme" for="setting-theme"></label>
-      <select id="setting-theme" disabled><option value="dark" data-i18n="dark"></option></select>
-      <label data-i18n="autoSave" for="setting-auto-save"></label>
-      <input id="setting-auto-save" type="number" min="0" max="3600" step="1" required>
-      <p class="subtle" data-i18n="autoSaveHint"></p>
-      <label class="check-label"><input id="setting-edit-aux-nodes" type="checkbox"><span data-i18n="createEditAuxNodes"></span></label>
-      <label data-i18n="modelKeymap" for="setting-model-keymap"></label>
-      <select id="setting-model-keymap">
-        <option value="maya">Maya (Alt+LMB / MMB / RMB)</option>
-        <option value="max">3ds Max (Alt+MMB / MMB / Wheel)</option>
-        <option value="blender">Blender (MMB / Shift+MMB / Ctrl+MMB)</option>
-      </select>
-      <label data-i18n="videoPlaybackMode" for="setting-video-playback"></label>
-      <select id="setting-video-playback">
-        <option value="manual" data-i18n="videoPlaybackManual"></option>
-        <option value="hover" data-i18n="videoPlaybackHover"></option>
-      </select>
-      <label data-i18n="ffmpegPathLabel" for="setting-ffmpeg-path"></label>
-      <div class="path-row">
-        <input id="setting-ffmpeg-path" readonly placeholder="tools/ffmpeg/ffmpeg.exe">
-        <button id="pick-ffmpeg" type="button" class="secondary" data-i18n="browse"></button>
-        <button id="clear-ffmpeg" type="button" class="quiet" data-i18n="resetDefault"></button>
+  <dialog id="settings-dialog" class="settings-center-dialog">
+    <header class="settings-center-header">
+      <h2 data-i18n="settingsCenterTitle"></h2>
+      <button type="button" class="icon-button" data-dismiss="settings-dialog" data-label="close" data-title="close">×</button>
+    </header>
+    <div class="settings-center-layout">
+      <nav class="settings-center-nav" role="tablist" data-label="settingsCenterTitle">
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="true" data-settings-tab="general" data-i18n="settingsTabGeneral"></button>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="agents" data-i18n="settingsTabAgents"></button>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="providers" data-i18n="settingsTabProviders"></button>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="storage" data-i18n="settingsTabStorage"></button>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="about" data-i18n="settingsTabAbout"></button>
+      </nav>
+
+      <div class="settings-center-content">
+        <!-- 1. 通用 -->
+        <section class="settings-pane" data-settings-pane="general">
+          <div class="settings-pane-head">
+            <h3 data-i18n="settingsTabGeneral"></h3>
+            <p class="subtle" data-i18n="settingsGeneralDesc"></p>
+          </div>
+          <form id="settings-form" class="settings-form-grid">
+            <label class="field"><span data-i18n="language"></span>
+              <select id="setting-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
+            </label>
+            <label class="field"><span data-i18n="theme"></span>
+              <select id="setting-theme" disabled><option value="dark" data-i18n="dark"></option></select>
+            </label>
+            <label class="field"><span data-i18n="autoSave"></span>
+              <input id="setting-auto-save" type="number" min="0" max="3600" step="1" required>
+              <span class="subtle" data-i18n="autoSaveHint"></span>
+            </label>
+            <label class="check-label"><input id="setting-edit-aux-nodes" type="checkbox"><span data-i18n="createEditAuxNodes"></span></label>
+            <label class="field"><span data-i18n="modelKeymap"></span>
+              <select id="setting-model-keymap">
+                <option value="maya">Maya (Alt+LMB / MMB / RMB)</option>
+                <option value="max">3ds Max (Alt+MMB / MMB / Wheel)</option>
+                <option value="blender">Blender (MMB / Shift+MMB / Ctrl+MMB)</option>
+              </select>
+            </label>
+            <label class="field"><span data-i18n="videoPlaybackMode"></span>
+              <select id="setting-video-playback">
+                <option value="manual" data-i18n="videoPlaybackManual"></option>
+                <option value="hover" data-i18n="videoPlaybackHover"></option>
+              </select>
+            </label>
+            <div class="dialog-actions">
+              <button type="submit" class="primary" data-i18n="save"></button>
+            </div>
+          </form>
+        </section>
+
+        <!-- 2. 本地 Agent 渠道 -->
+        <section class="settings-pane" data-settings-pane="agents" hidden>
+          <div class="settings-pane-head settings-pane-head-row">
+            <div>
+              <h3 data-i18n="settingsTabAgents"></h3>
+              <p class="subtle" data-i18n="settingsAgentsDesc"></p>
+            </div>
+            <div class="settings-head-actions">
+              <button id="settings-agent-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>
+              <button id="settings-agent-add-btn" type="button" class="primary settings-sm-btn" data-i18n="settingsChAddBtn"></button>
+            </div>
+          </div>
+
+          <p id="settings-agent-feedback" class="settings-feedback" role="status" hidden></p>
+
+          <section id="settings-agent-wizard" class="settings-wizard" hidden>
+            <div class="wizard-header">
+              <h4 data-i18n="wizardTitle"></h4>
+              <div id="wizard-step-bar" class="wizard-step-bar"></div>
+            </div>
+            <div id="wizard-body" class="wizard-body"></div>
+            <p id="wizard-error" class="issue" role="alert" hidden></p>
+            <div class="wizard-footer">
+              <button id="wizard-cancel-btn" type="button" class="quiet settings-sm-btn" data-i18n="cancel"></button>
+              <div class="grow"></div>
+              <button id="wizard-back-btn" type="button" class="secondary settings-sm-btn" data-i18n="wizardBackBtn"></button>
+              <button id="wizard-next-btn" type="button" class="primary settings-sm-btn" data-i18n="wizardNextBtn"></button>
+            </div>
+          </section>
+
+          <div id="settings-agent-list" class="settings-channel-list"></div>
+          <p id="settings-agent-empty" class="subtle" data-i18n="settingsChEmpty" hidden></p>
+        </section>
+
+        <!-- 3. 生成渠道 / API -->
+        <section class="settings-pane" data-settings-pane="providers" hidden>
+          <div class="settings-pane-head">
+            <h3 data-i18n="settingsTabProviders"></h3>
+            <p class="subtle" data-i18n="settingsProvidersDesc"></p>
+          </div>
+          <div id="settings-providers-summary" class="settings-stats-grid"></div>
+          <div class="settings-action-block">
+            <button id="settings-providers" type="button" class="primary" data-i18n="settingsManageGenChannels"></button>
+          </div>
+        </section>
+
+        <!-- 4. 存储与路径 -->
+        <section class="settings-pane" data-settings-pane="storage" hidden>
+          <div class="settings-pane-head">
+            <h3 data-i18n="settingsTabStorage"></h3>
+            <p class="subtle" data-i18n="settingsStorageDesc"></p>
+          </div>
+          <div class="settings-form-grid">
+            <div class="field">
+              <span data-i18n="ffmpegPathLabel"></span>
+              <div class="path-row">
+                <input id="setting-ffmpeg-path" readonly placeholder="tools/ffmpeg/ffmpeg.exe">
+                <button id="pick-ffmpeg" type="button" class="secondary" data-i18n="browse"></button>
+                <button id="clear-ffmpeg" type="button" class="quiet" data-i18n="resetDefault"></button>
+              </div>
+              <p id="setting-ffmpeg-status" class="subtle"></p>
+            </div>
+            <div class="dialog-actions">
+              <button id="settings-storage-save" type="button" class="primary" data-i18n="save"></button>
+            </div>
+            <div class="settings-path-card">
+              <div class="settings-path-row">
+                <span class="subtle" data-i18n="settingsAppDataDir"></span>
+                <code id="settings-data-dir" class="mf-mono"></code>
+              </div>
+              <div class="settings-path-row">
+                <span class="subtle" data-i18n="settingsActiveProjectDir"></span>
+                <code id="settings-project-path" class="mf-mono"></code>
+              </div>
+              <p class="subtle" data-i18n="settingsZeroCredNote"></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. 关于与更新 -->
+        <section class="settings-pane" data-settings-pane="about" hidden>
+          <div class="settings-pane-head settings-pane-head-row">
+            <div>
+              <h3 id="settings-about-version">Apeiform v0.6.6</h3>
+              <p class="subtle" data-i18n="settingsAboutDesc"></p>
+            </div>
+            <button id="settings-components-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>
+          </div>
+          <h4 class="settings-subhead" data-i18n="settingsComponentsHeading"></h4>
+          <p class="subtle" data-i18n="settingsComponentsNote"></p>
+          <div id="settings-components-list" class="settings-comp-list"></div>
+        </section>
       </div>
-      <p id="setting-ffmpeg-status" class="subtle"></p>
-      <button id="settings-providers" type="button" class="secondary" data-i18n="generationChannels"></button>
-      <div class="dialog-actions">
-        <button type="button" class="quiet" data-dismiss="settings-dialog" data-i18n="cancel"></button>
-        <button type="submit" class="primary" data-i18n="save"></button>
-      </div>
-    </form>
+    </div>
+  </dialog>
+
+  <dialog id="component-confirm-dialog" class="image-dialog">
+    <header class="channel-header">
+      <h2 id="comp-confirm-title"></h2>
+      <button type="button" class="icon-button" data-dismiss="component-confirm-dialog" data-label="close">×</button>
+    </header>
+    <dl class="wizard-summary-list">
+      <dt data-i18n="settingsCompSource"></dt><dd id="comp-confirm-source"></dd>
+      <dt data-i18n="settingsCompCurrentVer"></dt><dd id="comp-confirm-version" class="mf-mono"></dd>
+    </dl>
+    <div class="field">
+      <span data-i18n="settingsCompCmdSummary"></span>
+      <code id="comp-confirm-command" class="wizard-cmd-box"></code>
+    </div>
+    <p id="comp-confirm-note" class="subtle"></p>
+    <label class="check-label">
+      <input id="comp-confirm-dryrun" type="checkbox" checked>
+      <span data-i18n="settingsCompDryRunLabel"></span>
+    </label>
+    <p id="comp-confirm-status" class="settings-feedback" role="status" hidden></p>
+    <pre id="comp-confirm-log" class="agent-tool-code" hidden></pre>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="component-confirm-dialog" data-i18n="close"></button>
+      <button id="comp-confirm-retry" type="button" class="secondary" hidden data-i18n="agentRetry"></button>
+      <button id="comp-confirm-run" type="button" class="primary" data-i18n="settingsCompConfirmRun"></button>
+    </div>
   </dialog>
 
   <dialog id="providers-dialog" class="provider-dialog">

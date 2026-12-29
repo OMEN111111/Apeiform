@@ -28,7 +28,7 @@ public sealed class CodexAdapter : IAgentAdapter
 
     public string ProviderId => "codex";
 
-    public string DisplayName => "Codex";
+    public string DisplayName => "ChatGPT / Codex";
 
     public AgentProviderKind Kind => AgentProviderKind.CodexAppServer;
 
@@ -143,7 +143,9 @@ public sealed class CodexAdapter : IAgentAdapter
                 ProviderLabel: "openai",
                 Description: TryGetString(item, "description"),
                 IsDefault: item.TryGetProperty("isDefault", out JsonElement isDefault) && isDefault.ValueKind == JsonValueKind.True,
-                DefaultReasoningEffort: TryGetString(item, "defaultReasoningEffort")));
+                DefaultReasoningEffort: TryGetString(item, "defaultReasoningEffort"),
+                Verified: true,
+                Source: "codex-app-server"));
         }
 
         return models;

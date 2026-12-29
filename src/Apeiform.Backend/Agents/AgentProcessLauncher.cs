@@ -114,7 +114,8 @@ internal static partial class AgentProcessLauncher
         IReadOnlyList<string> arguments,
         TimeSpan timeout,
         CancellationToken ct,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        string? stdinText = null)
     {
         ProcessStartInfo start;
         try
@@ -135,7 +136,13 @@ internal static partial class AgentProcessLauncher
                 return new CliRunResult(-1, string.Empty, string.Empty, false, "Process failed to start.");
 
             job = TryOwnProcess(process);
-            try { process.StandardInput.Close(); }
+            try
+            {
+                if (stdinText is not null)
+                    await process.StandardInput.WriteAsync(stdinText.AsMemory(), ct).ConfigureAwait(false);
+                await process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+                process.StandardInput.Close();
+            }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException) { }
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

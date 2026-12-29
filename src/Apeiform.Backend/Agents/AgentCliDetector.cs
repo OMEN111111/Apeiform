@@ -81,7 +81,7 @@ public static partial class AgentCliDetector
         {
             return new AgentProviderInfo(
                 Id: "codex",
-                Name: "Codex",
+                Name: "ChatGPT / Codex",
                 Kind: AgentProviderKind.CodexAppServer,
                 Installed: false,
                 Implemented: false,
@@ -109,7 +109,7 @@ public static partial class AgentCliDetector
 
         return new AgentProviderInfo(
             Id: "codex",
-            Name: "Codex",
+            Name: "ChatGPT / Codex",
             Kind: AgentProviderKind.CodexAppServer,
             Installed: true,
             Implemented: false,
@@ -452,6 +452,83 @@ public static partial class AgentCliDetector
     }
 
     private static string StripAnsi(string text) => AnsiEscapePattern().Replace(text, string.Empty);
+
+    internal static Task<string?> ResolveT3CliAsync(CancellationToken ct) =>
+        ResolveExecutableAsync("t3", GetT3CliCandidates(), null, ct);
+
+    internal static string? ResolveT3DesktopExecutable(string? t3CliPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(t3CliPath) && IsExistingFile(t3CliPath))
+        {
+            try
+            {
+                string content = File.ReadAllText(t3CliPath);
+                Match m = T3DesktopExeInCmdPattern().Match(content);
+                if (m.Success)
+                {
+                    string candidate = m.Groups[1].Value.Trim();
+                    if (IsExistingFile(candidate))
+                        return Path.GetFullPath(candidate);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string[] candidates =
+        [
+            Path.Combine(localAppData, "Programs", "t3code", "T3 Code (Beta).exe"),
+            Path.Combine(localAppData, "Programs", "t3code", "T3 Code.exe"),
+            Path.Combine(localAppData, "Programs", "T3 Code", "T3 Code.exe"),
+        ];
+        foreach (string c in candidates)
+        {
+            if (IsExistingFile(c))
+                return Path.GetFullPath(c);
+        }
+        return null;
+    }
+
+    internal static Task<string?> ResolveDshCliAsync(CancellationToken ct) =>
+        ResolveExecutableAsync("dsh", GetDshCliCandidates(), null, ct);
+
+    internal static async Task<(string? Version, bool TimedOut)> ProbeVersionPublicAsync(string exe, IReadOnlyList<string> args, CancellationToken ct) =>
+        await ProbeVersionAsync(exe, args, ct).ConfigureAwait(false);
+
+    private static IEnumerable<string> GetT3CliCandidates()
+    {
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return
+        [
+            Path.Combine(userProfile, ".t3", "bin", "t3.cmd"),
+            Path.Combine(userProfile, ".t3", "bin", "t3.exe"),
+            Path.Combine(localAppData, "Programs", "t3code", "resources", "bin", "t3.cmd"),
+        ];
+    }
+
+    private static IEnumerable<string> GetDshCliCandidates()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var list = new List<string>
+        {
+            @"D:\Software\05_AI\DSH\resources\runtime\cli\bin\dsh.cmd",
+            Path.Combine(localAppData, "Programs", "DSH", "resources", "runtime", "cli", "bin", "dsh.cmd"),
+            Path.Combine(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd"),
+            Path.Combine(programFiles, "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd"),
+            Path.Combine(userProfile, ".dsh", "bin", "dsh.cmd"),
+        };
+        if (Environment.GetEnvironmentVariable("DSH_CLI_PATH") is { Length: > 0 } envPath)
+            list.Insert(0, envPath.Trim());
+        return list;
+    }
+
+    [GeneratedRegex(@"""([^""\r\n]+T3 Code[^""\r\n]*\.exe)""", RegexOptions.IgnoreCase)]
+    private static partial Regex T3DesktopExeInCmdPattern();
 
     [GeneratedRegex(@"\x1B\[[0-?]*[ -/]*[@-~]")]
     private static partial Regex AnsiEscapePattern();

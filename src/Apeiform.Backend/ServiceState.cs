@@ -34,7 +34,7 @@ internal sealed class ServiceState : IAsyncDisposable
         _recents = new(dataDirectory);
         _providers = new(dataDirectory);
         _managed = managed;
-        _agents = new();
+        _agents = new(dataDirectory: dataDirectory);
         _manifests = new();
         _lifetime = lifetime;
         _uiAuthenticationAvailable = uiAuthenticationAvailable;
@@ -299,11 +299,26 @@ internal sealed class ServiceState : IAsyncDisposable
             {
                 "agents.providers" => await WithoutPayloadAsync(request, () => _agents.ListProvidersAsync(token)).ConfigureAwait(false),
                 "agents.models" => await _agents.ListModelsAsync(RequirePayload<AgentListModelsRequest>(request).ProviderId, token).ConfigureAwait(false),
+                "agents.channels.list" => await WithoutPayloadAsync(request, () => _agents.ListChannelsAsync(Volatile.Read(ref _activeUiProjectPath), token)).ConfigureAwait(false),
+                "agents.channels.probe" => await _agents.ProbeChannelAsync(RequirePayload<AgentChannelProbeRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.save" => await _agents.SaveChannelAsync(RequirePayload<AgentChannelSaveRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.delete" => await _agents.DeleteChannelAsync(RequirePayload<AgentChannelDeleteRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.setEnabled" => await _agents.SetChannelEnabledAsync(RequirePayload<AgentChannelToggleRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.setDefault" => await _agents.SetDefaultChannelAsync(RequirePayload<AgentChannelDefaultRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.launchHost" => await _agents.LaunchHostAsync(RequirePayload<AgentLaunchHostRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.catalog.plan" => await _agents.PlanCatalogConfirmAsync(RequirePayload<AgentCatalogConfirmPlanRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.catalog.issueTicket" => await _agents.IssueCatalogConfirmTicketAsync(RequirePayload<AgentCatalogIssueTicketRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.catalog.apply" => await _agents.ApplyCatalogConfirmAsync(RequirePayload<AgentCatalogApplyRequest>(request), token).ConfigureAwait(false),
+                "agents.components.plan" => await _agents.PlanComponentAsync(RequirePayload<AgentComponentPlanRequest>(request), token).ConfigureAwait(false),
+                "agents.components.issueTicket" => await _agents.IssueComponentTicketAsync(RequirePayload<AgentComponentIssueTicketRequest>(request), token).ConfigureAwait(false),
+                "agents.components.execute" => await _agents.ExecuteComponentAsync(RequirePayload<AgentComponentExecuteRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.list" => await _agents.ListSessionsAsync(RequirePayload<AgentListSessionsRequest>(request).ManifestPath, token).ConfigureAwait(false),
                 "agents.sessions.create" => await CreateAgentSessionAsync(RequirePayload<AgentCreateSessionRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.rename" => await RenameAgentSessionAsync(RequirePayload<AgentRenameSessionRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.mode" => await UpdateAgentSessionModeAsync(RequirePayload<AgentUpdateSessionModeRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.history" => await _agents.GetSessionHistoryAsync(RequirePayload<AgentSessionHistoryRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.delete.plan" => await _agents.PlanForceDeleteActiveRemoteAsync(RequirePayload<AgentDeleteRemotePlanRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.delete.issueTicket" => await _agents.IssueForceDeleteTicketAsync(RequirePayload<AgentDeleteRemoteIssueTicketRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.delete" => await DeleteAgentSessionAsync(RequirePayload<AgentDeleteSessionRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.send" => await _agents.SendPromptAsync(
                     RequirePayload<AgentSendPromptRequest>(request),

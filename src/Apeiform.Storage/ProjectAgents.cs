@@ -34,15 +34,42 @@ public sealed partial class ProjectStore
             error_code TEXT,
             error_message TEXT,
             created_at TEXT NOT NULL,
+            channel_id TEXT,
+            channel_name TEXT,
+            model_id TEXT,
             UNIQUE(session_id, seq)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS agent_session_channel_anchor(
+            session_id TEXT NOT NULL REFERENCES agent_session(id) ON DELETE CASCADE,
+            channel_id TEXT NOT NULL,
+            external_session_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(session_id, channel_id)
+        ) STRICT;
         """);
+
+    private static void MigrateAgentChannelAnchors(SqliteDatabase database)
+    {
+        database.Execute("""
+            CREATE TABLE IF NOT EXISTS agent_session_channel_anchor(
+                session_id TEXT NOT NULL REFERENCES agent_session(id) ON DELETE CASCADE,
+                channel_id TEXT NOT NULL,
+                external_session_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(session_id, channel_id)
+            ) STRICT;
+            INSERT OR IGNORE INTO agent_session_channel_anchor(session_id, channel_id, external_session_id, updated_at)
+            SELECT id, channel_id, external_session_id, updated_at
+            FROM agent_session
+            WHERE external_session_id IS NOT NULL AND length(trim(external_session_id)) > 0;
+            """);
+    }
 
     private const string ReadAgentSessionSql =
         "SELECT id, title, canvas_id, channel_id, channel_kind, channel_name, model_id, permission_mode, external_session_id, status, created_at, updated_at FROM agent_session";
 
     private const string ReadAgentMessageSql =
-        "SELECT id, session_id, turn_id, seq, role, content_markdown, thinking_text, attached_context_json, status, error_code, error_message, created_at FROM agent_message";
+        "SELECT id, session_id, turn_id, seq, role, content_markdown, thinking_text, attached_context_json, status, error_code, error_message, created_at, channel_id, channel_name, model_id FROM agent_message";
 
     public AgentSession[] ListAgentSessions() => InProject(() =>
         database.Query(ReadAgentSessionSql + " ORDER BY updated_at DESC, rowid DESC", ReadAgentSessionRow).ToArray());
@@ -96,7 +123,7 @@ public sealed partial class ProjectStore
             cleanModelId, cleanMode, null, "active", now, now);
     });
 
-    public void UpdateAgentSessionExternalId(Guid sessionId, string? externalSessionId) => InProject(() =>
+    public void UpdateAgentSessionExternalId(Guid sessionId, string? externalSessionId, string? channelId = null) => InProject(() =>
     {
         RequireAgentSessionExists(sessionId);
         string? trimmed = string.IsNullOrWhiteSpace(externalSessionId) ? null : externalSessionId.Trim();
@@ -105,6 +132,28 @@ public sealed partial class ProjectStore
         string nowText = FormatTimestamp(DateTimeOffset.UtcNow);
         database.Transaction(() =>
         {
+            string activeChannel = !string.IsNullOrWhiteSpace(channelId)
+                ? RequireAgentField(channelId, "Channel ID")
+                : database.Query("SELECT channel_id FROM agent_session WHERE id=?", row => row.Text(0), Id(sessionId)).Single();
+
+            if (trimmed is not null)
+            {
+                database.Execute(
+                    """
+                    INSERT INTO agent_session_channel_anchor(session_id, channel_id, external_session_id, updated_at)
+                    VALUES(?, ?, ?, ?)
+                    ON CONFLICT(session_id, channel_id)
+                    DO UPDATE SET external_session_id=excluded.external_session_id, updated_at=excluded.updated_at
+                    """,
+                    Id(sessionId), activeChannel, trimmed, nowText);
+            }
+            else
+            {
+                database.Execute(
+                    "DELETE FROM agent_session_channel_anchor WHERE session_id=? AND channel_id=?",
+                    Id(sessionId), activeChannel);
+            }
+
             database.Execute(
                 "UPDATE agent_session SET external_session_id=?, updated_at=? WHERE id=?",
                 trimmed, nowText, Id(sessionId));
@@ -112,7 +161,24 @@ public sealed partial class ProjectStore
         return true;
     });
 
-    public AgentSession UpdateAgentSessionSettings(Guid sessionId, string modelId, string permissionMode) => InProject(() =>
+    public string? GetAgentSessionExternalIdForChannel(Guid sessionId, string channelId) => InProject(() =>
+    {
+        if (sessionId == Guid.Empty || string.IsNullOrWhiteSpace(channelId))
+            return null;
+        string cleanChannel = RequireAgentField(channelId, "Channel ID");
+        return database.Query(
+            "SELECT external_session_id FROM agent_session_channel_anchor WHERE session_id=? AND channel_id=?",
+            row => row.Text(0), Id(sessionId), cleanChannel).SingleOrDefault();
+    });
+
+    public AgentSession UpdateAgentSessionSettings(
+        Guid sessionId,
+        string modelId,
+        string permissionMode,
+        string? channelId = null,
+        string? channelKind = null,
+        string? channelName = null,
+        bool clearExternalSessionId = false) => InProject(() =>
     {
         RequireAgentSessionExists(sessionId);
         string cleanModelId = (modelId ?? string.Empty).Trim();
@@ -122,9 +188,51 @@ public sealed partial class ProjectStore
         string nowText = FormatTimestamp(DateTimeOffset.UtcNow);
         database.Transaction(() =>
         {
-            database.Execute(
-                "UPDATE agent_session SET model_id=?, permission_mode=?, updated_at=? WHERE id=?",
-                cleanModelId, cleanMode, nowText, Id(sessionId));
+            if (!string.IsNullOrWhiteSpace(channelId))
+            {
+                string cleanChannelId = RequireAgentField(channelId, "Channel ID");
+                string cleanChannelKind = RequireAgentField(channelKind ?? cleanChannelId, "Channel kind");
+                string cleanChannelName = RequireAgentField(channelName ?? cleanChannelId, "Channel name");
+
+                // Preserve previous channel's resume anchor in agent_session_channel_anchor,
+                // and restore target channel's saved anchor (if any) when switching back!
+                (string prevChannelId, string? prevExtId) = database.Query(
+                    "SELECT channel_id, external_session_id FROM agent_session WHERE id=?",
+                    row => (row.Text(0), row.TextOrNull(1)), Id(sessionId)).Single();
+                if (!string.IsNullOrWhiteSpace(prevExtId))
+                {
+                    database.Execute(
+                        """
+                        INSERT INTO agent_session_channel_anchor(session_id, channel_id, external_session_id, updated_at)
+                        VALUES(?, ?, ?, ?)
+                        ON CONFLICT(session_id, channel_id)
+                        DO UPDATE SET external_session_id=excluded.external_session_id, updated_at=excluded.updated_at
+                        """,
+                        Id(sessionId), prevChannelId, prevExtId.Trim(), nowText);
+                }
+
+                string? restoredAnchor = clearExternalSessionId
+                    ? database.Query(
+                        "SELECT external_session_id FROM agent_session_channel_anchor WHERE session_id=? AND channel_id=?",
+                        row => row.Text(0), Id(sessionId), cleanChannelId).SingleOrDefault()
+                    : prevExtId;
+
+                database.Execute(
+                    "UPDATE agent_session SET channel_id=?, channel_kind=?, channel_name=?, model_id=?, permission_mode=?, external_session_id=?, updated_at=? WHERE id=?",
+                    cleanChannelId, cleanChannelKind, cleanChannelName, cleanModelId, cleanMode, restoredAnchor, nowText, Id(sessionId));
+            }
+            else if (clearExternalSessionId)
+            {
+                database.Execute(
+                    "UPDATE agent_session SET model_id=?, permission_mode=?, external_session_id=NULL, updated_at=? WHERE id=?",
+                    cleanModelId, cleanMode, nowText, Id(sessionId));
+            }
+            else
+            {
+                database.Execute(
+                    "UPDATE agent_session SET model_id=?, permission_mode=?, updated_at=? WHERE id=?",
+                    cleanModelId, cleanMode, nowText, Id(sessionId));
+            }
         });
         return GetAgentSession(sessionId)!;
     });
@@ -138,13 +246,21 @@ public sealed partial class ProjectStore
         string? thinkingText = null,
         string? attachedContextJson = null,
         string? errorCode = null,
-        string? errorMessage = null) => InProject(() =>
+        string? errorMessage = null,
+        string? channelId = null,
+        string? channelName = null,
+        string? modelId = null) => InProject(() =>
     {
         if (turnId == Guid.Empty)
             throw InvalidAgent("A valid turn ID is required.");
         string cleanRole = NormalizeAgentRole(role);
         string cleanStatus = NormalizeAgentMessageStatus(status);
         string content = contentMarkdown ?? string.Empty;
+        string? cleanChannelId = string.IsNullOrWhiteSpace(channelId) ? null : RequireAgentField(channelId, "Channel ID");
+        string? cleanChannelName = string.IsNullOrWhiteSpace(channelName) ? null : RequireAgentField(channelName, "Channel name");
+        string? cleanModelId = string.IsNullOrWhiteSpace(modelId) ? null : modelId.Trim();
+        if (cleanModelId is { Length: > 200 } || (cleanModelId is not null && cleanModelId.Any(char.IsControl)))
+            throw InvalidAgent("Model ID contains unsupported characters.");
         DateTimeOffset now = DateTimeOffset.UtcNow;
         string nowText = FormatTimestamp(now);
         Guid messageId = Guid.NewGuid();
@@ -160,17 +276,20 @@ public sealed partial class ProjectStore
                 """
                 INSERT INTO agent_message(
                     id, session_id, turn_id, seq, role, content_markdown, thinking_text,
-                    attached_context_json, status, error_code, error_message, created_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    attached_context_json, status, error_code, error_message, created_at,
+                    channel_id, channel_name, model_id
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 Id(messageId), Id(sessionId), Id(turnId), seq, cleanRole, content,
-                thinkingText, attachedContextJson, cleanStatus, errorCode, errorMessage, nowText);
+                thinkingText, attachedContextJson, cleanStatus, errorCode, errorMessage, nowText,
+                cleanChannelId, cleanChannelName, cleanModelId);
             database.Execute("UPDATE agent_session SET updated_at=? WHERE id=?", nowText, Id(sessionId));
         });
 
         return new AgentMessage(
             messageId, sessionId, turnId, seq, cleanRole, content,
-            thinkingText, attachedContextJson, cleanStatus, errorCode, errorMessage, now);
+            thinkingText, attachedContextJson, cleanStatus, errorCode, errorMessage, now,
+            cleanChannelId, cleanChannelName, cleanModelId);
     });
 
     public void UpdateAgentMessage(
@@ -294,9 +413,13 @@ public sealed partial class ProjectStore
         string? errorCode = row.TextOrNull(9);
         string? errorMessage = row.TextOrNull(10);
         DateTimeOffset createdAt = ParseTimestamp(row.Text(11));
+        string? channelId = row.TextOrNull(12);
+        string? channelName = row.TextOrNull(13);
+        string? modelId = row.TextOrNull(14);
         return new AgentMessage(
             id, sessionId, turnId, seq, role, content,
-            thinking, contextJson, status, errorCode, errorMessage, createdAt);
+            thinking, contextJson, status, errorCode, errorMessage, createdAt,
+            channelId, channelName, modelId);
     }
 
     private static string FormatTimestamp(DateTimeOffset value) =>
@@ -337,7 +460,9 @@ public sealed partial class ProjectStore
         "completed" => "completed",
         "cancelled" => "cancelled",
         "error" => "error",
-        _ => throw InvalidAgent("Message status must be streaming, completed, cancelled, or error."),
+        "waiting" => "waiting",
+        "partial" => "partial",
+        _ => throw InvalidAgent("Message status must be streaming, completed, cancelled, error, waiting, or partial."),
     };
 
     private static ProjectException InvalidAgent(string message) => new("invalid_agent_data", message);

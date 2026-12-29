@@ -21,7 +21,9 @@ public interface IAgentRuntimeSession : IAsyncDisposable
 /// <summary>Options that the session manager passes when opening a runtime session.</summary>
 public sealed record AgentSessionOpenOptions(
     string? ExternalSessionId = null,
-    string? PermissionMode = null);
+    string? PermissionMode = null,
+    string? AccountId = null,
+    IReadOnlyCollection<AgentConfirmedCatalogModel>? ConfirmedModels = null);
 
 public interface IAgentAdapter
 {

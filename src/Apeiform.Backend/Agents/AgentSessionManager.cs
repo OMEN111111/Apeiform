@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Apeiform.Contracts;
@@ -17,21 +18,54 @@ public sealed class AgentSessionManager : IAsyncDisposable
     private const int MaxAttachedTitleChars = 80;
     private const int MaxAttachedSummaryChars = 300;
     private const int ProjectBusyMaxRetries = 3;
+    private const int MaxPendingTickets = 64;
     private static readonly TimeSpan ProjectBusyRetryDelay = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan ConfirmationTicketTtl = TimeSpan.FromSeconds(60);
     private static readonly JsonSerializerOptions ContextJsonOptions = new(JsonSerializerDefaults.Web);
 
+    private sealed record IssuedCatalogTicket(
+        string ChannelId,
+        string? AccountId,
+        bool Revoke,
+        string PlanDigestSha256,
+        DateTimeOffset ExpiresAt);
+
+    private sealed record IssuedForceDeleteTicket(
+        string ManifestPath,
+        Guid SessionId,
+        string ChannelId,
+        Guid ActiveTurnId,
+        string PlanDigestSha256,
+        DateTimeOffset ExpiresAt);
+
     private readonly Dictionary<string, IAgentAdapter> _adapters;
+    private readonly AgentChannelRegistryStore? _registry;
     private readonly ConcurrentDictionary<SessionKey, ActiveSessionState> _sessions = new();
     private readonly ConcurrentDictionary<SessionKey, byte> _verifiedSessions = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _projectGates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, IssuedCatalogTicket> _pendingCatalogTickets = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IssuedForceDeleteTicket> _pendingForceDeleteTickets = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly object _disposeLock = new();
     private volatile bool _disposed;
 
-    public AgentSessionManager(IEnumerable<IAgentAdapter>? adapters = null)
+    internal int PendingCatalogTicketCount => _pendingCatalogTickets.Count;
+    internal int PendingForceDeleteTicketCount => _pendingForceDeleteTickets.Count;
+
+    public AgentSessionManager(IEnumerable<IAgentAdapter>? adapters = null, string? dataDirectory = null)
     {
-        IEnumerable<IAgentAdapter> source = adapters ?? [new OpenCodeAdapter(), new CodexAdapter(), new ClaudeCodeAdapter()];
+        IEnumerable<IAgentAdapter> source = adapters ??
+        [
+            new T3CodeAdapter(),
+            new AntigravityAdapter(),
+            new DshAdapter(),
+            new CodexAdapter(),
+            new OpenCodeAdapter(),
+            new ClaudeCodeAdapter(),
+        ];
         _adapters = source.ToDictionary(a => a.ProviderId, StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(dataDirectory))
+            _registry = new AgentChannelRegistryStore(dataDirectory);
     }
 
     public async Task<AgentProviderInfo[]> ListProvidersAsync(CancellationToken ct = default)
@@ -45,8 +79,892 @@ public sealed class AgentSessionManager : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         IAgentAdapter adapter = RequireAdapter(providerId);
+        if (adapter is AntigravityAdapter agy)
+        {
+            StoredAgentChannel? agyRow = _registry?.Get("antigravity");
+            return agy.ListModelsForAccountAsync(agyRow?.AccountId, projectRoot: null, confirmedEntries: GetConfirmedModels("antigravity"), ct: ct);
+        }
         return adapter.ListModelsAsync(ct);
     }
+
+    public async Task<AgentChannelRecord[]> ListChannelsAsync(string? projectPath = null, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        StoredAgentChannel[] stored = _registry?.List() ?? [];
+        var storedById = stored.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
+
+        string? projectRoot = ResolveProjectDirectory(projectPath);
+        // Single shared T3 probe avoids running duplicate t3 CLI calls for t3-code + antigravity.
+        T3ProbeSnapshot t3Snap = await T3CodeAdapter.ProbeStatusAsync(projectRoot, ct).ConfigureAwait(false);
+        StoredAgentChannel? t3Stored = storedById.TryGetValue("t3-code", out StoredAgentChannel? t3Row) ? t3Row : null;
+        bool t3Ready = t3Snap.CliInstalled && t3Snap.ServerRunning && t3Snap.LimitsApiVerified &&
+            (t3Stored is null || (t3Stored.Added && t3Stored.Enabled));
+
+        string[] orderedIds = ["t3-code", "antigravity", "dsh", "codex", "opencode", "claude"];
+        IEnumerable<string> allIds = orderedIds
+            .Concat(_adapters.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(_adapters.ContainsKey);
+
+        Task<AgentChannelRecord>[] tasks = allIds.Select(id =>
+            BuildChannelRecordAsync(id, storedById.TryGetValue(id, out StoredAgentChannel? s) ? s : null, t3Snap, t3Ready, accountOverride: null, includeModels: true, ct)).ToArray();
+        AgentChannelRecord[] records = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return records;
+    }
+
+    public async Task<AgentChannelProbeResult> ProbeChannelAsync(AgentChannelProbeRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        StoredAgentChannel? stored = _registry?.Get(adapter.ProviderId);
+        string? projectRoot = ResolveProjectDirectory(request.ProjectPath);
+        T3ProbeSnapshot t3Snap = await T3CodeAdapter.ProbeStatusAsync(projectRoot, ct).ConfigureAwait(false);
+        StoredAgentChannel? t3Stored = _registry?.Get("t3-code");
+        bool t3Ready = t3Snap.CliInstalled && t3Snap.ServerRunning && t3Snap.LimitsApiVerified &&
+            (t3Stored is null || (t3Stored.Added && t3Stored.Enabled));
+
+        AgentChannelRecord record = await BuildChannelRecordAsync(
+            adapter.ProviderId,
+            stored,
+            t3Snap,
+            t3Ready,
+            accountOverride: request.AccountId,
+            includeModels: true,
+            ct).ConfigureAwait(false);
+
+        bool reachable = record.Status is "ready" or "catalog_confirmed";
+        string message = record.Warnings.FirstOrDefault()
+            ?? (record.Status == "ready"
+                ? $"{record.DisplayName} 检测通过，共读取 {record.Models.Count(m => m.Verified)} 个实时已验证模型。"
+                : record.Status == "catalog_confirmed"
+                    ? $"{record.DisplayName} 已通过服务校验，已启用 {record.Models.Count(m => m.UserConfirmed)} 个用户确认目录模型（待首次回合验证）。"
+                    : $"{record.DisplayName} 当前不可用（{record.Status}）。");
+        return new AgentChannelProbeResult(record, reachable, message);
+    }
+
+    public async Task<AgentChannelRecord> SaveChannelAsync(AgentChannelSaveRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        AgentChannelRegistryStore registry = RequireRegistry();
+        IAgentAdapter adapter = RequireAdapter(request.Id);
+
+        if (adapter.Kind == AgentProviderKind.AntigravityViaT3 && request.Added)
+        {
+            StoredAgentChannel? t3Row = registry.Get("t3-code");
+            if (t3Row is null || !t3Row.Added)
+            {
+                throw new BackendException(
+                    "agent-dependency-missing",
+                    "Antigravity 渠道依赖 T3 Code。请先在设置页添加并启用 T3 Code 渠道，再添加 Antigravity。");
+            }
+        }
+
+        AgentChannelProbeResult probed = await ProbeChannelAsync(new AgentChannelProbeRequest(adapter.ProviderId, request.AccountId), ct).ConfigureAwait(false);
+        string displayName = string.IsNullOrWhiteSpace(request.DisplayName) ? adapter.DisplayName : request.DisplayName.Trim();
+        AgentModelInfo[] usableModels = probed.Channel.Models.Where(m => m.Verified || m.UserConfirmed).ToArray();
+        string? defaultModel = !string.IsNullOrWhiteSpace(request.DefaultModelId)
+            ? request.DefaultModelId.Trim()
+            : probed.Channel.DefaultModelId
+              ?? usableModels.FirstOrDefault(m => m.IsDefault)?.ModelId
+              ?? usableModels.FirstOrDefault()?.ModelId;
+        string? accountId = !string.IsNullOrWhiteSpace(request.AccountId)
+            ? request.AccountId.Trim()
+            : probed.Channel.AccountId ?? probed.Channel.Accounts.FirstOrDefault()?.AccountId;
+
+        registry.Save(
+            adapter.ProviderId,
+            adapter.Kind,
+            displayName,
+            added: request.Added,
+            enabled: request.Added && request.Enabled,
+            setAsDefault: request.SetAsDefault,
+            accountId: accountId,
+            defaultModelId: defaultModel,
+            status: probed.Channel.Status,
+            componentVersion: probed.Channel.ComponentVersion,
+            executablePath: probed.Channel.ExecutablePath,
+            cachedModels: probed.Channel.Models.Where(m => m.Verified).ToArray(),
+            cachedWarnings: probed.Channel.Warnings);
+
+        AgentChannelProbeResult refreshed = await ProbeChannelAsync(new AgentChannelProbeRequest(adapter.ProviderId, accountId), ct).ConfigureAwait(false);
+        return refreshed.Channel;
+    }
+
+    // ---- B3: Dedicated Server-Computed Catalog Confirmation Plan / Ticket / Apply ----
+
+    public async Task<AgentCatalogConfirmPlan> PlanCatalogConfirmAsync(
+        AgentCatalogConfirmPlanRequest request,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        if (adapter.Kind is not (AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3))
+        {
+            return new AgentCatalogConfirmPlan(
+                adapter.ProviderId, null, request.Revoke, Allowed: false, [],
+                Summary: string.Empty, PlanDigestSha256: null,
+                Note: $"渠道 '{adapter.DisplayName}' 不使用参考目录冷启动确认流程。");
+        }
+
+        AgentChannelRegistryStore registry = RequireRegistry();
+        StoredAgentChannel? stored = registry.Get(adapter.ProviderId);
+        string? projectRoot = ResolveProjectDirectory(request.ProjectPath);
+        T3ProbeSnapshot t3Snap = await T3CodeAdapter.ProbeStatusAsync(projectRoot, ct).ConfigureAwait(false);
+
+        if (!t3Snap.CliInstalled || !t3Snap.ServerRunning || !t3Snap.LimitsApiVerified)
+        {
+            return new AgentCatalogConfirmPlan(
+                adapter.ProviderId, request.AccountId, request.Revoke, Allowed: false, [],
+                Summary: string.Empty, PlanDigestSha256: null,
+                Note: "T3 Code 桌面版服务（端口 3773）未运行或官方 CLI 校验未通过，无法计算可确认目录。");
+        }
+
+        string? scopeAccountId = null;
+        if (adapter.Kind == AgentProviderKind.AntigravityViaT3)
+        {
+            string requestedAcc = (!string.IsNullOrWhiteSpace(request.AccountId) ? request.AccountId : stored?.AccountId ?? string.Empty).Trim();
+            AgentAccountOption? matchedAcc = t3Snap.AntigravityAccounts.FirstOrDefault(a =>
+                string.Equals(a.AccountId, requestedAcc, StringComparison.OrdinalIgnoreCase));
+            if (matchedAcc is null)
+            {
+                return new AgentCatalogConfirmPlan(
+                    adapter.ProviderId, requestedAcc.Length > 0 ? requestedAcc : null, request.Revoke, Allowed: false, [],
+                    Summary: string.Empty, PlanDigestSha256: null,
+                    Note: "Antigravity 目录确认必须绑定当前实时登录的特定账号；未找到匹配的已登录账号。");
+            }
+            scopeAccountId = matchedAcc.AccountId;
+        }
+        else if (!string.IsNullOrWhiteSpace(request.AccountId))
+        {
+            string requestedAcc = request.AccountId.Trim();
+            AgentAccountOption? matchedAcc = t3Snap.AntigravityAccounts.FirstOrDefault(a =>
+                string.Equals(a.AccountId, requestedAcc, StringComparison.OrdinalIgnoreCase));
+            if (matchedAcc is null)
+            {
+                return new AgentCatalogConfirmPlan(
+                    adapter.ProviderId, requestedAcc, request.Revoke, Allowed: false, [],
+                    Summary: string.Empty, PlanDigestSha256: null,
+                    Note: $"账号 '{requestedAcc}' 未在当前 T3 Code 服务中登录，已拒绝。");
+            }
+            scopeAccountId = matchedAcc.AccountId;
+        }
+
+        AgentConfirmedCatalogModel[] targets;
+        if (request.Revoke)
+        {
+            AgentConfirmedCatalogModel[] existing = stored?.ConfirmedModels ?? [];
+            targets = (scopeAccountId is not null
+                ? existing.Where(e => string.Equals(e.AccountId, scopeAccountId, StringComparison.OrdinalIgnoreCase))
+                : existing)
+                .OrderBy(e => e.AccountId, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(e => e.ModelSlug, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (targets.Length == 0)
+            {
+                return new AgentCatalogConfirmPlan(
+                    adapter.ProviderId, scopeAccountId, Revoke: true, Allowed: false, [],
+                    Summary: string.Empty, PlanDigestSha256: null,
+                    Note: "当前账号/渠道下没有已确认的目录模型可撤销。");
+            }
+        }
+        else
+        {
+            // Server-computed strictly from live T3 accounts & fixed catalog — NEVER trusts client-supplied model lists.
+            targets = T3CodeAdapter.ComputeCatalogTargets(t3Snap, adapter.ProviderId, scopeAccountId);
+            if (targets.Length == 0)
+            {
+                return new AgentCatalogConfirmPlan(
+                    adapter.ProviderId, scopeAccountId, Revoke: false, Allowed: false, [],
+                    Summary: string.Empty, PlanDigestSha256: null,
+                    Note: "当前账号下没有需要冷启动确认的未验证目录模型（可能已全部实时验证或无登录账号）。");
+            }
+        }
+
+        string digest = ComputeCatalogPlanDigest(adapter.ProviderId, scopeAccountId, request.Revoke, targets);
+        string summary = string.Join(", ", targets.Select(t => $"{t.AccountId}::{t.ModelSlug}"));
+        string note = request.Revoke
+            ? "撤销后，上述账号绑定目录模型将恢复为未确认状态并禁止发送（不影响其他账号）。"
+            : "仅对上述明确绑定的 (渠道, 账号, 模型) 三元组启用冷启动（状态标为 catalog_confirmed，非实时验证，不跨账号共享）。";
+
+        // Preview ONLY: strictly 0 tickets minted.
+        return new AgentCatalogConfirmPlan(
+            adapter.ProviderId, scopeAccountId, request.Revoke, Allowed: true, targets, summary, digest, note);
+    }
+
+    public async Task<AgentCatalogConfirmTicket> IssueCatalogConfirmTicketAsync(
+        AgentCatalogIssueTicketRequest request,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string expectedDigest = (request.ExpectedPlanDigestSha256 ?? string.Empty).Trim();
+        if (expectedDigest.Length == 0)
+            throw new BackendException("catalog-digest-required", "签发目录确认票据必须提供待确认计划的 SHA-256 摘要。");
+
+        AgentCatalogConfirmPlan livePlan = await PlanCatalogConfirmAsync(
+            new AgentCatalogConfirmPlanRequest(request.ChannelId, request.AccountId, request.Revoke, request.ProjectPath),
+            ct).ConfigureAwait(false);
+        if (!livePlan.Allowed || string.IsNullOrWhiteSpace(livePlan.PlanDigestSha256))
+            throw new BackendException("catalog-confirm-disallowed", livePlan.Note ?? "当前状态不允许执行目录确认操作。");
+        if (!FixedTimeEqualsAscii(livePlan.PlanDigestSha256, expectedDigest))
+            throw new BackendException("catalog-plan-drifted", "目录确认计划已变化，票据签发已中止，请重新预览确认。");
+
+        PruneExpiredTickets(_pendingCatalogTickets, t => t.ExpiresAt);
+        string ticket = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
+        DateTimeOffset expiresAt = DateTimeOffset.UtcNow + ConfirmationTicketTtl;
+        _pendingCatalogTickets[ticket] = new IssuedCatalogTicket(
+            livePlan.ChannelId, livePlan.AccountId, livePlan.Revoke, livePlan.PlanDigestSha256, expiresAt);
+
+        return new AgentCatalogConfirmTicket(
+            livePlan.ChannelId, livePlan.AccountId, livePlan.Revoke, livePlan.PlanDigestSha256, ticket, expiresAt);
+    }
+
+    public async Task<AgentChannelRecord> ApplyCatalogConfirmAsync(
+        AgentCatalogApplyRequest request,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string ticket = (request.ConfirmationTicket ?? string.Empty).Trim();
+        string providedDigest = (request.PlanDigestSha256 ?? string.Empty).Trim();
+        if (ticket.Length == 0 || providedDigest.Length == 0)
+            throw new BackendException("catalog-ticket-required", "修改目录模型确认状态必须携带桌面原生确认层签发的一次性票据与计划摘要。");
+
+        if (!_pendingCatalogTickets.TryRemove(ticket, out IssuedCatalogTicket? issued))
+            throw new BackendException("catalog-ticket-invalid", "目录确认票据无效、已使用或已过期，请重新打开原生确认弹窗。");
+
+        if (DateTimeOffset.UtcNow > issued.ExpiresAt)
+            throw new BackendException("catalog-ticket-expired", "目录确认票据已过期（有效期 60 秒），请重新确认。");
+
+        string cleanChannel = RequireAdapter(request.ChannelId).ProviderId;
+        string? cleanAcc = string.IsNullOrWhiteSpace(request.AccountId) ? null : request.AccountId.Trim();
+        if (!string.Equals(issued.ChannelId, cleanChannel, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(issued.AccountId, cleanAcc, StringComparison.OrdinalIgnoreCase) ||
+            issued.Revoke != request.Revoke ||
+            !FixedTimeEqualsAscii(issued.PlanDigestSha256, providedDigest))
+        {
+            throw new BackendException("catalog-ticket-mismatch", "目录确认票据与请求的渠道、账号、操作或计划摘要不匹配，已拒绝。");
+        }
+
+        AgentCatalogConfirmPlan livePlan = await PlanCatalogConfirmAsync(
+            new AgentCatalogConfirmPlanRequest(cleanChannel, issued.AccountId, issued.Revoke, request.ProjectPath),
+            ct).ConfigureAwait(false);
+        if (!livePlan.Allowed || string.IsNullOrWhiteSpace(livePlan.PlanDigestSha256) ||
+            !FixedTimeEqualsAscii(livePlan.PlanDigestSha256, issued.PlanDigestSha256))
+        {
+            throw new BackendException("catalog-plan-drifted", "目录确认目标已在确认后发生变更，已拒绝写入，请重新确认。");
+        }
+
+        AgentChannelRegistryStore registry = RequireRegistry();
+        AgentConfirmedCatalogModel[] replacement = issued.Revoke ? [] : livePlan.TargetModels;
+        registry.SetConfirmedCatalogModels(cleanChannel, issued.AccountId, replacement);
+
+        AgentChannelProbeResult refreshed = await ProbeChannelAsync(
+            new AgentChannelProbeRequest(cleanChannel, issued.AccountId, request.ProjectPath), ct).ConfigureAwait(false);
+        return refreshed.Channel;
+    }
+
+    // ---- B2: Dedicated Active-Remote Force-Delete Plan / Ticket ----
+
+    public async Task<AgentDeleteRemotePlan> PlanForceDeleteActiveRemoteAsync(
+        AgentDeleteRemotePlanRequest request,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        if (request.SessionId == Guid.Empty)
+            throw new BackendException("invalid-payload", "A valid agent session ID is required.");
+
+        var key = new SessionKey(normalized, request.SessionId);
+        bool existsInProject = await VerifySessionInProjectAsync(key, "session-project-mismatch", "无权操作其他项目的会话。", ct).ConfigureAwait(false);
+        if (!existsInProject)
+            throw new BackendException("agent_session_missing", "指定的会话不存在。");
+
+        AgentSession sess = await WithProjectAsync(normalized, project => project.GetAgentSession(request.SessionId), ct).ConfigureAwait(false)
+            ?? throw new BackendException("agent_session_missing", "指定的会话不存在。");
+
+        bool nonCancellableRemote = _adapters.TryGetValue(sess.ChannelId, out IAgentAdapter? sessAdapter) &&
+            sessAdapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3;
+        if (!nonCancellableRemote)
+            throw new BackendException("delete-remote-not-applicable", "该会话不是不可远端中断的 T3/Antigravity 会话，可直接常规删除。");
+
+        if (!_sessions.TryGetValue(key, out ActiveSessionState? active) || active.ActiveTurnId is not Guid activeTurnId)
+            throw new BackendException("delete-remote-not-active", "该会话当前没有活跃的远端回合，可直接常规删除。");
+
+        string digest = ComputeForceDeletePlanDigest(normalized, sess.SessionId, sess.ChannelId, activeTurnId, sess.ExternalSessionId);
+        string warn = "该 T3 Code / Antigravity 会话的远端回合仍在运行，官方 CLI 不支持远端中断；继续删除仅移除 Apeiform 本地记录，远端线程将继续执行且不会取消。";
+        // Preview ONLY: strictly 0 tickets minted.
+        return new AgentDeleteRemotePlan(
+            normalized, sess.SessionId, sess.ChannelId, sess.ChannelName, activeTurnId, sess.ExternalSessionId, digest, warn);
+    }
+
+    public async Task<AgentDeleteRemoteTicket> IssueForceDeleteTicketAsync(
+        AgentDeleteRemoteIssueTicketRequest request,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string expectedDigest = (request.ExpectedPlanDigestSha256 ?? string.Empty).Trim();
+        if (expectedDigest.Length == 0)
+            throw new BackendException("delete-digest-required", "签发强制删除票据必须提供计划 SHA-256 摘要。");
+
+        AgentDeleteRemotePlan livePlan = await PlanForceDeleteActiveRemoteAsync(
+            new AgentDeleteRemotePlanRequest(request.ManifestPath, request.SessionId), ct).ConfigureAwait(false);
+        if (!FixedTimeEqualsAscii(livePlan.PlanDigestSha256, expectedDigest))
+            throw new BackendException("delete-plan-drifted", "会话活跃回合状态已变化，强制删除票据签发已中止，请重试。");
+
+        PruneExpiredTickets(_pendingForceDeleteTickets, t => t.ExpiresAt);
+        string ticket = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
+        DateTimeOffset expiresAt = DateTimeOffset.UtcNow + ConfirmationTicketTtl;
+        _pendingForceDeleteTickets[ticket] = new IssuedForceDeleteTicket(
+            livePlan.ManifestPath, livePlan.SessionId, livePlan.ChannelId, livePlan.ActiveTurnId, livePlan.PlanDigestSha256, expiresAt);
+
+        return new AgentDeleteRemoteTicket(
+            livePlan.ManifestPath, livePlan.SessionId, livePlan.ActiveTurnId, livePlan.PlanDigestSha256, ticket, expiresAt);
+    }
+
+    private static string ComputeCatalogPlanDigest(
+        string channelId,
+        string? accountId,
+        bool revoke,
+        AgentConfirmedCatalogModel[] targets)
+    {
+        var sb = new StringBuilder();
+        sb.Append("catalog-v1|").Append(channelId.ToLowerInvariant())
+          .Append('|').Append(accountId ?? "*")
+          .Append('|').Append(revoke ? "revoke" : "confirm");
+        foreach (AgentConfirmedCatalogModel t in targets.OrderBy(x => x.AccountId, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.ModelSlug, StringComparer.OrdinalIgnoreCase))
+            sb.Append('|').Append(t.ChannelId.ToLowerInvariant()).Append(':').Append(t.AccountId).Append(':').Append(t.ModelSlug);
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+    }
+
+    private static string ComputeForceDeletePlanDigest(
+        string normalizedManifestPath,
+        Guid sessionId,
+        string channelId,
+        Guid activeTurnId,
+        string? externalSessionId)
+    {
+        string canonical = $"delete-remote-v1|{normalizedManifestPath.ToLowerInvariant()}|{sessionId:D}|{channelId.ToLowerInvariant()}|{activeTurnId:D}|{externalSessionId ?? ""}";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+    }
+
+    private static bool FixedTimeEqualsAscii(string a, string b)
+    {
+        byte[] ba = Encoding.ASCII.GetBytes(a);
+        byte[] bb = Encoding.ASCII.GetBytes(b);
+        return ba.Length == bb.Length && CryptographicOperations.FixedTimeEquals(ba, bb);
+    }
+
+    private static void PruneExpiredTickets<T>(ConcurrentDictionary<string, T> map, Func<T, DateTimeOffset> getExpiry)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (KeyValuePair<string, T> kv in map)
+        {
+            if (now > getExpiry(kv.Value))
+                map.TryRemove(kv.Key, out _);
+        }
+        while (map.Count >= MaxPendingTickets)
+        {
+            KeyValuePair<string, T> oldest = map.OrderBy(kv => getExpiry(kv.Value)).FirstOrDefault();
+            if (string.IsNullOrEmpty(oldest.Key)) break;
+            map.TryRemove(oldest.Key, out _);
+        }
+    }
+
+    public Task<bool> DeleteChannelAsync(AgentChannelDeleteRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        AgentChannelRegistryStore registry = RequireRegistry();
+        IAgentAdapter adapter = RequireAdapter(request.Id);
+        return Task.FromResult(registry.Remove(adapter.ProviderId));
+    }
+
+    public async Task<AgentChannelRecord> SetChannelEnabledAsync(AgentChannelToggleRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        AgentChannelRegistryStore registry = RequireRegistry();
+        IAgentAdapter adapter = RequireAdapter(request.Id);
+        registry.SetEnabled(adapter.ProviderId, request.Enabled);
+        AgentChannelProbeResult refreshed = await ProbeChannelAsync(new AgentChannelProbeRequest(adapter.ProviderId), ct).ConfigureAwait(false);
+        return refreshed.Channel;
+    }
+
+    public async Task<AgentChannelRecord[]> SetDefaultChannelAsync(AgentChannelDefaultRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        AgentChannelRegistryStore registry = RequireRegistry();
+        IAgentAdapter adapter = RequireAdapter(request.Id);
+        registry.SetDefault(adapter.ProviderId, request.DefaultModelId);
+        return await ListChannelsAsync(projectPath: null, ct: ct).ConfigureAwait(false);
+    }
+
+    public async Task<AgentLaunchHostResult> LaunchHostAsync(AgentLaunchHostRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string cleanId = RequireText(request.ChannelId).Trim().ToLowerInvariant();
+        if (cleanId is "t3-code" or "antigravity")
+            return await T3CodeAdapter.LaunchDesktopHostAsync(ct).ConfigureAwait(false);
+        throw new BackendException("invalid-payload", $"渠道 '{cleanId}' 不支持启动桌面宿主服务。");
+    }
+
+    public Task<AgentComponentPlan> PlanComponentAsync(AgentComponentPlanRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        return AgentComponentManager.BuildPlanAsync(adapter.ProviderId, request.Action, adapter, ct);
+    }
+
+    public Task<AgentComponentTicket> IssueComponentTicketAsync(AgentComponentIssueTicketRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        return AgentComponentManager.IssueConfirmationTicketAsync(request, adapter, ct);
+    }
+
+    public Task<AgentComponentExecuteResult> ExecuteComponentAsync(AgentComponentExecuteRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        return AgentComponentManager.ExecuteAsync(request, adapter, ct);
+    }
+
+    private async Task<AgentChannelRecord> BuildChannelRecordAsync(
+        string channelId,
+        StoredAgentChannel? stored,
+        T3ProbeSnapshot t3Snap,
+        bool t3Ready,
+        string? accountOverride,
+        bool includeModels,
+        CancellationToken ct)
+    {
+        IAgentAdapter adapter = RequireAdapter(channelId);
+        bool added = stored?.Added ?? (channelId is "codex" or "opencode" or "claude");
+        bool enabled = stored?.Enabled ?? (channelId == "codex");
+        bool isDefault = stored?.IsDefault ?? false;
+        string displayName = stored?.DisplayName ?? adapter.DisplayName;
+        string? accountId = !string.IsNullOrWhiteSpace(accountOverride) ? accountOverride.Trim() : stored?.AccountId;
+        string? defaultModelId = stored?.DefaultModelId;
+
+        AgentProviderInfo info;
+        AgentModelInfo[] models = [];
+        AgentAccountOption[] accounts = [];
+        bool hostRunning = true;
+        string? dependencyChannelId = null;
+        bool dependencyReady = true;
+        string? modelsSource = null;
+        DateTimeOffset? modelsCachedAt = null;
+        var warnings = new List<string>();
+
+        AgentConfirmedCatalogModel[] confirmedList = stored?.ConfirmedModels ?? [];
+
+        if (adapter.Kind == AgentProviderKind.T3CodeCli)
+        {
+            info = await adapter.DetectAsync(ct).ConfigureAwait(false);
+            hostRunning = t3Snap.ServerRunning && t3Snap.LimitsApiVerified;
+            accounts = t3Snap.AntigravityAccounts;
+            models = includeModels && hostRunning ? ApplyUserConfirmedCatalog(adapter.ProviderId, t3Snap.AllModels, confirmedList) : [];
+            modelsSource = hostRunning ? ComputeT3ModelsSource(models) : null;
+            modelsCachedAt = hostRunning ? t3Snap.ProbedAt : null;
+            warnings.AddRange(t3Snap.Warnings);
+            if (hostRunning && !models.Any(m => m.Verified) && models.Any(m => m.UserConfirmed))
+                warnings.Add("当前使用用户经原生确认的账号绑定目录模型（catalog-confirmed，非实时验证）；首次回合后将自动升级为实时观测验证。");
+        }
+        else if (adapter.Kind == AgentProviderKind.AntigravityViaT3)
+        {
+            info = await adapter.DetectAsync(ct).ConfigureAwait(false);
+            dependencyChannelId = "t3-code";
+            dependencyReady = t3Ready;
+            hostRunning = t3Snap.ServerRunning && t3Snap.LimitsApiVerified;
+            accounts = t3Snap.AntigravityAccounts;
+            if (!string.IsNullOrWhiteSpace(accountId) &&
+                !accounts.Any(a => string.Equals(a.AccountId, accountId, StringComparison.OrdinalIgnoreCase)))
+            {
+                // Saved account ID no longer present in live T3 accounts; keep saved ID for honest error reporting.
+                warnings.Add($"已保存的 Antigravity 账号 '{accountId}' 未在当前 T3 Code 中登录，请重新选择有效账号。");
+            }
+            else if (string.IsNullOrWhiteSpace(accountId) && accounts.Length > 0)
+            {
+                accountId = accounts[0].AccountId;
+            }
+
+            if (includeModels && hostRunning && !string.IsNullOrWhiteSpace(accountId) &&
+                t3Snap.ModelsByAccount.TryGetValue(accountId, out AgentModelInfo[]? accModels))
+            {
+                models = ApplyUserConfirmedCatalog(adapter.ProviderId, accModels, confirmedList);
+                modelsSource = ComputeT3ModelsSource(models);
+                modelsCachedAt = t3Snap.ProbedAt;
+            }
+            else
+            {
+                models = [];
+            }
+
+            if (!t3Ready)
+                warnings.Add("依赖 T3 Code 渠道：请先在设置页添加并启动 T3 Code 桌面版（端口 3773）。");
+            if (hostRunning && !models.Any(m => m.Verified) && models.Any(m => m.UserConfirmed))
+                warnings.Add("当前使用用户经原生确认的账号绑定目录模型（catalog-confirmed，非实时验证）；首次回合后将自动升级为实时观测验证。");
+            warnings.AddRange(info.Warnings.Where(w => !warnings.Contains(w, StringComparer.Ordinal)));
+        }
+        else
+        {
+            info = await adapter.DetectAsync(ct).ConfigureAwait(false);
+            warnings.AddRange(info.Warnings);
+            if (includeModels && info.Installed && info.Implemented)
+            {
+                if (adapter.Kind is AgentProviderKind.DshHeadless or AgentProviderKind.CodexAppServer)
+                {
+                    AgentModelListResult modelRes = await adapter.ListModelsAsync(ct).ConfigureAwait(false);
+                    models = modelRes.Models;
+                    modelsSource = adapter.Kind == AgentProviderKind.DshHeadless ? "dsh-dump-config" : "codex-app-server";
+                    modelsCachedAt = DateTimeOffset.UtcNow;
+                    if (!string.IsNullOrWhiteSpace(modelRes.Warning))
+                        warnings.Add(modelRes.Warning);
+                }
+                else
+                {
+                    models = stored?.CachedModels ?? [];
+                    modelsSource = models.Length > 0 ? "registry-cache" : null;
+                    modelsCachedAt = stored?.UpdatedAt;
+                }
+            }
+        }
+
+        string status = ComputeChannelStatus(adapter.Kind, info, hostRunning, dependencyReady, accounts, models, accountId);
+        // Honest local installation state only (no remote latest-version check claimed).
+        string updateStatus = info.Installed ? "installed" : "missing";
+
+        AgentModelInfo[] verifiedModels = models.Where(m => m.Verified).ToArray();
+        AgentModelInfo[] usableModels = models.Where(m => m.Verified || m.UserConfirmed).ToArray();
+        if (string.IsNullOrWhiteSpace(defaultModelId) && usableModels.Length > 0)
+            defaultModelId = usableModels.FirstOrDefault(m => m.IsDefault)?.ModelId ?? usableModels[0].ModelId;
+
+        if (_registry is not null && stored is not null)
+        {
+            try
+            {
+                // Persist only verified live models (and zero PII/email/displayName).
+                AgentModelInfo[] cacheableModels = adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3
+                    ? verifiedModels
+                    : models;
+                _registry.UpdateProbeCache(
+                    channelId,
+                    status,
+                    info.Version,
+                    info.ExecutablePath,
+                    cacheableModels.Length > 0 ? cacheableModels : [],
+                    [.. warnings]);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        return new AgentChannelRecord(
+            Id: channelId,
+            Kind: adapter.Kind,
+            DisplayName: displayName,
+            Added: added,
+            Enabled: enabled,
+            IsDefault: isDefault,
+            AccountId: accountId,
+            DefaultModelId: defaultModelId,
+            Status: status,
+            ComponentVersion: info.Version,
+            UpdateStatus: updateStatus,
+            ExecutablePath: info.ExecutablePath,
+            AuthState: info.AuthState,
+            Installed: info.Installed,
+            Implemented: info.Implemented,
+            HostRunning: hostRunning,
+            DependencyChannelId: dependencyChannelId,
+            DependencyReady: dependencyReady,
+            Models: models,
+            Accounts: accounts,
+            Warnings: [.. warnings.Distinct(StringComparer.Ordinal)],
+            PermissionModes: adapter.PermissionModeSupport,
+            LoginCommandHint: info.LoginCommandHint,
+            InstallSourceHint: info.InstallCommandHint,
+            UpdatedAt: stored?.UpdatedAt ?? DateTimeOffset.UtcNow,
+            SupportsCancel: info.Capabilities.SupportsCancel,
+            ModelsSource: modelsSource,
+            ModelsCachedAt: modelsCachedAt,
+            ConfirmedModels: confirmedList);
+    }
+
+    private static AgentModelInfo[] ApplyUserConfirmedCatalog(
+        string channelId,
+        AgentModelInfo[] models,
+        AgentConfirmedCatalogModel[] confirmedEntries)
+    {
+        if (models.Length == 0 || confirmedEntries.Length == 0)
+            return models;
+        string cleanChannel = channelId.Trim().ToLowerInvariant();
+        var result = new AgentModelInfo[models.Length];
+        for (int i = 0; i < models.Length; i++)
+        {
+            AgentModelInfo m = models[i];
+            if (!m.Verified)
+            {
+                // Strictly require exact (channelId, accountId, modelSlug) triple match — ZERO bare-slug cross-account inheritance!
+                string? accountId;
+                string? modelSlug;
+                if (string.Equals(cleanChannel, "t3-code", StringComparison.Ordinal))
+                {
+                    (accountId, modelSlug) = T3CodeAdapter.ParseCompositeModel(null, m.ModelId);
+                }
+                else
+                {
+                    accountId = string.IsNullOrWhiteSpace(m.ProviderLabel) ? null : m.ProviderLabel.Trim();
+                    modelSlug = m.ModelId.Contains("::", StringComparison.Ordinal) ? null : m.ModelId.Trim();
+                }
+
+                if (!string.IsNullOrWhiteSpace(accountId) &&
+                    !string.IsNullOrWhiteSpace(modelSlug) &&
+                    T3CodeAdapter.HasExactTriple(confirmedEntries, cleanChannel, accountId, modelSlug))
+                {
+                    string nextName = m.DisplayName.Replace("（已知模型目录·未实时验证）", "（用户确认目录·待首次验证）", StringComparison.Ordinal);
+                    if (nextName == m.DisplayName && !nextName.Contains("用户确认目录", StringComparison.Ordinal))
+                        nextName = $"{m.DisplayName}（用户确认目录·待首次验证）";
+                    result[i] = m with
+                    {
+                        DisplayName = nextName,
+                        Verified = false,
+                        UserConfirmed = true,
+                        Source = "catalog-confirmed",
+                        Description = "T3 CLI 无模型枚举接口；此项已针对当前账号经原生确认用于冷启动，首次回合后将自动升级为实时观测验证",
+                    };
+                    continue;
+                }
+            }
+            result[i] = m;
+        }
+        return result;
+    }
+
+    private static string? ComputeT3ModelsSource(AgentModelInfo[] models) =>
+        models.Any(m => m.Verified) ? "t3-thread-observed"
+        : models.Any(m => m.UserConfirmed) ? "catalog-confirmed"
+        : models.Length > 0 ? "catalog-unverified"
+        : null;
+
+    private AgentConfirmedCatalogModel[] GetConfirmedModels(string channelId) =>
+        _registry?.Get(channelId)?.ConfirmedModels ?? [];
+
+    private static string ComputeChannelStatus(
+        AgentProviderKind kind,
+        AgentProviderInfo info,
+        bool hostRunning,
+        bool dependencyReady,
+        AgentAccountOption[] accounts,
+        AgentModelInfo[] models,
+        string? selectedAccountId)
+    {
+        if (!info.Installed) return "not_installed";
+        if (!info.Implemented) return "not_implemented";
+        if (kind == AgentProviderKind.AntigravityViaT3)
+        {
+            if (!dependencyReady) return "dependency_missing";
+            if (!hostRunning) return "not_running";
+            if (accounts.Length == 0) return "logged_out";
+            if (string.IsNullOrWhiteSpace(selectedAccountId) ||
+                !accounts.Any(a => string.Equals(a.AccountId, selectedAccountId, StringComparison.OrdinalIgnoreCase)))
+                return "logged_out";
+            if (models.Any(m => m.Verified)) return "ready";
+            if (models.Any(m => m.UserConfirmed)) return "catalog_confirmed";
+            return "auth_unknown";
+        }
+        if (kind == AgentProviderKind.T3CodeCli)
+        {
+            if (!hostRunning) return "not_running";
+            if (info.AuthState != AgentAuthState.LoggedIn) return "auth_unknown";
+            if (models.Any(m => m.Verified)) return "ready";
+            if (models.Any(m => m.UserConfirmed)) return "catalog_confirmed";
+            return "auth_unknown";
+        }
+        if (kind == AgentProviderKind.DshHeadless)
+        {
+            return models.Any(m => m.Verified) ? "ready" : "auth_unknown";
+        }
+        if (kind == AgentProviderKind.CodexAppServer)
+        {
+            if (info.AuthState == AgentAuthState.LoggedOut) return "logged_out";
+            if (info.AuthState != AgentAuthState.LoggedIn) return "auth_unknown";
+            // I1: Codex requires live non-empty `model/list` to be considered ready.
+            return models.Any(m => m.Verified) ? "ready" : "auth_unknown";
+        }
+        return info.AuthState switch
+        {
+            AgentAuthState.LoggedIn => "ready",
+            AgentAuthState.LoggedOut => "logged_out",
+            _ => "auth_unknown",
+        };
+    }
+
+    private static string? ResolveProjectDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            string full = Path.GetFullPath(path.Trim());
+            if (Directory.Exists(full)) return full;
+            string? dir = Path.GetDirectoryName(full);
+            return !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir) ? dir : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Unified fail-closed readiness gate executed before creating sessions, switching channel/model, or dispatching turns.
+    /// Verifies registry enabled state, dependency, live probe status, account validity, and live verified (or T3 user-confirmed) model.
+    /// Returns the authoritative channel record AND the exact validated model ID to persist/execute.
+    /// </summary>
+    private async Task<(AgentChannelRecord Channel, string ResolvedModelId)> ValidateChannelReadyForExecutionAsync(
+        IAgentAdapter adapter,
+        string projectRoot,
+        string? requestedModelId,
+        CancellationToken ct)
+    {
+        if (!adapter.IsImplemented)
+        {
+            throw new BackendException(
+                "agent-not-implemented",
+                $"{adapter.DisplayName} 渠道尚未实现，无法执行回合。");
+        }
+
+        if (_registry is not null)
+        {
+            StoredAgentChannel? regRow = _registry.Get(adapter.ProviderId);
+            if (regRow is not null && (!regRow.Added || !regRow.Enabled))
+            {
+                throw new BackendException(
+                    "agent-channel-disabled",
+                    $"{regRow.DisplayName} 渠道未在设置页添加并启用，请先在「设置 → 本地 Agent 渠道」启用。");
+            }
+            if (adapter.Kind == AgentProviderKind.AntigravityViaT3)
+            {
+                StoredAgentChannel? t3Row = _registry.Get("t3-code");
+                if (t3Row is null || !t3Row.Added || !t3Row.Enabled)
+                {
+                    throw new BackendException(
+                        "agent-dependency-missing",
+                        "Antigravity 依赖 T3 Code 渠道：请先在「设置 → 本地 Agent 渠道」添加并启用 T3 Code。");
+                }
+            }
+        }
+
+        // Custom/mock test adapters (outside built-in CLI adapters) still validate against their own DetectAsync + ListModelsAsync.
+        bool isBuiltIn = adapter is T3CodeAdapter or AntigravityAdapter or DshAdapter or CodexAdapter or OpenCodeAdapter or ClaudeCodeAdapter;
+        if (!isBuiltIn)
+        {
+            AgentProviderInfo mockInfo = await adapter.DetectAsync(ct).ConfigureAwait(false);
+            AgentModelListResult mockModels = await adapter.ListModelsAsync(ct).ConfigureAwait(false);
+            string mockStatus = ComputeChannelStatus(adapter.Kind, mockInfo, hostRunning: true, dependencyReady: true, [], mockModels.Models, null);
+            if (!mockInfo.Installed)
+                throw new BackendException("agent-not-installed", $"{adapter.DisplayName} 未安装，无法发送。");
+            if (mockStatus is not ("ready" or "catalog_confirmed"))
+                throw new BackendException("agent-auth-unverified", $"{adapter.DisplayName} 当前状态为 {mockStatus}，未就绪，已拒绝。");
+            string mockModel = !string.IsNullOrWhiteSpace(requestedModelId)
+                ? requestedModelId.Trim()
+                : (mockModels.Models.FirstOrDefault(m => m.Verified || m.UserConfirmed)?.ModelId ?? string.Empty);
+            if (adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3 or AgentProviderKind.DshHeadless or AgentProviderKind.CodexAppServer)
+            {
+                bool allowConfirmed = adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3;
+                AgentModelInfo? matchedMock = mockModels.Models.FirstOrDefault(m => string.Equals(m.ModelId, mockModel, StringComparison.OrdinalIgnoreCase));
+                if (matchedMock is null || !(matchedMock.Verified || (allowConfirmed && matchedMock.UserConfirmed)))
+                    throw new BackendException("agent-model-unverified", $"模型 '{mockModel}' 不在 {adapter.DisplayName} 的可用模型列表中，已拒绝。");
+                mockModel = matchedMock.ModelId;
+            }
+            return (new AgentChannelRecord(
+                adapter.ProviderId, adapter.Kind, adapter.DisplayName, true, true, false, null, mockModel,
+                mockStatus, mockInfo.Version, "installed", mockInfo.ExecutablePath, mockInfo.AuthState, true, true, true, null, true,
+                mockModels.Models, [], mockInfo.Warnings, adapter.PermissionModeSupport, mockInfo.LoginCommandHint, mockInfo.InstallCommandHint,
+                DateTimeOffset.UtcNow, mockInfo.Capabilities.SupportsCancel), mockModel);
+        }
+
+        AgentChannelProbeResult probed = await ProbeChannelAsync(
+            new AgentChannelProbeRequest(adapter.ProviderId, AccountId: null, ProjectPath: projectRoot), ct).ConfigureAwait(false);
+        AgentChannelRecord ch = probed.Channel;
+
+        if (!ch.Installed)
+            throw new BackendException("agent-not-installed", $"{ch.DisplayName} 未在本机安装，无法发送。");
+        if (!ch.DependencyReady)
+            throw new BackendException("agent-dependency-missing", $"{ch.DisplayName} 缺少前置依赖（{ch.DependencyChannelId} 未添加或未运行）。");
+        if (!ch.HostRunning)
+            throw new BackendException("t3-server-not-running", $"{ch.DisplayName} 桌面宿主服务未运行，请先启动后重试。", retryable: true);
+
+        bool isT3Family = adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3;
+        bool statusAllowed = ch.Status == "ready" || (isT3Family && ch.Status == "catalog_confirmed");
+        if (!statusAllowed)
+        {
+            string reason = ch.Warnings.FirstOrDefault() ?? $"{ch.DisplayName} 当前状态为 {ch.Status}，未就绪，已拒绝发送。";
+            string code = ch.Status switch
+            {
+                "logged_out" => "agent-not-logged-in",
+                "auth_unknown" => "agent-auth-unverified",
+                "not_running" => "t3-server-not-running",
+                "dependency_missing" => "agent-dependency-missing",
+                _ => "agent-channel-not-ready",
+            };
+            throw new BackendException(code, reason);
+        }
+
+        if (adapter.Kind == AgentProviderKind.AntigravityViaT3)
+        {
+            if (string.IsNullOrWhiteSpace(ch.AccountId) ||
+                !ch.Accounts.Any(a => string.Equals(a.AccountId, ch.AccountId, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new BackendException("antigravity-account-unavailable", "Antigravity 未绑定有效的已登录账号，请在设置页重新选择。");
+            }
+        }
+
+        string resolvedModel = (requestedModelId ?? string.Empty).Trim();
+        // Enforce live verified (or T3 user-confirmed) model check for all structured-model channels (including Codex).
+        if (adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3 or AgentProviderKind.DshHeadless or AgentProviderKind.CodexAppServer)
+        {
+            if (string.IsNullOrWhiteSpace(resolvedModel))
+            {
+                AgentModelInfo? fallback = ch.Models.FirstOrDefault(m =>
+                    !string.IsNullOrWhiteSpace(ch.DefaultModelId) &&
+                    string.Equals(m.ModelId, ch.DefaultModelId, StringComparison.OrdinalIgnoreCase) &&
+                    (m.Verified || (isT3Family && m.UserConfirmed)))
+                    ?? ch.Models.FirstOrDefault(m => m.Verified && m.IsDefault)
+                    ?? ch.Models.FirstOrDefault(m => m.Verified)
+                    ?? (isT3Family ? ch.Models.FirstOrDefault(m => m.UserConfirmed) : null);
+                resolvedModel = fallback?.ModelId ?? string.Empty;
+            }
+
+            if (string.IsNullOrWhiteSpace(resolvedModel))
+                throw new BackendException("agent-model-missing", $"{ch.DisplayName} 尚未选择有效模型，无法发送。");
+
+            AgentModelInfo? matched = ch.Models.FirstOrDefault(m =>
+                string.Equals(m.ModelId, resolvedModel, StringComparison.OrdinalIgnoreCase));
+            bool modelAllowed = matched is not null && (matched.Verified || (isT3Family && matched.UserConfirmed));
+            if (!modelAllowed)
+            {
+                throw new BackendException(
+                    "agent-model-unverified",
+                    $"模型 '{resolvedModel}' 不在 {ch.DisplayName} 的当前可用模型列表中（未实时验证且未经用户确认），已拒绝操作。");
+            }
+            resolvedModel = matched!.ModelId;
+        }
+
+        return (ch, resolvedModel);
+    }
+
+    private AgentChannelRegistryStore RequireRegistry() =>
+        _registry ?? throw new BackendException("agent-registry-unavailable", "Agent channel registry store is not initialized.");
+
+    private static string ChannelKindSlug(AgentProviderKind kind) => kind switch
+    {
+        AgentProviderKind.OpenCodeAcp => "opencode-acp",
+        AgentProviderKind.CodexAppServer => "codex-app-server",
+        AgentProviderKind.ClaudeCodeCli => "claude-cli",
+        AgentProviderKind.T3CodeCli => "t3-code",
+        AgentProviderKind.AntigravityViaT3 => "antigravity-t3",
+        AgentProviderKind.DshHeadless => "dsh-headless",
+        _ => kind.ToString(),
+    };
 
     public async Task<AgentSession[]> ListSessionsAsync(string manifestPath, CancellationToken ct = default)
     {
@@ -77,20 +995,19 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 $"{adapter.DisplayName} 不支持 {permissionMode} 权限模式：{support.AskNote ?? "请选择其他模式。"}");
         }
 
-        await ValidateModelIfSupportedAsync(adapter, request.ModelId, ct).ConfigureAwait(false);
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        string projectRoot = Path.GetDirectoryName(normalized)
+            ?? throw new BackendException("invalid-payload", "Could not resolve project root directory.");
+
+        (_, string resolvedModel) = await ValidateChannelReadyForExecutionAsync(adapter, projectRoot, request.ModelId, ct).ConfigureAwait(false);
+        await ValidateModelIfSupportedAsync(adapter, resolvedModel, ct).ConfigureAwait(false);
 
         string title = string.IsNullOrWhiteSpace(request.Title)
             ? $"{adapter.DisplayName} 会话"
             : request.Title.Trim();
-        string channelKind = adapter.Kind switch
-        {
-            AgentProviderKind.OpenCodeAcp => "opencode-acp",
-            AgentProviderKind.CodexAppServer => "codex-app-server",
-            AgentProviderKind.ClaudeCodeCli => "claude-cli",
-            _ => adapter.Kind.ToString(),
-        };
+        string channelKind = ChannelKindSlug(adapter.Kind);
+        string channelDisplayName = _registry?.Get(adapter.ProviderId)?.DisplayName ?? adapter.DisplayName;
 
-        string normalized = NormalizeManifestPath(request.ManifestPath);
         AgentSession created = await WithProjectAsync(
             normalized,
             project => project.CreateAgentSession(
@@ -98,8 +1015,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 request.CanvasId,
                 adapter.ProviderId,
                 channelKind,
-                adapter.DisplayName,
-                request.ModelId ?? string.Empty,
+                channelDisplayName,
+                resolvedModel,
                 permissionMode),
             ct).ConfigureAwait(false);
         _verifiedSessions[new SessionKey(normalized, created.SessionId)] = 0;
@@ -161,24 +1078,51 @@ public sealed class AgentSessionManager : IAsyncDisposable
                     ?? throw new ProjectException("agent_session_missing", "The selected agent session does not exist."),
                 ct).ConfigureAwait(false);
 
-            IAgentAdapter adapter = RequireAdapter(session.ChannelId);
-            if (adapter.PermissionModeSupport is { } support && !support.Supports(mode))
+            string targetChannelId = !string.IsNullOrWhiteSpace(request.ChannelId) ? request.ChannelId.Trim() : session.ChannelId;
+            bool channelChanged = !string.Equals(targetChannelId, session.ChannelId, StringComparison.OrdinalIgnoreCase);
+            IAgentAdapter adapter = RequireAdapter(targetChannelId);
+            if (!adapter.IsImplemented)
             {
                 throw new BackendException(
-                    "agent-mode-unsupported",
-                    $"{adapter.DisplayName} 不支持 {mode} 权限模式：{NoteFor(support, mode)}");
+                    "agent-not-implemented",
+                    $"{adapter.DisplayName} 渠道尚未实现，无法切换。");
+            }
+            if (adapter.PermissionModeSupport is { } support && !support.Supports(mode))
+            {
+                // When switching channels, gracefully downgrade unsupported mode to Ask if Ask is supported.
+                if (channelChanged && support.Supports(AgentPermissionModes.Ask))
+                    mode = AgentPermissionModes.Ask;
+                else
+                    throw new BackendException(
+                        "agent-mode-unsupported",
+                        $"{adapter.DisplayName} 不支持 {mode} 权限模式：{NoteFor(support, mode)}");
             }
 
-            string modelId = string.IsNullOrWhiteSpace(request.ModelId) ? session.ModelId : request.ModelId.Trim();
-            await ValidateModelIfSupportedAsync(adapter, modelId, ct).ConfigureAwait(false);
+            string projectRoot = Path.GetDirectoryName(normalized)
+                ?? throw new BackendException("invalid-payload", "Could not resolve project root directory.");
+            string candidateModel = !string.IsNullOrWhiteSpace(request.ModelId)
+                ? request.ModelId.Trim()
+                : (channelChanged ? (_registry?.Get(adapter.ProviderId)?.DefaultModelId ?? string.Empty) : session.ModelId);
 
+            // I3: Enforce unified fail-closed channel & model gate BEFORE persisting any switch into SQLite.
+            (_, string resolvedModel) = await ValidateChannelReadyForExecutionAsync(adapter, projectRoot, candidateModel, ct).ConfigureAwait(false);
+            await ValidateModelIfSupportedAsync(adapter, resolvedModel, ct).ConfigureAwait(false);
+
+            string channelDisplayName = _registry?.Get(adapter.ProviderId)?.DisplayName ?? adapter.DisplayName;
             AgentSession updated = await WithProjectAsync(
                 normalized,
-                project => project.UpdateAgentSessionSettings(request.SessionId, modelId, mode),
+                project => project.UpdateAgentSessionSettings(
+                    request.SessionId,
+                    resolvedModel,
+                    mode,
+                    channelId: channelChanged ? adapter.ProviderId : null,
+                    channelKind: channelChanged ? ChannelKindSlug(adapter.Kind) : null,
+                    channelName: channelChanged ? channelDisplayName : null,
+                    clearExternalSessionId: channelChanged),
                 ct).ConfigureAwait(false);
             _verifiedSessions[key] = 0;
 
-            // Sandbox policy and model are bound at thread start, so either change must drop the live runtime.
+            // Sandbox policy, channel, and model are bound at thread start, so any change drops the live runtime.
             await state.ResetRuntimeAsync().ConfigureAwait(false);
             return updated;
         }
@@ -230,10 +1174,67 @@ public sealed class AgentSessionManager : IAsyncDisposable
         if (!existsInProject)
             return false;
 
-        // First seal, deny pending permissions, and cancel any active turn BEFORE SQLite deletion,
-        // so a project_busy/IO failure never leaves a runaway turn or approvable permission alive.
+        AgentSession? sess = await WithProjectAsync(normalized, project => project.GetAgentSession(request.SessionId), ct).ConfigureAwait(false);
+        bool nonCancellableRemote = sess is not null &&
+            _adapters.TryGetValue(sess.ChannelId, out IAgentAdapter? sessAdapter) &&
+            sessAdapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3;
+
+        // First handle any active turn BEFORE SQLite deletion.
+        // B2: For active T3/Antigravity sessions (no remote cancel API), NEVER accept a forgeable boolean or fake local cancel.
+        // Require a short-lived, single-use, (project, session, turn, digest)-bound ticket minted ONLY by Desktop native confirmation.
         if (_sessions.TryGetValue(key, out ActiveSessionState? active))
-            await active.SealAndCancelForDeleteAsync(ct).ConfigureAwait(false);
+        {
+            if (nonCancellableRemote && active.ActiveTurnId is Guid activeTurnId)
+            {
+                string ticket = (request.ForceDeleteTicket ?? string.Empty).Trim();
+                string providedDigest = (request.ForceDeleteDigestSha256 ?? string.Empty).Trim();
+                if (ticket.Length == 0 || providedDigest.Length == 0)
+                {
+                    throw new BackendException(
+                        "agent-delete-active-remote-blocked",
+                        "该 T3 Code / Antigravity 会话有正在远端执行的回合，官方 CLI 不支持远端中断。已阻止直接删除以避免伪造取消；如需仅删除 Apeiform 本地记录（远端任务将继续在 T3 Code 桌面端运行），必须通过桌面原生确认并核销一次性删除票据。");
+                }
+
+                if (!_pendingForceDeleteTickets.TryRemove(ticket, out IssuedForceDeleteTicket? issued))
+                {
+                    throw new BackendException(
+                        "delete-ticket-invalid",
+                        "强制删除确认票据无效、已被使用或已过期，请重新打开桌面原生确认弹窗。");
+                }
+
+                if (DateTimeOffset.UtcNow > issued.ExpiresAt)
+                {
+                    throw new BackendException(
+                        "delete-ticket-expired",
+                        "强制删除确认票据已过期（有效期 60 秒），请重新确认。");
+                }
+
+                if (!string.Equals(issued.ManifestPath, normalized, StringComparison.OrdinalIgnoreCase) ||
+                    issued.SessionId != request.SessionId ||
+                    issued.ActiveTurnId != activeTurnId ||
+                    !string.Equals(issued.ChannelId, sess!.ChannelId, StringComparison.OrdinalIgnoreCase) ||
+                    !FixedTimeEqualsAscii(issued.PlanDigestSha256, providedDigest))
+                {
+                    throw new BackendException(
+                        "delete-ticket-mismatch",
+                        "强制删除确认票据与当前项目、会话、活跃回合或计划摘要不匹配，已拒绝删除。");
+                }
+
+                string liveDigest = ComputeForceDeletePlanDigest(normalized, sess.SessionId, sess.ChannelId, activeTurnId, sess.ExternalSessionId);
+                if (!FixedTimeEqualsAscii(liveDigest, issued.PlanDigestSha256))
+                {
+                    throw new BackendException(
+                        "delete-plan-drifted",
+                        "会话远端状态已在确认后变更，票据失效，请重新确认。");
+                }
+
+                await active.DetachForLocalDeleteOnlyAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await active.SealAndCancelForDeleteAsync(ct).ConfigureAwait(false);
+            }
+        }
 
         bool deleted = await WithProjectAsync(normalized, project => project.DeleteAgentSession(request.SessionId), ct)
             .ConfigureAwait(false);
@@ -241,7 +1242,12 @@ public sealed class AgentSessionManager : IAsyncDisposable
         {
             _verifiedSessions.TryRemove(key, out _);
             if (_sessions.TryRemove(key, out ActiveSessionState? removed))
-                await removed.DisposeAsync().ConfigureAwait(false);
+            {
+                if (nonCancellableRemote)
+                    await removed.DisposeWithoutRemoteCancelAsync().ConfigureAwait(false);
+                else
+                    await removed.DisposeAsync().ConfigureAwait(false);
+            }
         }
         return deleted;
     }
@@ -278,16 +1284,21 @@ public sealed class AgentSessionManager : IAsyncDisposable
         var key = new SessionKey(manifestPath, session.SessionId);
         _verifiedSessions[key] = 0;
 
-        IAgentAdapter adapter = RequireAdapter(session.ChannelId);
-        if (!adapter.IsImplemented)
-        {
-            throw new BackendException(
-                "agent-not-implemented",
-                $"{adapter.DisplayName} 渠道尚未实现，无法发送消息。");
-        }
+        string targetChannelId = !string.IsNullOrWhiteSpace(request.ChannelOverride)
+            ? request.ChannelOverride.Trim()
+            : session.ChannelId;
+        bool channelSwitched = !string.Equals(targetChannelId, session.ChannelId, StringComparison.OrdinalIgnoreCase);
 
+        IAgentAdapter adapter = RequireAdapter(targetChannelId);
         string projectRoot = Path.GetDirectoryName(manifestPath)
             ?? throw new BackendException("invalid-payload", "Could not resolve project root directory.");
+
+        string candidateModel = !string.IsNullOrWhiteSpace(request.ModelOverride)
+            ? request.ModelOverride.Trim()
+            : (channelSwitched ? (_registry?.Get(adapter.ProviderId)?.DefaultModelId ?? string.Empty) : session.ModelId);
+
+        // Unified fail-closed gate: verify live availability, dependency, account, and actual effective model BEFORE writing messages or starting turn.
+        (AgentChannelRecord verifiedChannel, string resolvedModel) = await ValidateChannelReadyForExecutionAsync(adapter, projectRoot, candidateModel, lifetimeToken).ConfigureAwait(false);
 
         ActiveSessionState state = _sessions.GetOrAdd(key, _ => new ActiveSessionState(session.SessionId, manifestPath));
 
@@ -305,6 +1316,33 @@ public sealed class AgentSessionManager : IAsyncDisposable
         try
         {
             turnCts = CreateTurnCancellation(lifetimeToken);
+            string channelDisplayName = _registry?.Get(adapter.ProviderId)?.DisplayName ?? adapter.DisplayName;
+            string effectiveModel = resolvedModel;
+            string effectivePermissionMode = session.PermissionMode;
+            string? effectiveExternalSessionId = session.ExternalSessionId;
+
+            if (channelSwitched)
+            {
+                if (adapter.PermissionModeSupport is { } support && !support.Supports(effectivePermissionMode))
+                    effectivePermissionMode = support.Supports(AgentPermissionModes.Plan) && adapter.Kind == AgentProviderKind.DshHeadless
+                        ? AgentPermissionModes.Plan
+                        : AgentPermissionModes.Ask;
+                session = await WithProjectAsync(
+                    manifestPath,
+                    project => project.UpdateAgentSessionSettings(
+                        session.SessionId,
+                        effectiveModel,
+                        effectivePermissionMode,
+                        channelId: adapter.ProviderId,
+                        channelKind: ChannelKindSlug(adapter.Kind),
+                        channelName: channelDisplayName,
+                        clearExternalSessionId: true),
+                    turnCts.Token).ConfigureAwait(false);
+                // Restores this channel's saved resume anchor from agent_session_channel_anchor (or null if first time).
+                effectiveExternalSessionId = session.ExternalSessionId;
+                await state.ResetRuntimeAsync().ConfigureAwait(false);
+            }
+
             Guid turnId = request.TurnId is Guid tid && tid != Guid.Empty ? tid : Guid.NewGuid();
             (AgentMessage userMessage, AgentMessage assistantMessage) = await WithProjectAsync(
                 manifestPath,
@@ -316,20 +1354,26 @@ public sealed class AgentSessionManager : IAsyncDisposable
                         "user",
                         prompt,
                         status: "completed",
-                        attachedContextJson: attachedContextJson);
+                        attachedContextJson: attachedContextJson,
+                        channelId: adapter.ProviderId,
+                        channelName: channelDisplayName,
+                        modelId: effectiveModel);
                     AgentMessage assistant = project.AppendAgentMessage(
                         session.SessionId,
                         turnId,
                         "assistant",
                         string.Empty,
-                        status: "streaming");
+                        status: "streaming",
+                        channelId: adapter.ProviderId,
+                        channelName: channelDisplayName,
+                        modelId: effectiveModel);
                     return (user, assistant);
                 },
                 turnCts.Token).ConfigureAwait(false);
 
             onProjectEvent?.Invoke("agent.updated", manifestPath);
 
-            string effectiveModel = !string.IsNullOrWhiteSpace(request.ModelOverride) ? request.ModelOverride.Trim() : session.ModelId;
+            string? accountId = verifiedChannel.AccountId ?? _registry?.Get(adapter.ProviderId)?.AccountId;
 
             // Transfer ownership of turnSlot and turnCts to RunTurnAsync.
             CancellationTokenSource ownedCts = turnCts;
@@ -342,8 +1386,9 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 manifestPath,
                 projectRoot,
                 session.SessionId,
-                session.ExternalSessionId,
-                session.PermissionMode,
+                effectiveExternalSessionId,
+                effectivePermissionMode,
+                accountId,
                 turnId,
                 userMessage.MessageId,
                 assistantMessage.MessageId,
@@ -386,6 +1431,15 @@ public sealed class AgentSessionManager : IAsyncDisposable
             return false;
         if (!_sessions.TryGetValue(key, out ActiveSessionState? state))
             return false;
+        AgentSession? sess = await WithProjectAsync(normalized, project => project.GetAgentSession(request.SessionId), ct).ConfigureAwait(false);
+        if (sess is not null && _adapters.TryGetValue(sess.ChannelId, out IAgentAdapter? activeAdapter) &&
+            activeAdapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3)
+        {
+            // Never fake local cancellation when the official remote CLI has no interrupt/cancel command.
+            throw new BackendException(
+                "agent-cancel-unsupported",
+                "T3 Code / Antigravity 官方 CLI（v0.1.18）未提供远端中断接口，无法中止已在桌面端执行的回合；请直接在 T3 Code 桌面端中止该线程。");
+        }
         return await state.CancelActiveTurnAsync(request.TurnId, ct).ConfigureAwait(false);
     }
 
@@ -483,6 +1537,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
         {
             _disposeCts.Dispose();
         }
+        _registry?.Dispose();
     }
 
     private CancellationTokenSource CreateTurnCancellation(CancellationToken lifetimeToken)
@@ -528,6 +1583,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
         Guid sessionId,
         string? externalSessionId,
         string permissionMode,
+        string? accountId,
         Guid turnId,
         Guid userMessageId,
         Guid assistantMessageId,
@@ -563,7 +1619,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
                             modelId,
                             state.HandleStreamEventAsync,
                             state.HandlePermissionRequestAsync,
-                            new AgentSessionOpenOptions(externalSessionId, permissionMode),
+                            new AgentSessionOpenOptions(externalSessionId, permissionMode, accountId, GetConfirmedModels(adapter.ProviderId)),
                             turnCts.Token).ConfigureAwait(false);
 
                         // Guard against DisposeAsync racing with handshake: never orphan a newly spawned subprocess.
@@ -577,7 +1633,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
                                     manifestPath,
                                     project =>
                                     {
-                                        project.UpdateAgentSessionExternalId(sessionId, runtime.ExternalSessionId);
+                                        project.UpdateAgentSessionExternalId(sessionId, runtime.ExternalSessionId, adapter.ProviderId);
                                         return true;
                                     },
                                     turnCts.Token).ConfigureAwait(false);
@@ -592,7 +1648,46 @@ public sealed class AgentSessionManager : IAsyncDisposable
                     string stopReason = await state.Runtime!.SendPromptAsync(sessionId, turnId, prompt, turnCts.Token)
                         .ConfigureAwait(false);
                     if (string.Equals(stopReason, "cancelled", StringComparison.OrdinalIgnoreCase))
+                    {
                         finalStatus = "cancelled";
+                    }
+                    else if (string.Equals(stopReason, "waiting", StringComparison.OrdinalIgnoreCase))
+                    {
+                        finalStatus = "waiting";
+                        errorCode = "t3-waiting-for-input";
+                        errorMessage = "T3 Code 线程正在等待桌面端交互确认或审批，本回合未完成；请先在 T3 Code 桌面端处理。";
+                    }
+                    else if (stopReason.StartsWith("partial:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Non-zero exit with partial streamed text: preserve text, record explicit partial failure (never Completed).
+                        string rest = stopReason["partial:".Length..];
+                        int sep = rest.IndexOf(':');
+                        finalStatus = "partial";
+                        errorCode = sep > 0 ? rest[..sep] : "agent-partial-failure";
+                        errorMessage = sep > 0 && sep + 1 < rest.Length ? rest[(sep + 1)..] : "子进程非零退出，仅回收了部分输出。";
+                    }
+
+                    // Channels like T3 Code and DSH assign externalSessionId during the first SendPromptAsync turn.
+                    if (!string.IsNullOrWhiteSpace(state.Runtime.ExternalSessionId) &&
+                        !string.Equals(state.Runtime.ExternalSessionId, externalSessionId, StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            string latestExternalId = state.Runtime.ExternalSessionId;
+                            await WithProjectAsync(
+                                manifestPath,
+                                project =>
+                                {
+                                    project.UpdateAgentSessionExternalId(sessionId, latestExternalId, adapter.ProviderId);
+                                    return true;
+                                },
+                                CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            Trace.WriteLine($"Failed to persist post-turn external_session_id for session {sessionId}: {ex.GetType().Name} - {ex.Message}");
+                        }
+                    }
                 }
             }
             catch (ObjectDisposedException) when (_disposed || state.IsDisposed)
@@ -600,6 +1695,15 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 finalStatus = "cancelled";
                 errorCode = "agent-service-disposed";
                 errorMessage = "后台服务已停止，当前 Agent 回合已中止。";
+                await state.ResetRuntimeAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (state.IsDetachedForLocalDelete)
+            {
+                // B2: Local record was explicitly detached/deleted without stopping remote T3 task.
+                // NEVER write or emit a fake "cancelled" status!
+                finalStatus = "detached_local_only";
+                errorCode = "agent-local-record-deleted";
+                errorMessage = "仅删除了 Apeiform 本地会话记录，远端任务未停止。";
                 await state.ResetRuntimeAsync().ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
@@ -645,34 +1749,37 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
             (string finalContent, string? finalThinking, _) = collector.Snapshot();
 
-            // Persist final message with bounded project_busy retries; report failures instead of swallowing silently.
-            try
+            // Skip DB writeback if local session was explicitly detached for deletion (never write fake cancelled).
+            if (finalStatus != "detached_local_only")
             {
-                await WithProjectAsync(
-                    manifestPath,
-                    project =>
-                    {
-                        project.UpdateAgentMessage(assistantMessageId, finalContent, finalStatus, finalThinking, errorCode, errorMessage);
-                        return true;
-                    },
-                    CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                string persistError = $"回合结果写入项目数据库失败：{AgentProcessLauncher.RedactSecrets(ex.Message)}";
-                Trace.WriteLine($"AgentSessionManager writeback failure for session {sessionId}: {ex.GetType().Name} - {ex.Message}");
-                state.RecordAndCollectEvent(new AgentStreamEvent(
-                    0, sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
-                    ErrorCode: "agent-persist-failed", ErrorMessage: persistError), force: true);
-                if (finalStatus == "completed")
+                try
                 {
-                    finalStatus = "error";
-                    errorCode = "agent-persist-failed";
-                    errorMessage = persistError;
+                    await WithProjectAsync(
+                        manifestPath,
+                        project =>
+                        {
+                            project.UpdateAgentMessage(assistantMessageId, finalContent, finalStatus, finalThinking, errorCode, errorMessage);
+                            return true;
+                        },
+                        CancellationToken.None).ConfigureAwait(false);
                 }
-                else if (string.IsNullOrWhiteSpace(errorMessage))
+                catch (Exception ex)
                 {
-                    errorMessage = persistError;
+                    string persistError = $"回合结果写入项目数据库失败：{AgentProcessLauncher.RedactSecrets(ex.Message)}";
+                    Trace.WriteLine($"AgentSessionManager writeback failure for session {sessionId}: {ex.GetType().Name} - {ex.Message}");
+                    state.RecordAndCollectEvent(new AgentStreamEvent(
+                        0, sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
+                        ErrorCode: "agent-persist-failed", ErrorMessage: persistError), force: true);
+                    if (finalStatus == "completed")
+                    {
+                        finalStatus = "error";
+                        errorCode = "agent-persist-failed";
+                        errorMessage = persistError;
+                    }
+                    else if (string.IsNullOrWhiteSpace(errorMessage))
+                    {
+                        errorMessage = persistError;
+                    }
                 }
             }
 
@@ -967,6 +2074,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
         private bool _acceptingRuntimeEvents;
         private CancellationTokenSource? _activeTurnCts;
         private TurnCollector? _activeCollector;
+        private bool _detachedForLocalDelete;
         private volatile bool _disposed;
 
         internal Guid SessionId => sessionId;
@@ -974,6 +2082,21 @@ public sealed class AgentSessionManager : IAsyncDisposable
         internal string ManifestPath => manifestPath;
 
         internal bool IsDisposed => _disposed;
+
+        internal bool HasActiveTurn
+        {
+            get { lock (_sync) return _activeTurnId is not null; }
+        }
+
+        internal Guid? ActiveTurnId
+        {
+            get { lock (_sync) return _activeTurnId; }
+        }
+
+        internal bool IsDetachedForLocalDelete
+        {
+            get { lock (_sync) return _detachedForLocalDelete; }
+        }
 
         internal IAgentRuntimeSession? Runtime { get; private set; }
 
@@ -1208,6 +2331,45 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 catch (ObjectDisposedException) { }
             }
             return true;
+        }
+
+        internal async Task DetachForLocalDeleteOnlyAsync()
+        {
+            CancellationTokenSource? cts;
+            List<PendingPermission> toDeny;
+            lock (_sync)
+            {
+                _detachedForLocalDelete = true;
+                _acceptingRuntimeEvents = false;
+                cts = _activeTurnCts;
+                toDeny = DrainPendingPermissionsLocked();
+            }
+
+            DenyPermissions(toDeny);
+            // Stop only local polling loop — NEVER call runtime.CancelTurnAsync (no fake remote cancel).
+            if (cts is not null)
+            {
+                try { await cts.CancelAsync().ConfigureAwait(false); }
+                catch (ObjectDisposedException) { }
+            }
+            await ResetRuntimeAsync().ConfigureAwait(false);
+        }
+
+        internal async ValueTask DisposeWithoutRemoteCancelAsync()
+        {
+            List<PendingPermission> toDeny;
+            lock (_sync)
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                _detachedForLocalDelete = true;
+                _acceptingRuntimeEvents = false;
+                toDeny = DrainPendingPermissionsLocked();
+            }
+
+            DenyPermissions(toDeny);
+            await DetachForLocalDeleteOnlyAsync().ConfigureAwait(false);
         }
 
         internal async Task SealAndCancelForDeleteAsync(CancellationToken ct)

@@ -13,7 +13,9 @@ public sealed partial class ProjectStore : IDisposable
     private const int AgentSchemaVersion = 4;
     private const int ManifestV5SchemaVersion = 5;
     private const int ManifestV6SchemaVersion = 6;
-    private const int SchemaVersion = 7;
+    private const int ManifestV7SchemaVersion = 7;
+    private const int AgentChannelV8SchemaVersion = 8;
+    private const int SchemaVersion = 9;
     private const int ApplicationId = 0x41504549;
     private const string SystemDirectoryName = ".apeiform";
     private const string IndexName = "project.sqlite";
@@ -385,7 +387,7 @@ public sealed partial class ProjectStore : IDisposable
     private static void CheckDatabase(SqliteDatabase database, Manifest manifest)
     {
         var version = ReadPragma(database, "PRAGMA user_version");
-        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or AssetRefSchemaVersion or AgentSchemaVersion or ManifestV5SchemaVersion or ManifestV6SchemaVersion or SchemaVersion))
+        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or AssetRefSchemaVersion or AgentSchemaVersion or ManifestV5SchemaVersion or ManifestV6SchemaVersion or ManifestV7SchemaVersion or AgentChannelV8SchemaVersion or SchemaVersion))
             throw new ProjectException("unsupported_schema", "This project index version is unsupported. Its files were preserved.");
         if (ReadPragma(database, "PRAGMA application_id") != ApplicationId ||
             database.Query("SELECT name FROM project WHERE id=?", row => row.Text(0), Id(manifest.ProjectId)).SingleOrDefault() != manifest.Name)
@@ -402,12 +404,17 @@ public sealed partial class ProjectStore : IDisposable
         bool needsIntentColumn = !HasColumn(database, "asset_intent", "external_path");
         bool needsCanvasIntentAuditColumn = !HasColumn(database, "canvas_intent", "audit_json");
         bool needsAgentTables = !HasTable(database, "agent_session") || !HasTable(database, "agent_message");
+        bool needsAgentAnchorTable = !HasTable(database, "agent_session_channel_anchor");
+        bool needsAgentMessageChannelCols = HasTable(database, "agent_message") &&
+            (!HasColumn(database, "agent_message", "channel_id") ||
+             !HasColumn(database, "agent_message", "channel_name") ||
+             !HasColumn(database, "agent_message", "model_id"));
         bool needsManifestTables = !HasTable(database, "modular_manifest") || !HasTable(database, "manifest_item") || !HasTable(database, "manifest_audit_log");
         bool needsItemRevision = HasTable(database, "manifest_item") && !HasColumn(database, "manifest_item", "revision");
         bool needsAuditAppendOnly = HasTable(database, "manifest_audit_log") && !HasColumn(database, "manifest_audit_log", "manifest_name_snapshot");
         bool needsAuditRequestDigest = HasTable(database, "manifest_audit_log") && !needsAuditAppendOnly && !HasColumn(database, "manifest_audit_log", "request_digest");
         if (!needsVersionUpgrade && !needsAssetColumn && !needsIntentColumn && !needsCanvasIntentAuditColumn &&
-            !needsAgentTables && !needsManifestTables && !needsItemRevision && !needsAuditAppendOnly && !needsAuditRequestDigest)
+            !needsAgentTables && !needsAgentAnchorTable && !needsAgentMessageChannelCols && !needsManifestTables && !needsItemRevision && !needsAuditAppendOnly && !needsAuditRequestDigest)
             return;
         database.Transaction(() =>
         {
@@ -416,6 +423,16 @@ public sealed partial class ProjectStore : IDisposable
             if (needsIntentColumn) database.Execute("ALTER TABLE asset_intent ADD COLUMN external_path TEXT");
             if (needsCanvasIntentAuditColumn) database.Execute("ALTER TABLE canvas_intent ADD COLUMN audit_json TEXT");
             if (needsAgentTables) CreateAgentTables(database);
+            if (needsAgentAnchorTable) MigrateAgentChannelAnchors(database);
+            if (needsAgentMessageChannelCols)
+            {
+                if (!HasColumn(database, "agent_message", "channel_id"))
+                    database.Execute("ALTER TABLE agent_message ADD COLUMN channel_id TEXT");
+                if (!HasColumn(database, "agent_message", "channel_name"))
+                    database.Execute("ALTER TABLE agent_message ADD COLUMN channel_name TEXT");
+                if (!HasColumn(database, "agent_message", "model_id"))
+                    database.Execute("ALTER TABLE agent_message ADD COLUMN model_id TEXT");
+            }
             if (needsManifestTables) CreateManifestTables(database);
             if (needsItemRevision) database.Execute("ALTER TABLE manifest_item ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
             if (needsAuditAppendOnly) MigrateAuditLogToAppendOnly(database);

@@ -232,6 +232,7 @@ export function createAgentPane({
   getPanelWidth,
   savePanelWidth,
   openDialog,
+  onOpenAgentSettings,
   showNotice,
 }) {
   const panel = byId('agent-panel');
@@ -247,17 +248,13 @@ export function createAgentPane({
   const renameInput = byId('agent-rename-input');
   const renameSaveBtn = byId('agent-rename-save');
   const renameCancelBtn = byId('agent-rename-cancel');
-  const channelSelect = byId('agent-channel-select');
-  const channelRefreshBtn = byId('agent-channel-refresh');
-  const channelStatusToggle = byId('agent-channel-details-toggle');
-  const channelDetails = byId('agent-channel-details');
   const channelBanner = byId('agent-channel-banner');
-  const modelWrap = byId('agent-model-wrap');
-  const modelSelect = byId('agent-model-select');
-  const modelRefreshBtn = byId('agent-model-refresh');
-  const modelNote = byId('agent-model-note');
+  const noChannelBar = byId('agent-no-channel-bar');
+  const openSettingsBtn = byId('agent-open-settings-btn');
+  const composerPickers = byId('agent-composer-pickers');
+  const channelSelect = byId('agent-composer-channel');
+  const modelSelect = byId('agent-composer-model');
   const permModeSelect = byId('agent-perm-mode-select');
-  const permModeNote = byId('agent-perm-mode-note');
   const messagesEl = byId('agent-messages');
   const permSlot = byId('agent-perm-slot');
   const contextBar = byId('agent-context-bar');
@@ -273,13 +270,12 @@ export function createAgentPane({
 
   let open = false;
   let panelWidth = clampWidth(getPanelWidth?.() ?? DEFAULT_PANEL_WIDTH);
-  let providers = [];
-  let providersLoading = false;
-  let providersLoaded = false;
-  let selectedProviderId = 'opencode';
+  let channels = []; // Full registry list from agents.channels.list
+  let channelsLoading = false;
+  let channelsLoaded = false;
+  let selectedChannelId = '';
+  let selectedModelId = '';
   let pendingPermissionMode = 'ask';
-  let modelsByProvider = new Map();
-  let modelsLoading = false;
   let sessions = [];
   let activeSessionId = null;
   let messages = [];
@@ -319,8 +315,21 @@ export function createAgentPane({
     panel.style.setProperty('--agent-panel-width', `${panelWidth}px`);
   }
 
+  function getEnabledChannels() {
+    return channels.filter((c) => c.added && c.enabled);
+  }
+
+  function getSelectedChannel() {
+    const enabled = getEnabledChannels();
+    return enabled.find((c) => c.id === selectedChannelId) ?? enabled[0] ?? null;
+  }
+
+  function getAnyChannelById(id) {
+    return channels.find((c) => c.id === id) ?? null;
+  }
+
   function getSelectedProvider() {
-    return providers.find((p) => p.id === selectedProviderId) ?? providers[0] ?? null;
+    return getSelectedChannel();
   }
 
   function getActiveSession() {
@@ -376,8 +385,8 @@ export function createAgentPane({
     updateEntryBadges();
     if (open) {
       applyWidth(panelWidth);
-      if (!providersLoaded && !providersLoading) {
-        void refreshProviders();
+      if (!channelsLoaded && !channelsLoading) {
+        void refreshChannels();
       }
       if (getProject() && sessions.length === 0) {
         void refreshSessions();
@@ -392,75 +401,65 @@ export function createAgentPane({
     setOpen(!open, { returnFocus: open, opener });
   }
 
-  // ---- Provider & Model Discovery (Zero-Quota) ----
+  // ---- Channel Registry Sync (Settings-owned; Composer bottom switcher) ----
 
-  async function refreshProviders() {
-    if (providersLoading) return;
-    providersLoading = true;
+  function applyChannelsList(list) {
+    channels = Array.isArray(list) ? list : [];
+    channelsLoaded = true;
+    const enabled = getEnabledChannels();
+    if (!enabled.some((c) => c.id === selectedChannelId)) {
+      const preferred = enabled.find((c) => c.isDefault)
+        ?? enabled.find((c) => c.status === 'ready')
+        ?? enabled[0]
+        ?? null;
+      selectedChannelId = preferred?.id ?? '';
+      selectedModelId = preferred?.defaultModelId || preferred?.models?.[0]?.modelId || '';
+    } else {
+      const ch = getSelectedChannel();
+      const models = ch?.models ?? [];
+      if (models.length && !models.some((m) => m.modelId === selectedModelId)) {
+        selectedModelId = ch?.defaultModelId || models.find((m) => m.isDefault)?.modelId || models[0].modelId;
+      }
+    }
+    renderChannelControls();
+    renderSessionControls();
+    renderComposerState();
+  }
+
+  async function refreshChannels() {
+    if (channelsLoading) return;
+    channelsLoading = true;
     renderChannelControls();
     try {
-      const list = await call('agents.providers');
-      providers = Array.isArray(list) ? list : [];
-      providersLoaded = true;
-      if (!providers.some((p) => p.id === selectedProviderId)) {
-        const preferred = providers.find((p) => p.implemented && p.installed)
-          ?? providers.find((p) => p.implemented)
-          ?? providers[0];
-        if (preferred) selectedProviderId = preferred.id;
-      }
-      const active = getSelectedProvider();
-      if (active?.implemented && active?.installed) {
-        void refreshModels(active.id);
-      }
+      const list = await call('agents.channels.list');
+      applyChannelsList(list);
     } catch (err) {
-      providers = [];
+      channels = [];
       renderChannelBannerError(redactLocalText(err?.message || text('agentProbeFailed')));
     } finally {
-      providersLoading = false;
+      channelsLoading = false;
       renderChannelControls();
       renderComposerState();
     }
   }
 
-  async function refreshModels(providerId) {
-    const provider = providers.find((p) => p.id === providerId);
-    if (!provider || !provider.implemented || !provider.installed) {
-      renderModelControls();
-      return;
-    }
-    modelsLoading = true;
-    renderModelControls();
-    try {
-      const result = await call('agents.models', { providerId });
-      modelsByProvider.set(providerId, result ?? { providerId, models: [], warning: null });
-    } catch (err) {
-      modelsByProvider.set(providerId, {
-        providerId,
-        models: [],
-        warning: redactLocalText(err?.message || text('agentModelsFailed')),
-      });
-    } finally {
-      modelsLoading = false;
-      renderModelControls();
-    }
-  }
-
-  function providerStatusLabel(status) {
+  function channelStatusText(status) {
     switch (status) {
       case 'ready': return text('agentStatusReady');
-      case 'logged-out': return text('agentStatusLoggedOut');
-      case 'auth-unknown': return text('agentStatusAuthUnknown');
-      case 'not-implemented': return text('agentStatusNotImplemented');
-      case 'not-installed': return text('agentStatusNotInstalled');
+      case 'catalog_confirmed': return text('settingsChStatusCatalogConfirmed');
+      case 'not_running': return text('settingsChStatusNotRunning');
+      case 'dependency_missing': return text('settingsChStatusDepMissing');
+      case 'logged_out': return text('agentStatusLoggedOut');
+      case 'auth_unknown': return text('agentStatusAuthUnknown');
+      case 'not_implemented': return text('agentStatusNotImplemented');
+      case 'not_installed': return text('agentStatusNotInstalled');
       default: return text('agentStatusUnknown');
     }
   }
 
   function getPermissionModeSupport() {
-    // With an active session the matrix follows the session's own channel, not the picker.
-    const session = getActiveSession();
-    const providerId = session?.channelId || selectedProviderId;
-    return providers.find((p) => p.id === providerId)?.permissionModes ?? null;
+    const ch = getSelectedChannel();
+    return ch?.permissionModes ?? null;
   }
 
   function activeSessionMode() {
@@ -476,14 +475,6 @@ export function createAgentPane({
     }
   }
 
-  function modeNote(mode) {
-    switch (mode) {
-      case 'plan': return text('agentPermModePlanNote');
-      case 'auto-safe': return text('agentPermModeAutoSafeNote');
-      default: return text('agentPermModeAskNote');
-    }
-  }
-
   function isModeSupported(support, mode) {
     if (!support) return mode === 'ask';
     return mode === 'plan' ? Boolean(support.plan)
@@ -492,37 +483,27 @@ export function createAgentPane({
   }
 
   function renderPermissionModeControls() {
-    const provider = getSelectedProvider();
+    const ch = getSelectedChannel();
     const support = getPermissionModeSupport();
     const sessionMode = activeSessionMode();
-    const effectiveMode = sessionMode || pendingPermissionMode || 'ask';
-    const hasSession = Boolean(getActiveSession());
-    const channelRunnable = Boolean(provider?.installed && provider?.implemented);
+    let effectiveMode = sessionMode || pendingPermissionMode || 'ask';
+    if (support && !isModeSupported(support, effectiveMode)) {
+      effectiveMode = isModeSupported(support, 'ask') ? 'ask' : 'plan';
+    }
+    const channelRunnable = Boolean(ch?.installed && ch?.implemented);
     const streaming = isCurrentSessionStreaming() || sending;
 
     permModeSelect.replaceChildren();
     for (const mode of PERMISSION_MODES) {
       const supported = isModeSupported(support, mode);
-      const label = supported ? modeLabel(mode) : `${modeLabel(mode)} — ${text('agentPermModeUnsupported')}`;
+      const label = supported ? modeLabel(mode) : `${modeLabel(mode)} (${text('agentPermModeUnsupported')})`;
       const opt = new Option(label, mode);
       opt.disabled = !supported;
       if (mode === effectiveMode) opt.selected = true;
       permModeSelect.append(opt);
     }
     permModeSelect.disabled = !channelRunnable || !support || streaming;
-
-    const noteParts = [];
-    if (support && isModeSupported(support, effectiveMode)) {
-      noteParts.push(modeNote(effectiveMode));
-    } else if (support) {
-      noteParts.push(text('agentPermModeUnsupported'));
-    } else if (channelRunnable) {
-      noteParts.push(text('agentPermModeTooltip'));
-    }
-    if (hasSession) noteParts.push(text('agentPermModeSessionHint'));
-    if (streaming) noteParts.push(text('agentPermModeBusyHint'));
-    permModeNote.hidden = noteParts.length === 0;
-    permModeNote.textContent = noteParts.join(' ');
+    permModeSelect.title = text('agentPermModeLabel');
   }
 
   async function changePermissionMode(mode) {
@@ -540,6 +521,7 @@ export function createAgentPane({
           manifestPath: project.manifestPath,
           sessionId: session.sessionId,
           permissionMode: mode,
+          channelId: selectedChannelId || null,
           modelId: (modelSelect.disabled ? '' : (modelSelect.value || '')) || null,
         });
         const idx = sessions.findIndex((s) => s.sessionId === updated.sessionId);
@@ -547,6 +529,10 @@ export function createAgentPane({
         renderSessionControls();
         pendingPermissionMode = mode;
       } catch (err) {
+        // I3: Restore all selectors back to authoritative persisted session state on failure.
+        if (session.channelId) selectedChannelId = session.channelId;
+        if (session.modelId) selectedModelId = session.modelId;
+        renderChannelControls();
         renderPermissionModeControls();
         showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
       }
@@ -557,29 +543,42 @@ export function createAgentPane({
     renderComposerState();
   }
 
-  async function changeModel() {
+  async function persistChannelOrModelSwitch() {
     const session = getActiveSession();
     const project = getProject();
-    const nextModel = modelSelect.value || '';
-    if (!session || !project?.manifestPath) return;
+    const ch = getSelectedChannel();
+    if (!session || !project?.manifestPath || !ch) return;
     if (isCurrentSessionStreaming() || sending) {
-      renderModelControls();
+      renderChannelControls();
       showNotice?.(text('agentPermModeBusyHint'), 'warning');
       return;
     }
-    if (nextModel === (session.modelId || '')) return;
+    const nextModel = modelSelect.disabled ? '' : (modelSelect.value || '');
+    const support = ch.permissionModes;
+    let nextMode = session.permissionMode || pendingPermissionMode || 'ask';
+    if (support && !isModeSupported(support, nextMode)) {
+      nextMode = isModeSupported(support, 'ask') ? 'ask' : 'plan';
+    }
     try {
       const updated = await call('agents.sessions.mode', {
         manifestPath: project.manifestPath,
         sessionId: session.sessionId,
-        permissionMode: session.permissionMode || 'ask',
+        permissionMode: nextMode,
+        channelId: ch.id,
         modelId: nextModel || null,
       });
       const idx = sessions.findIndex((s) => s.sessionId === updated.sessionId);
       if (idx >= 0) sessions[idx] = updated;
       renderSessionControls();
+      renderPermissionModeControls();
+      showNotice?.(text('agentSwitchedTurnHint'), 'info');
     } catch (err) {
-      renderModelControls();
+      // I3: Roll back dropdowns to authoritative persisted session channel/model/mode on backend gate rejection.
+      if (session.channelId) selectedChannelId = session.channelId;
+      if (session.modelId) selectedModelId = session.modelId;
+      renderChannelControls();
+      renderPermissionModeControls();
+      renderComposerState();
       showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
     }
   }
@@ -592,139 +591,53 @@ export function createAgentPane({
   }
 
   function renderChannelControls() {
-    channelRefreshBtn.disabled = providersLoading;
+    const enabled = getEnabledChannels();
+    const hasChannels = enabled.length > 0;
+    noChannelBar.hidden = channelsLoading || hasChannels;
+    composerPickers.hidden = !hasChannels && !channelsLoading;
+
     channelSelect.replaceChildren();
-
-    if (providersLoading && providers.length === 0) {
-      const opt = new Option(text('agentProbing'), '');
-      channelSelect.append(opt);
+    if (channelsLoading && !channelsLoaded) {
+      channelSelect.append(new Option(text('agentProbing'), ''));
       channelSelect.disabled = true;
+      modelSelect.replaceChildren(new Option(text('agentModelsLoading'), ''));
+      modelSelect.disabled = true;
       channelBanner.hidden = true;
-      renderModelControls();
       return;
     }
 
-    if (providers.length === 0) {
-      const opt = new Option(text('agentNoProviders'), '');
-      channelSelect.append(opt);
+    if (!hasChannels) {
+      channelSelect.append(new Option(text('agentNoProviders'), ''));
       channelSelect.disabled = true;
-      renderModelControls();
+      modelSelect.replaceChildren(new Option(text('agentModelsUnavailable'), ''));
+      modelSelect.disabled = true;
+      channelBanner.hidden = true;
+      renderPermissionModeControls();
       return;
     }
 
-    channelSelect.disabled = false;
-    for (const p of providers) {
-      const status = classifyProviderStatus(p);
-      const label = `${p.name}${p.version ? ` (${p.version})` : ''} — ${providerStatusLabel(status)}`;
-      const opt = new Option(label, p.id);
-      if (p.id === selectedProviderId) opt.selected = true;
+    const streaming = isCurrentSessionStreaming() || sending;
+    channelSelect.disabled = streaming;
+    for (const ch of enabled) {
+      const suffix = ch.status !== 'ready' ? ` · ${channelStatusText(ch.status)}` : '';
+      const opt = new Option(`${ch.displayName}${suffix}`, ch.id);
+      if (ch.id === selectedChannelId) opt.selected = true;
       channelSelect.append(opt);
     }
 
-    // Channel details list (zero-quota detection matrix)
-    channelDetails.replaceChildren();
-    for (const p of providers) {
-      const status = classifyProviderStatus(p);
-      const card = element('div', 'agent-provider-card');
-      card.dataset.status = status;
-      card.dataset.selected = String(p.id === selectedProviderId);
-      const head = element('div', 'agent-provider-card-head');
-      const nameWrap = element('div', 'agent-provider-name-wrap');
-      const dot = element('span', 'agent-status-dot');
-      dot.dataset.status = status;
-      nameWrap.append(dot, element('strong', '', p.name));
-      if (p.version) nameWrap.append(element('span', 'agent-provider-ver', p.version));
-
-      const badges = element('div', 'agent-provider-badges');
-      const statusBadge = element('span', 'agent-status-pill', providerStatusLabel(status));
-      statusBadge.dataset.status = status;
-      badges.append(statusBadge);
-      if (p.installed && !p.implemented && p.authState === 'LoggedIn') {
-        const authPill = element('span', 'agent-status-pill', text('agentCliLoggedIn'));
-        authPill.dataset.status = 'ready';
-        badges.append(authPill);
-      }
-      head.append(nameWrap, badges);
-      card.append(head);
-
-      if (p.warnings?.length) {
-        const warn = element('p', 'agent-provider-note', p.warnings[0]);
-        card.append(warn);
-      }
-
-      const cmdHint = !p.installed ? p.installCommandHint : (status === 'logged-out' || status === 'auth-unknown') ? p.loginCommandHint : null;
-      if (cmdHint) {
-        const cmdRow = element('div', 'agent-cmd-hint');
-        cmdRow.append(element('code', '', cmdHint));
-        const copyBtn = element('button', 'quiet agent-mini-btn', text('agentCopyCmd'));
-        copyBtn.type = 'button';
-        copyBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          copyToClipboard(cmdHint);
-        });
-        cmdRow.append(copyBtn);
-        card.append(cmdRow);
-      }
-
-      card.addEventListener('click', () => {
-        if (selectedProviderId !== p.id) pendingPermissionMode = 'ask';
-        selectedProviderId = p.id;
-        channelSelect.value = p.id;
-        renderChannelControls();
-        renderSessionControls();
-        renderComposerState();
-        if (p.implemented && p.installed && !modelsByProvider.has(p.id)) {
-          void refreshModels(p.id);
-        }
-      });
-      channelDetails.append(card);
-    }
-
-    // Active provider honest banner
-    const active = getSelectedProvider();
+    // Compact warning banner only when the currently chosen enabled channel has an issue (e.g. T3 stopped / logged out).
+    const active = getSelectedChannel();
     channelBanner.replaceChildren();
-    if (!active) {
-      channelBanner.hidden = true;
+    if (active && active.status !== 'ready' && active.warnings?.length) {
+      channelBanner.hidden = false;
+      channelBanner.dataset.tone = active.status === 'not_installed' ? 'error' : 'warning';
+      channelBanner.append(element('span', 'agent-banner-text', active.warnings[0]));
+      const cfgBtn = element('button', 'quiet agent-mini-btn', text('agentGoToSettingsBtn'));
+      cfgBtn.type = 'button';
+      cfgBtn.addEventListener('click', () => onOpenAgentSettings?.());
+      channelBanner.append(cfgBtn);
     } else {
-      const status = classifyProviderStatus(active);
-      if (status === 'not-implemented') {
-        channelBanner.hidden = false;
-        channelBanner.dataset.tone = 'warning';
-        const authExtra = active.authState === 'LoggedIn' ? `（${text('agentCliLoggedIn')}）` : '';
-        const hint = active.id === 'claude' ? text('agentClaudeNotImplementedHint') : text('agentNotImplementedHint');
-        channelBanner.append(
-          element('span', 'agent-banner-text', `${active.name}${authExtra}：${hint}`),
-        );
-      } else if (status === 'not-installed') {
-        channelBanner.hidden = false;
-        channelBanner.dataset.tone = 'error';
-        channelBanner.append(
-          element('span', 'agent-banner-text', `${active.name} ${text('agentNotInstalledHint')}`),
-        );
-        if (active.installCommandHint) {
-          const code = element('code', 'agent-inline-cmd', active.installCommandHint);
-          const copyBtn = element('button', 'quiet agent-mini-btn', text('agentCopyCmd'));
-          copyBtn.type = 'button';
-          copyBtn.addEventListener('click', () => copyToClipboard(active.installCommandHint));
-          channelBanner.append(code, copyBtn);
-        }
-      } else if (status === 'logged-out' || status === 'auth-unknown') {
-        channelBanner.hidden = false;
-        channelBanner.dataset.tone = 'warning';
-        const guideKey = status === 'logged-out' ? 'agentLoginRequiredHint' : 'agentAuthUnknownHint';
-        channelBanner.append(element('span', 'agent-banner-text', text(guideKey)));
-        if (active.loginCommandHint) {
-          const cmdWrap = element('div', 'agent-banner-cmd');
-          cmdWrap.append(element('code', 'agent-inline-cmd', active.loginCommandHint));
-          const copyBtn = element('button', 'quiet agent-mini-btn', text('agentCopyCmd'));
-          copyBtn.type = 'button';
-          copyBtn.addEventListener('click', () => copyToClipboard(active.loginCommandHint));
-          cmdWrap.append(copyBtn);
-          channelBanner.append(cmdWrap);
-        }
-      } else {
-        channelBanner.hidden = true;
-      }
+      channelBanner.hidden = true;
     }
 
     renderModelControls();
@@ -732,50 +645,42 @@ export function createAgentPane({
   }
 
   function renderModelControls() {
-    const active = getSelectedProvider();
+    const active = getSelectedChannel();
+    const streaming = isCurrentSessionStreaming() || sending;
     if (!active || !active.implemented || !active.installed) {
-      modelWrap.hidden = false;
       modelSelect.replaceChildren(new Option(text('agentModelsUnsupported'), ''));
       modelSelect.disabled = true;
-      modelRefreshBtn.disabled = true;
-      // Avoid duplicating the channelBanner message right below it
-      modelNote.hidden = true;
-      modelNote.textContent = '';
       return;
     }
 
-    modelWrap.hidden = false;
-    modelRefreshBtn.disabled = modelsLoading;
-    const cached = modelsByProvider.get(active.id);
-    if (modelsLoading) {
-      modelSelect.replaceChildren(new Option(text('agentModelsLoading'), ''));
-      modelSelect.disabled = true;
-      modelNote.hidden = true;
-      return;
-    }
-
-    const list = cached?.models ?? [];
+    const list = active.models ?? [];
+    const usableList = list.filter(isModelSelectable);
     if (list.length > 0) {
       modelSelect.replaceChildren();
       for (const m of list) {
-        const label = m.providerLabel && !m.displayName.startsWith(m.providerLabel)
-          ? `${m.providerLabel} / ${m.displayName}`
-          : m.displayName;
-        modelSelect.append(new Option(label, m.modelId));
+        const label = m.displayName || m.modelId;
+        const opt = new Option(label, m.modelId);
+        if (!isModelSelectable(m)) opt.disabled = true;
+        modelSelect.append(opt);
       }
-      // Active session's persisted model wins; otherwise the channel default.
-      const fallback = list.find((m) => m.isDefault)?.modelId ?? list[0].modelId;
-      const sessionModel = getActiveSession()?.modelId;
-      const wanted = sessionModel || fallback;
-      modelSelect.value = list.some((m) => m.modelId === wanted) ? wanted : fallback;
-      modelSelect.disabled = false;
-      modelNote.hidden = !cached?.warning;
-      modelNote.textContent = cached?.warning || '';
+      if (usableList.length > 0) {
+        const fallback = (usableList.some((m) => m.modelId === active.defaultModelId) ? active.defaultModelId : null)
+          || usableList.find((m) => m.verified !== false && m.isDefault)?.modelId
+          || usableList.find((m) => m.verified !== false)?.modelId
+          || usableList[0].modelId;
+        const wanted = selectedModelId || fallback;
+        const chosen = usableList.some((m) => m.modelId === wanted) ? wanted : fallback;
+        selectedModelId = chosen;
+        modelSelect.value = chosen;
+        modelSelect.disabled = streaming;
+      } else {
+        selectedModelId = '';
+        modelSelect.disabled = true;
+      }
     } else {
+      selectedModelId = '';
       modelSelect.replaceChildren(new Option(text('agentModelsUnavailable'), ''));
       modelSelect.disabled = true;
-      modelNote.hidden = !cached?.warning;
-      modelNote.textContent = cached?.warning || '';
     }
   }
 
@@ -835,8 +740,10 @@ export function createAgentPane({
       if (history?.session) {
         const idx = sessions.findIndex((s) => s.sessionId === sessionId);
         if (idx >= 0) sessions[idx] = history.session;
-        if (history.session.channelId && providers.some((p) => p.id === history.session.channelId)) {
-          selectedProviderId = history.session.channelId;
+        const enabled = getEnabledChannels();
+        if (history.session.channelId && enabled.some((c) => c.id === history.session.channelId)) {
+          selectedChannelId = history.session.channelId;
+          if (history.session.modelId) selectedModelId = history.session.modelId;
           renderChannelControls();
         }
       }
@@ -861,25 +768,51 @@ export function createAgentPane({
     updateEntryBadges();
   }
 
+  function isModelSelectable(m) {
+    return Boolean(m) && (m.verified !== false || m.userConfirmed === true);
+  }
+
+  function isChannelRunnable(ch) {
+    if (!ch || !ch.added || !ch.enabled || !ch.implemented || !ch.installed) return false;
+    if (!ch.hostRunning || !ch.dependencyReady) return false;
+    const isT3Family = ch.kind === 'T3CodeCli' || ch.kind === 'AntigravityViaT3';
+    const statusOk = ch.status === 'ready' || (isT3Family && ch.status === 'catalog_confirmed');
+    if (!statusOk) return false;
+    const needsUsableModel = ['T3CodeCli', 'AntigravityViaT3', 'DshHeadless', 'CodexAppServer'].includes(ch.kind);
+    if (needsUsableModel) {
+      const usable = (ch.models ?? []).filter(isModelSelectable);
+      if (usable.length === 0) return false;
+    }
+    return true;
+  }
+
+  function channelModeNoteFor(ch, mode) {
+    const s = ch?.permissionModes;
+    if (!s) return '';
+    if (mode === 'plan') return s.planNote || '';
+    if (mode === 'auto-safe') return s.autoSafeNote || '';
+    return s.askNote || '';
+  }
+
   async function createNewSession() {
     const project = getProject();
     if (!project?.manifestPath) return null;
-    const provider = getSelectedProvider();
-    if (!provider || !provider.implemented || !provider.installed) {
-      showNotice?.(text('agentCannotCreateSession'), 'warning');
+    const ch = getSelectedChannel();
+    if (!isChannelRunnable(ch)) {
+      showNotice?.(ch?.warnings?.[0] || text('agentCannotCreateSession'), 'warning');
       return null;
     }
-    const modelId = modelSelect.disabled ? '' : (modelSelect.value || '');
+    const modelId = modelSelect.disabled ? '' : (modelSelect.value || ch.defaultModelId || '');
     const count = sessions.length + 1;
-    const title = `${provider.name} ${text('agentSessionDefaultTitle')} #${count}`;
+    const title = `${ch.displayName} ${text('agentSessionDefaultTitle')} #${count}`;
     try {
       const created = await call('agents.sessions.create', {
         manifestPath: project.manifestPath,
-        channelId: provider.id,
+        channelId: ch.id,
         title,
         canvasId: getCanvasId?.() || null,
         modelId,
-        permissionMode: pendingPermissionMode,
+        permissionMode: permModeSelect.value || (ch.kind === 'DshHeadless' ? 'plan' : pendingPermissionMode) || 'ask',
       });
       sessions = [created, ...sessions];
       activeSessionId = created.sessionId;
@@ -964,7 +897,7 @@ export function createAgentPane({
   function renderSessionControls() {
     const project = getProject();
     const provider = getSelectedProvider();
-    const canCreate = Boolean(project && provider?.installed && provider?.implemented);
+    const canCreate = Boolean(project && isChannelRunnable(provider));
     sessionNewBtn.disabled = !canCreate;
     sessionSelect.replaceChildren();
 
@@ -1002,8 +935,8 @@ export function createAgentPane({
     if (!project?.manifestPath || sending) return;
 
     const provider = getSelectedProvider();
-    if (!provider || !provider.installed || !provider.implemented) {
-      showNotice?.(text('agentCannotRunChannel'), 'warning');
+    if (!isChannelRunnable(provider)) {
+      showNotice?.(provider?.warnings?.[0] || text('agentCannotRunChannel'), 'warning');
       return;
     }
 
@@ -1018,6 +951,7 @@ export function createAgentPane({
 
     const attachedContextJson = overridePrompt === null ? serializeAttachedContext(attachedNodes) : null;
     const modelOverride = modelSelect.disabled ? null : (modelSelect.value || null);
+    const channelOverride = provider.id;
 
     sending = true;
     renderComposerState();
@@ -1026,6 +960,7 @@ export function createAgentPane({
         manifestPath: project.manifestPath,
         sessionId: session.sessionId,
         prompt: promptText,
+        channelOverride,
         modelOverride,
         attachedContextJson,
         waitForCompletion: false,
@@ -1052,6 +987,9 @@ export function createAgentPane({
           attachedContextJson,
           status: 'completed',
           createdAt: nowIso,
+          channelId: provider.id,
+          channelName: provider.displayName,
+          modelId: modelOverride || session.modelId,
         },
         {
           messageId: res.assistantMessageId,
@@ -1065,6 +1003,9 @@ export function createAgentPane({
           errorCode: res.errorCode || null,
           errorMessage: res.errorMessage || null,
           createdAt: nowIso,
+          channelId: provider.id,
+          channelName: provider.displayName,
+          modelId: modelOverride || session.modelId,
         },
       ];
 
@@ -1298,6 +1239,15 @@ export function createAgentPane({
           existing.state = 'timeout';
           submittedPermissionIds.add(evt.permission.requestId);
         }
+      } else if (evt.deltaText === 'waiting_for_input' || evt.stopReason === 'waiting_for_input') {
+        const turn = activeTurnsBySession.get(sid);
+        if (matchesTargetTurn(turn, evt)) {
+          turn.status = 'waiting';
+          turn.errorCode = evt.errorCode || 't3-waiting-for-input';
+          turn.errorMessage = redactLocalText(evt.errorMessage || text('agentWaitingHint'));
+          syncStreamingMessage(turn);
+          snapshotTurnArtifacts(turn);
+        }
       } else if (evt.deltaText === 'cancelled') {
         const turn = activeTurnsBySession.get(sid);
         if (matchesTargetTurn(turn, evt)) {
@@ -1309,7 +1259,9 @@ export function createAgentPane({
     } else if (kind === 'Completed') {
       const turn = activeTurnsBySession.get(sid);
       if (matchesTargetTurn(turn, evt)) {
-        turn.status = evt.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+        turn.status = evt.stopReason === 'cancelled' ? 'cancelled'
+          : evt.stopReason === 'waiting_for_input' ? 'waiting'
+          : 'completed';
         syncStreamingMessage(turn);
         snapshotTurnArtifacts(turn);
       }
@@ -1681,7 +1633,17 @@ export function createAgentPane({
         const body = element('div', 'agent-user-text', msg.contentMarkdown || '');
         article.append(body);
       } else {
-        // Assistant / System message
+        // Assistant / System message — always preserve per-turn channel/model attribution in history
+        const activeSess = getActiveSession();
+        const attrChannel = msg.channelName || getAnyChannelById(msg.channelId)?.displayName || activeSess?.channelName || '';
+        const attrModel = msg.modelId || activeSess?.modelId || '';
+        if (attrChannel || attrModel) {
+          const metaBadge = element('div', 'agent-msg-channel-meta');
+          if (attrChannel) metaBadge.append(element('span', 'agent-msg-ch-pill', attrChannel));
+          if (attrModel) metaBadge.append(element('span', 'agent-msg-model-pill mf-mono', attrModel));
+          article.append(metaBadge);
+        }
+
         const liveTurn = getActiveTurn(msg.sessionId);
         const isLiveTurn = Boolean(liveTurn && liveTurn.turnId === msg.turnId);
         const artifacts = isLiveTurn
@@ -1728,6 +1690,16 @@ export function createAgentPane({
           article.append(pulse);
         }
 
+        // Waiting / Blocked on remote T3 interactive approval (never rendered as completed)
+        if (msg.status === 'waiting') {
+          const waitBox = element('div', 'agent-waiting-banner');
+          waitBox.append(
+            element('strong', 'agent-waiting-title', text('agentWaitingTitle')),
+            element('p', 'agent-waiting-msg', redactLocalText(msg.errorMessage || text('agentWaitingHint'))),
+          );
+          article.append(waitBox);
+        }
+
         // Cancelled state
         if (msg.status === 'cancelled') {
           const tag = element('div', 'agent-turn-notice', text('agentTurnCancelled'));
@@ -1735,12 +1707,13 @@ export function createAgentPane({
           article.append(tag);
         }
 
-        // Error / Timeout state with Retry + Auth Guide
-        if (msg.status === 'error') {
+        // Error / Partial failure / Timeout state with Retry + Auth Guide
+        if (msg.status === 'error' || msg.status === 'partial') {
           const errBox = element('div', 'agent-error-banner');
           const isTimeout = msg.errorCode === 'agent-handshake-timeout' || msg.errorCode === 'agent-prompt-timeout';
+          const titleKey = msg.status === 'partial' ? 'agentPartialTitle' : (isTimeout ? 'agentTimeoutTitle' : 'agentErrorTitle');
           errBox.append(
-            element('strong', 'agent-error-title', isTimeout ? text('agentTimeoutTitle') : text('agentErrorTitle')),
+            element('strong', 'agent-error-title', text(titleKey)),
             element('p', 'agent-error-msg', redactLocalText(msg.errorMessage || text('genericError'))),
           );
           const errActions = element('div', 'agent-error-actions');
@@ -1834,32 +1807,41 @@ export function createAgentPane({
 
   function renderComposerState() {
     const project = getProject();
-    const provider = getSelectedProvider();
+    const ch = getSelectedChannel();
     const isRunning = isCurrentSessionStreaming();
-    const channelRunnable = Boolean(provider && provider.installed && provider.implemented);
+    const channelRunnable = isChannelRunnable(ch);
     const canSend = Boolean(project && channelRunnable && !isRunning && !sending);
+    const supportsCancel = ch?.supportsCancel !== false;
 
     promptInput.disabled = !project || !channelRunnable || sending;
     sendBtn.hidden = isRunning;
     sendBtn.disabled = !canSend || !promptInput.value.trim();
     stopBtn.hidden = !isRunning;
-    stopBtn.disabled = !isRunning;
+    stopBtn.disabled = !isRunning || !supportsCancel;
+    stopBtn.title = supportsCancel ? text('agentStopTurn') : text('agentCancelUnsupportedHint');
 
+    const activeMode = permModeSelect.value || activeSessionMode() || 'ask';
+    const modeHint = channelModeNoteFor(ch, activeMode);
     if (!project) {
       composerNote.textContent = text('agentNeedProjectShort');
-    } else if (provider && !provider.installed) {
-      composerNote.textContent = text('agentNotInstalledHint');
-    } else if (provider && !provider.implemented) {
-      composerNote.textContent = provider.id === 'claude' ? text('agentClaudeNotImplementedHint') : text('agentNotImplementedHint');
+    } else if (!ch) {
+      composerNote.textContent = text('agentNoEnabledChannelsHint');
+    } else if (!channelRunnable) {
+      composerNote.textContent = ch.warnings?.[0] || text('agentCannotRunChannel');
+    } else if (isRunning && !supportsCancel) {
+      composerNote.textContent = text('agentCancelUnsupportedHint');
+    } else if (ch?.status === 'catalog_confirmed') {
+      composerNote.textContent = text('agentCatalogConfirmedHint');
+    } else if (modeHint) {
+      composerNote.textContent = modeHint;
     } else {
       composerNote.textContent = text('agentComposerHint');
     }
 
-    // Keep mode/model controls in lock-step with composer busy state (sendPrompt / history reconcile call this).
     if (!permModeSelect.hidden) renderPermissionModeControls();
-    const providerRunnable = Boolean(provider && provider.installed && provider.implemented);
-    const hasModelList = (modelsByProvider.get(selectedProviderId)?.models ?? []).length > 0;
-    if (providerRunnable && hasModelList) modelSelect.disabled = isRunning || sending;
+    channelSelect.disabled = isRunning || sending || getEnabledChannels().length === 0;
+    const hasUsableModel = (ch?.models ?? []).some(isModelSelectable);
+    modelSelect.disabled = !channelRunnable || !hasUsableModel || isRunning || sending;
     renderContextChips();
   }
 
@@ -1896,29 +1878,22 @@ export function createAgentPane({
   topbarBtn?.addEventListener('click', () => toggle(topbarBtn));
   floatingBtn?.addEventListener('click', () => toggle(floatingBtn));
   closeBtn?.addEventListener('click', () => setOpen(false, { returnFocus: true }));
-  channelRefreshBtn.addEventListener('click', () => void refreshProviders());
-  channelStatusToggle.addEventListener('click', () => {
-    const next = channelDetails.hidden;
-    channelDetails.hidden = !next;
-    channelStatusToggle.setAttribute('aria-expanded', String(next));
-  });
+  openSettingsBtn?.addEventListener('click', () => onOpenAgentSettings?.());
   channelSelect.addEventListener('change', () => {
-    selectedProviderId = channelSelect.value;
+    selectedChannelId = channelSelect.value;
+    const ch = getSelectedChannel();
+    selectedModelId = ch?.defaultModelId || ch?.models?.find((m) => m.isDefault)?.modelId || ch?.models?.[0]?.modelId || '';
     pendingPermissionMode = 'ask';
     renderChannelControls();
     renderSessionControls();
     renderComposerState();
-    const p = getSelectedProvider();
-    if (p?.implemented && p?.installed && !modelsByProvider.has(p.id)) {
-      void refreshModels(p.id);
-    }
-  });
-  modelRefreshBtn.addEventListener('click', () => {
-    const p = getSelectedProvider();
-    if (p) void refreshModels(p.id);
+    void persistChannelOrModelSwitch();
   });
   permModeSelect.addEventListener('change', () => void changePermissionMode(permModeSelect.value));
-  modelSelect.addEventListener('change', () => void changeModel());
+  modelSelect.addEventListener('change', () => {
+    selectedModelId = modelSelect.value || '';
+    void persistChannelOrModelSwitch();
+  });
   sessionSelect.addEventListener('change', () => {
     if (sessionSelect.value) void selectSession(sessionSelect.value);
   });
@@ -1968,7 +1943,8 @@ export function createAgentPane({
     setOpen,
     toggle,
     applyWidth,
-    refreshProviders,
+    refreshProviders: refreshChannels,
+    setChannels: applyChannelsList,
     attachManifestItems,
     onProjectChanged: () => {
       attachedNodes = [];

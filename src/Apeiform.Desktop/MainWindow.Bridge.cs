@@ -15,7 +15,14 @@ internal sealed partial class MainWindow
                 frontendReady = true;
                 if (activeManifest is not null)
                     openable.Add(activeManifest);
-                return new { settings = preferences.Value, initialProject = activeManifest ?? launch.ManifestPath, maximized = WindowState == FormWindowState.Maximized };
+                return new
+                {
+                    settings = preferences.Value,
+                    initialProject = activeManifest ?? launch.ManifestPath,
+                    maximized = WindowState == FormWindowState.Maximized,
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.6",
+                    dataDirectory = launch.DataDirectory,
+                };
             case "desktop.windowAction":
                 switch (Payload<DesktopAction>(call).Action)
                 {
@@ -246,6 +253,111 @@ internal sealed partial class MainWindow
                 return await BackendCall<AgentProviderInfo[]>(call.Method);
             case "agents.models":
                 return await BackendCall<AgentModelListResult>(call.Method, Payload<AgentListModelsRequest>(call));
+            case "agents.channels.list":
+                return await BackendCall<AgentChannelRecord[]>(call.Method);
+            case "agents.channels.probe":
+            {
+                var probeReq = Payload<AgentChannelProbeRequest>(call);
+                return await BackendCall<AgentChannelProbeResult>(call.Method, probeReq with { ProjectPath = probeReq.ProjectPath ?? activeManifest });
+            }
+            case "agents.channels.save":
+                return await BackendCall<AgentChannelRecord>(call.Method, Payload<AgentChannelSaveRequest>(call));
+            case "agents.channels.delete":
+                return await BackendCall<bool>(call.Method, Payload<AgentChannelDeleteRequest>(call));
+            case "agents.channels.setEnabled":
+                return await BackendCall<AgentChannelRecord>(call.Method, Payload<AgentChannelToggleRequest>(call));
+            case "agents.channels.setDefault":
+                return await BackendCall<AgentChannelRecord[]>(call.Method, Payload<AgentChannelDefaultRequest>(call));
+            case "agents.channels.launchHost":
+                return await BackendCall<AgentLaunchHostResult>(call.Method, Payload<AgentLaunchHostRequest>(call));
+            case "agents.channels.catalog.apply":
+            {
+                // B3: Strictly server-computed catalog confirmation/revocation gated by Desktop native WinForms dialog + internal one-time ticket.
+                var uiReq = Payload<UiCatalogApplyRequest>(call);
+                AgentCatalogConfirmPlan plan = await BackendCall<AgentCatalogConfirmPlan>(
+                    "agents.channels.catalog.plan",
+                    new AgentCatalogConfirmPlanRequest(uiReq.ChannelId, uiReq.AccountId, uiReq.Revoke, activeManifest));
+                if (!plan.Allowed || string.IsNullOrWhiteSpace(plan.PlanDigestSha256))
+                    throw new BridgeException("catalog_disallowed", plan.Note ?? NativeText("当前无可确认或可撤销的目录模型。", "No catalog models eligible for this action."));
+
+                string actionLabel = plan.Revoke
+                    ? NativeText("撤销目录模型确认", "Revoke catalog model confirmation")
+                    : NativeText("确认启用参考目录模型（仅限当前账号冷启动）", "Confirm reference catalog models (account-scoped cold start)");
+                string accountScope = string.IsNullOrWhiteSpace(plan.AccountId)
+                    ? NativeText("当前实时已登录账号", "Live authenticated account(s)")
+                    : plan.AccountId;
+                string prompt = NativeText(
+                    $"确认执行目录模型操作？\n\n操作：{actionLabel}\n渠道：{plan.ChannelId}\n绑定账号：{accountScope}\n目标三元组：{plan.Summary}\n计划摘要：{plan.PlanDigestSha256[..16]}…\n\n说明：{plan.Note}",
+                    $"Confirm catalog model action?\n\nAction: {actionLabel}\nChannel: {plan.ChannelId}\nAccount scope: {accountScope}\nTarget triples: {plan.Summary}\nDigest: {plan.PlanDigestSha256[..16]}…\n\nNote: {plan.Note}");
+                DialogResult answer = MessageBox.Show(
+                    this,
+                    prompt,
+                    NativeText("Apeiform 目录模型原生确认", "Apeiform Catalog Model Confirmation"),
+                    MessageBoxButtons.YesNo,
+                    plan.Revoke ? MessageBoxIcon.Information : MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (answer != DialogResult.Yes)
+                    throw new BridgeException("catalog_cancelled", NativeText("已取消目录模型确认操作。", "Catalog model confirmation cancelled."));
+
+                AgentCatalogConfirmTicket ticket = await BackendCall<AgentCatalogConfirmTicket>(
+                    "agents.channels.catalog.issueTicket",
+                    new AgentCatalogIssueTicketRequest(plan.ChannelId, plan.AccountId, plan.Revoke, plan.PlanDigestSha256, activeManifest));
+
+                return await BackendCall<AgentChannelRecord>(
+                    "agents.channels.catalog.apply",
+                    new AgentCatalogApplyRequest(
+                        ticket.ChannelId,
+                        ticket.AccountId,
+                        ticket.Revoke,
+                        ticket.ConfirmationTicket,
+                        ticket.PlanDigestSha256,
+                        activeManifest));
+            }
+            case "agents.components.plan":
+                // I2: Plan is strictly read-only preview (0 tickets minted).
+                return await BackendCall<AgentComponentPlan>(call.Method, Payload<AgentComponentPlanRequest>(call));
+            case "agents.components.execute":
+            {
+                // I2: Preview first (0 tickets minted), confirm natively via WinForms, then mint a single-use ticket via internal-only IPC.
+                var uiReq = Payload<UiComponentExecuteRequest>(call);
+                AgentComponentPlan freshPlan = await BackendCall<AgentComponentPlan>(
+                    "agents.components.plan",
+                    new AgentComponentPlanRequest(uiReq.ChannelId, uiReq.Action));
+                if (!freshPlan.Allowed || !freshPlan.CanExecuteAutomatically ||
+                    string.IsNullOrWhiteSpace(freshPlan.PlanDigestSha256))
+                {
+                    throw new BridgeException("component_disallowed", freshPlan.Note);
+                }
+
+                string modeLabel = uiReq.DryRun
+                    ? NativeText("干跑演练（不会修改本机已装软件）", "Dry-run simulation (no local software modified)")
+                    : NativeText("实际执行官方安装/更新命令", "Live execution of official install/update command");
+                string prompt = NativeText(
+                    $"确认执行组件操作？\n\n组件：{freshPlan.ComponentName}\n模式：{modeLabel}\n官方来源：{freshPlan.OfficialSource}\n白名单命令：{freshPlan.CommandSummary}\n计划摘要：{freshPlan.PlanDigestSha256[..16]}…",
+                    $"Confirm component action?\n\nComponent: {freshPlan.ComponentName}\nMode: {modeLabel}\nSource: {freshPlan.OfficialSource}\nCommand: {freshPlan.CommandSummary}\nDigest: {freshPlan.PlanDigestSha256[..16]}…");
+                DialogResult answer = MessageBox.Show(
+                    this,
+                    prompt,
+                    NativeText("Apeiform 组件安全确认", "Apeiform Component Confirmation"),
+                    MessageBoxButtons.YesNo,
+                    uiReq.DryRun ? MessageBoxIcon.Information : MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (answer != DialogResult.Yes)
+                    throw new BridgeException("component_cancelled", NativeText("已取消组件安装/更新操作。", "Component action cancelled."));
+
+                AgentComponentTicket ticket = await BackendCall<AgentComponentTicket>(
+                    "agents.components.issueTicket",
+                    new AgentComponentIssueTicketRequest(freshPlan.ChannelId, freshPlan.Action, freshPlan.PlanDigestSha256));
+
+                return await BackendCall<AgentComponentExecuteResult>(
+                    call.Method,
+                    new AgentComponentExecuteRequest(
+                        ticket.ChannelId,
+                        ticket.Action,
+                        ticket.ConfirmationTicket,
+                        ticket.PlanDigestSha256,
+                        uiReq.DryRun));
+            }
             case "agents.sessions.list":
                 return await CanvasCommand<AgentListSessionsRequest, AgentSession[]>(call, request => request.ManifestPath);
             case "agents.sessions.create":
@@ -257,7 +369,50 @@ internal sealed partial class MainWindow
             case "agents.sessions.history":
                 return await CanvasCommand<AgentSessionHistoryRequest, AgentSessionHistory>(call, request => request.ManifestPath);
             case "agents.sessions.delete":
-                return await CanvasCommand<AgentDeleteSessionRequest, bool>(call, request => request.ManifestPath);
+            {
+                // B2: Strip any frontend ticket fields; require Desktop native confirmation + internal one-time delete ticket bound to (project, session, activeTurnId).
+                AgentDeleteSessionRequest req = Payload<AgentDeleteSessionRequest>(call) with
+                {
+                    ForceDeleteTicket = null,
+                    ForceDeleteDigestSha256 = null,
+                };
+                RequireAuthorizedPath(req.ManifestPath, activeManifest);
+                try
+                {
+                    return await BackendCall<bool>(call.Method, req);
+                }
+                catch (Apeiform.Backend.BackendException ex) when (string.Equals(ex.Code, "agent-delete-active-remote-blocked", StringComparison.OrdinalIgnoreCase))
+                {
+                    AgentDeleteRemotePlan plan = await BackendCall<AgentDeleteRemotePlan>(
+                        "agents.sessions.delete.plan",
+                        new AgentDeleteRemotePlanRequest(req.ManifestPath, req.SessionId));
+
+                    string warn = NativeText(
+                        $"该 {plan.ChannelName} 会话的远端回合仍在运行，官方 CLI 无法中断远端任务。\n\n继续删除将仅移除 Apeiform 本地会话记录，远端线程将继续在 T3 Code 桌面端执行（不会取消）。\n\n活跃回合：{plan.ActiveTurnId:D}\n计划摘要：{plan.PlanDigestSha256[..16]}…\n\n确认仅删除本地记录？",
+                        $"This {plan.ChannelName} session still has an active remote turn, and the official CLI cannot interrupt it.\n\nDeleting removes only the local Apeiform record; the remote thread will keep running in T3 Code (NOT cancelled).\n\nActive turn: {plan.ActiveTurnId:D}\nDigest: {plan.PlanDigestSha256[..16]}…\n\nDelete local record only?");
+                    DialogResult confirm = MessageBox.Show(
+                        this,
+                        warn,
+                        NativeText("仅删除本地会话记录确认", "Delete Local Session Record Only"),
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                    if (confirm != DialogResult.Yes)
+                        throw new BridgeException("delete_cancelled", NativeText("已取消删除活跃远端会话。", "Cancelled deleting active remote session."));
+
+                    AgentDeleteRemoteTicket ticket = await BackendCall<AgentDeleteRemoteTicket>(
+                        "agents.sessions.delete.issueTicket",
+                        new AgentDeleteRemoteIssueTicketRequest(plan.ManifestPath, plan.SessionId, plan.PlanDigestSha256));
+
+                    return await BackendCall<bool>(
+                        call.Method,
+                        req with
+                        {
+                            ForceDeleteTicket = ticket.ConfirmationTicket,
+                            ForceDeleteDigestSha256 = ticket.PlanDigestSha256,
+                        });
+                }
+            }
             case "agents.sessions.send":
                 return await CanvasCommand<AgentSendPromptRequest, AgentSendPromptResult>(call, request => request.ManifestPath);
             case "agents.sessions.cancel":
@@ -400,4 +555,6 @@ internal sealed partial class MainWindow
     private sealed record AssetKind(string? Kind = null);
     private sealed record PickedAssetResult(string Path, string Kind);
     private sealed record RevealAssetRequest(string ManifestPath, Guid AssetId);
+    private sealed record UiComponentExecuteRequest(string ChannelId, string Action, bool DryRun = false);
+    private sealed record UiCatalogApplyRequest(string ChannelId, string? AccountId = null, bool Revoke = false);
 }

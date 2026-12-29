@@ -56,7 +56,8 @@ public sealed class BackendClient : IAsyncDisposable
         bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list" or "tasks.costSummary" or
             "providers.list" or "providers.diagnose" or "providers.discoverModels" or "providers.balance" or "providers.detectComfy" or "providers.nodeInfo" or
             "models.inspect" or "models.preview" or "media.ffmpegStatus" or "media.inspect" or "videos.proxy" or "assets.inspectDelete" or
-            "agents.providers" or "agents.models" or "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events" or
+            "agents.providers" or "agents.models" or "agents.channels.list" or "agents.channels.probe" or "agents.components.plan" or
+            "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events" or
             "manifest.list" or "manifest.get" or "manifest.nextCode" or "manifest.item.get" or "manifest.exportJson" or "manifest.audit.list";
         try
         {

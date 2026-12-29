@@ -16,6 +16,9 @@ public enum AgentProviderKind
     OpenCodeAcp,
     CodexAppServer,
     ClaudeCodeCli,
+    T3CodeCli,
+    AntigravityViaT3,
+    DshHeadless,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -90,7 +93,10 @@ public sealed record AgentModelInfo(
     string? ProviderLabel = null,
     string? Description = null,
     bool IsDefault = false,
-    string? DefaultReasoningEffort = null);
+    string? DefaultReasoningEffort = null,
+    bool Verified = true,
+    string? Source = null,
+    bool UserConfirmed = false);
 
 public sealed record AgentModelListResult(
     string ProviderId,
@@ -123,7 +129,10 @@ public sealed record AgentMessage(
     string Status = "completed",
     string? ErrorCode = null,
     string? ErrorMessage = null,
-    DateTimeOffset CreatedAt = default);
+    DateTimeOffset CreatedAt = default,
+    string? ChannelId = null,
+    string? ChannelName = null,
+    string? ModelId = null);
 
 public sealed record AgentSessionHistory(
     AgentSession Session,
@@ -178,7 +187,8 @@ public sealed record AgentUpdateSessionModeRequest(
     string ManifestPath,
     Guid SessionId,
     string PermissionMode,
-    string? ModelId = null);
+    string? ModelId = null,
+    string? ChannelId = null);
 
 public sealed record AgentListSessionsRequest(string ManifestPath);
 
@@ -192,7 +202,43 @@ public sealed record AgentCreateSessionRequest(
 
 public sealed record AgentSessionHistoryRequest(string ManifestPath, Guid SessionId);
 
-public sealed record AgentDeleteSessionRequest(string ManifestPath, Guid SessionId);
+public sealed record AgentConfirmedCatalogModel(
+    string ChannelId,
+    string AccountId,
+    string ModelSlug);
+
+public sealed record AgentDeleteSessionRequest(
+    string ManifestPath,
+    Guid SessionId,
+    string? ForceDeleteTicket = null,
+    string? ForceDeleteDigestSha256 = null);
+
+public sealed record AgentDeleteRemotePlanRequest(
+    string ManifestPath,
+    Guid SessionId);
+
+public sealed record AgentDeleteRemotePlan(
+    string ManifestPath,
+    Guid SessionId,
+    string ChannelId,
+    string ChannelName,
+    Guid ActiveTurnId,
+    string? ExternalSessionId,
+    string PlanDigestSha256,
+    string WarningMessage);
+
+public sealed record AgentDeleteRemoteIssueTicketRequest(
+    string ManifestPath,
+    Guid SessionId,
+    string ExpectedPlanDigestSha256);
+
+public sealed record AgentDeleteRemoteTicket(
+    string ManifestPath,
+    Guid SessionId,
+    Guid ActiveTurnId,
+    string PlanDigestSha256,
+    string ConfirmationTicket,
+    DateTimeOffset ExpiresAt);
 
 public sealed record AgentRenameSessionRequest(string ManifestPath, Guid SessionId, string Title);
 
@@ -203,7 +249,8 @@ public sealed record AgentSendPromptRequest(
     Guid? TurnId = null,
     string? ModelOverride = null,
     string? AttachedContextJson = null,
-    bool WaitForCompletion = false);
+    bool WaitForCompletion = false,
+    string? ChannelOverride = null);
 
 public sealed record AgentSendPromptResult(
     Guid SessionId,
@@ -234,3 +281,156 @@ public sealed record AgentPermissionDecisionRequest(
     AgentPermissionDecision Decision,
     string ArgumentsSha256,
     string? OptionId = null);
+
+public sealed record AgentAccountOption(
+    string AccountId,
+    string DisplayName,
+    string? Driver = null,
+    string? Plan = null,
+    string? Summary = null);
+
+public sealed record AgentChannelRecord(
+    string Id,
+    AgentProviderKind Kind,
+    string DisplayName,
+    bool Added,
+    bool Enabled,
+    bool IsDefault,
+    string? AccountId,
+    string? DefaultModelId,
+    string Status,
+    string? ComponentVersion,
+    string UpdateStatus,
+    string? ExecutablePath,
+    AgentAuthState AuthState,
+    bool Installed,
+    bool Implemented,
+    bool HostRunning,
+    string? DependencyChannelId,
+    bool DependencyReady,
+    AgentModelInfo[] Models,
+    AgentAccountOption[] Accounts,
+    string[] Warnings,
+    AgentPermissionModeSupport? PermissionModes,
+    string? LoginCommandHint,
+    string? InstallSourceHint,
+    DateTimeOffset UpdatedAt,
+    bool SupportsCancel = true,
+    string? ModelsSource = null,
+    DateTimeOffset? ModelsCachedAt = null,
+    AgentConfirmedCatalogModel[]? ConfirmedModels = null);
+
+public sealed record AgentChannelProbeRequest(string ChannelId, string? AccountId = null, string? ProjectPath = null);
+
+public sealed record AgentChannelProbeResult(
+    AgentChannelRecord Channel,
+    bool Reachable,
+    string? Message = null);
+
+public sealed record AgentChannelSaveRequest(
+    string Id,
+    string? DisplayName = null,
+    bool Enabled = true,
+    bool Added = true,
+    bool SetAsDefault = false,
+    string? AccountId = null,
+    string? DefaultModelId = null);
+
+public sealed record AgentCatalogConfirmPlanRequest(
+    string ChannelId,
+    string? AccountId = null,
+    bool Revoke = false,
+    string? ProjectPath = null);
+
+public sealed record AgentCatalogConfirmPlan(
+    string ChannelId,
+    string? AccountId,
+    bool Revoke,
+    bool Allowed,
+    AgentConfirmedCatalogModel[] TargetModels,
+    string Summary,
+    string? PlanDigestSha256 = null,
+    string? Note = null);
+
+public sealed record AgentCatalogIssueTicketRequest(
+    string ChannelId,
+    string? AccountId,
+    bool Revoke,
+    string ExpectedPlanDigestSha256,
+    string? ProjectPath = null);
+
+public sealed record AgentCatalogConfirmTicket(
+    string ChannelId,
+    string? AccountId,
+    bool Revoke,
+    string PlanDigestSha256,
+    string ConfirmationTicket,
+    DateTimeOffset ExpiresAt);
+
+public sealed record AgentCatalogApplyRequest(
+    string ChannelId,
+    string? AccountId,
+    bool Revoke,
+    string ConfirmationTicket,
+    string PlanDigestSha256,
+    string? ProjectPath = null);
+
+public sealed record AgentChannelDeleteRequest(string Id);
+
+public sealed record AgentChannelToggleRequest(string Id, bool Enabled);
+
+public sealed record AgentChannelDefaultRequest(string Id, string? DefaultModelId = null);
+
+public sealed record AgentLaunchHostRequest(string ChannelId);
+
+public sealed record AgentLaunchHostResult(
+    string ChannelId,
+    bool Launched,
+    bool Running,
+    string Method,
+    string Message);
+
+public sealed record AgentComponentPlanRequest(string ChannelId, string Action);
+
+public sealed record AgentComponentPlan(
+    string ChannelId,
+    string ComponentName,
+    string Action,
+    bool Allowed,
+    bool CanExecuteAutomatically,
+    string OfficialSource,
+    string CommandSummary,
+    string? CurrentVersion,
+    string Status,
+    string Note,
+    string? PlanDigestSha256 = null);
+
+public sealed record AgentComponentIssueTicketRequest(
+    string ChannelId,
+    string Action,
+    string ExpectedPlanDigestSha256);
+
+public sealed record AgentComponentTicket(
+    string ChannelId,
+    string Action,
+    string PlanDigestSha256,
+    string ConfirmationTicket,
+    DateTimeOffset ExpiresAt);
+
+public sealed record AgentComponentExecuteRequest(
+    string ChannelId,
+    string Action,
+    string ConfirmationTicket,
+    string PlanDigestSha256,
+    bool DryRun = false);
+
+public sealed record AgentComponentExecuteResult(
+    string ChannelId,
+    string Action,
+    bool Succeeded,
+    bool DryRun,
+    int ExitCode,
+    string CommandSummary,
+    string Log,
+    string? DetectedVersion = null,
+    string? ErrorMessage = null);

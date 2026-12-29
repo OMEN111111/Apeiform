@@ -16,6 +16,7 @@ import { createVideoTools } from './video-tools.mjs';
 import { resolveWorkflowSlots } from './workflow-utils.mjs';
 import { initDialogWindows, prepareDialogWindow } from './dialog-window.mjs';
 import { createAgentPane } from './agent-pane.mjs';
+import { createSettingsPane } from './settings-pane.mjs';
 import { createManifestPane } from './manifest-pane.mjs';
 import { buildModularWorkflowTemplate } from './workflow-template.mjs';
 
@@ -26,6 +27,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
+  appInfo: { appVersion: '0.6.6', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -180,12 +182,52 @@ const agentPane = createAgentPane({
     }
   },
   openDialog,
+  onOpenAgentSettings: () => settingsPane.open('agents'),
   showNotice: (msg, kind = 'info') => {
     if (kind === 'error') delete byId('notice').dataset.kind;
     else byId('notice').dataset.kind = kind;
     byId('notice-message').textContent = msg;
     byId('notice').hidden = false;
   },
+});
+
+const settingsPane = createSettingsPane({
+  byId,
+  text: t,
+  element,
+  call,
+  request,
+  openDialog,
+  getSettings: () => state.settings,
+  saveSettings: async (next) => run(async () => {
+    const autoSaveSeconds = Number(next.autoSaveSeconds);
+    if (autoSaveSeconds > 0 && autoSaveSeconds < 5) throw new Error(t('autoSaveHint'));
+    setSettings(await request('desktop.savePreferences', {
+      language: next.language,
+      theme: 'dark',
+      autoSaveSeconds,
+      createEditAuxNodes: Boolean(next.createEditAuxNodes),
+      modelKeymap: next.modelKeymap || 'maya',
+      videoPlayback: next.videoPlayback || 'manual',
+      ffmpegPath: next.ffmpegPath || null,
+      agentPanelWidth: state.settings.agentPanelWidth || 420,
+    }));
+  }),
+  getAppInfo: () => state.appInfo,
+  getProject: () => state.project,
+  openProvidersDialog: () => void providers.open().catch(showError),
+  getProviderSummary: () => ({
+    image: providers.available('image').length,
+    model: providers.available('model').length,
+    video: providers.available('video').length,
+  }),
+  showNotice: (msg, kind = 'info') => {
+    if (kind === 'error') delete byId('notice').dataset.kind;
+    else byId('notice').dataset.kind = kind;
+    byId('notice-message').textContent = msg;
+    byId('notice').hidden = false;
+  },
+  onChannelsChanged: (list) => agentPane.setChannels(list),
 });
 
 function handleImageToolAction(action, node) {
@@ -891,6 +933,7 @@ function setSettings(settings) {
   document.documentElement.dataset.theme = 'dark';
   agentPane.applyWidth(state.settings.agentPanelWidth);
   agentPane.onLanguageChanged();
+  settingsPane.onLanguageChanged();
   renderProject();
   renderRecents();
   refreshNodes();
@@ -2033,64 +2076,8 @@ byId('asset-import').addEventListener('click', () => run(async () => {
   const project = await call('assets.import', { manifestPath: state.project.manifestPath, sourcePath, kind });
   loadProject(project, state.selectedCanvas);
 }));
-async function refreshFfmpegStatus() {
-  const el = byId('setting-ffmpeg-status');
-  if (!el) return;
-  try {
-    const s = await call('media.ffmpegStatus');
-    el.textContent = s?.available
-      ? t('ffmpegConfiguredSummary')
-        .replace('{version}', s.version || 'FFmpeg')
-        .replace('{encoder}', s.preferredH264Encoder || s.preferredHwAccel || 'CPU')
-        .replace('{gpl}', s.gpl ? 'YES' : 'NO')
-      : t('ffmpegMissingSummary');
-  } catch {
-    el.textContent = t('ffmpegMissingSummary');
-  }
-}
-
 byId('preferences-button').addEventListener('click', () => {
-  byId('setting-language').value = state.settings.language;
-  byId('setting-theme').value = 'dark';
-  byId('setting-auto-save').value = state.settings.autoSaveSeconds;
-  byId('setting-edit-aux-nodes').checked = !!state.settings.createEditAuxNodes;
-  byId('setting-model-keymap').value = state.settings.modelKeymap || 'maya';
-  byId('setting-video-playback').value = state.settings.videoPlayback || 'manual';
-  byId('setting-ffmpeg-path').value = state.settings.ffmpegPath || '';
-  void refreshFfmpegStatus();
-  openDialog('settings-dialog');
-});
-byId('pick-ffmpeg').addEventListener('click', () => {
-  void run(async () => {
-    const picked = await request('desktop.pickFfmpeg');
-    if (picked) byId('setting-ffmpeg-path').value = picked;
-  });
-});
-byId('clear-ffmpeg').addEventListener('click', () => {
-  byId('setting-ffmpeg-path').value = '';
-});
-byId('settings-providers').addEventListener('click', () => {
-  byId('settings-dialog').close();
-  void providers.open().catch(showError);
-});
-byId('settings-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  run(async () => {
-    const autoSaveSeconds = Number(byId('setting-auto-save').value);
-    if (autoSaveSeconds > 0 && autoSaveSeconds < 5) throw new Error(t('autoSaveHint'));
-    setSettings(await request('desktop.savePreferences', {
-      language: byId('setting-language').value,
-      theme: 'dark',
-      autoSaveSeconds,
-      createEditAuxNodes: byId('setting-edit-aux-nodes').checked,
-      modelKeymap: byId('setting-model-keymap').value,
-      videoPlayback: byId('setting-video-playback').value,
-      ffmpegPath: byId('setting-ffmpeg-path').value.trim() || null,
-      agentPanelWidth: state.settings.agentPanelWidth || 420,
-    }));
-    void refreshFfmpegStatus();
-    byId('settings-dialog').close();
-  });
+  settingsPane.open('general');
 });
 for (const dismiss of document.querySelectorAll('[data-dismiss]')) {
   dismiss.addEventListener('click', () => byId(dismiss.dataset.dismiss).close());
@@ -2143,11 +2130,13 @@ desktopEvents.addEventListener('locateTask', ({ detail }) => {
 initDialogWindows();
 setSettings(state.settings);
 run(async () => {
-  const { initialProject, settings, maximized } = await request('desktop.ready');
+  const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.6', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');
   void providers.refresh().catch(showError);
+  void settingsPane.refreshChannels().catch(() => {});
   renderRecents();
   if (initialProject) await openProject(initialProject);
 }).then((ok) => {

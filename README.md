@@ -1,6 +1,6 @@
 # Apeiform
 
-Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流、内嵌式本机 Agent 会话窗口，以及模块化建模资产清单（Manifest）与生产阶段工作流节点。`v0.6.5` 在 `v0.6.4` 之上引入 **Manifest 一等公民数据模型、生产阶段节点、人工确认门与一键流程模板**：SQLite 无损升级至 Schema v7 持久化 A/B/M 资产条目（含自动编号与项目内唯一校验、修订号乐观并发、尺寸/枢轴/材质槽引用环路/来源与许可/依赖/Blender 预留变换/关联画布节点与路径安全校验）及追加式审计留痕（删除清单仍保留历史）；UI 通道由桌面端通过 stdin 注入一次性 32 字节随机密钥并在每帧以「单调序号 + HMAC-SHA256」证明身份（滑窗防重放永久拒绝过期旧序号），服务端严格按通道赋予 actor 并区分「UI 当前项目」与「Agent 显式授权项目」（本阶段无显式 Agent 授权机制，未认证通道默认 fail-closed 拒绝 `projects.open` 与全部 `manifest.*` 访问，正式授权将于 `v0.6.7` MCP 阶段接入）；审批绑定修订号与内容哈希防 TOCTOU，确认门原子联动画布与留痕并校验完整幂等请求摘要；画布遵循极简主界面原则，仅在既有「添加节点」菜单并入新节点与一键流程模板入口。
+Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流、内嵌式本机 Agent 会话窗口，以及模块化建模资产清单（Manifest）与生产阶段工作流节点。`v0.6.6` 在 `v0.6.5` 之上交付 **设置中心分类重构、统一 SQLite Agent 渠道注册表、四渠道向导接入与对话框底部切换器**：将设置重构为左栏五分类设置中心（通用、本地 Agent 渠道、生成渠道/API、存储与路径、关于与更新），主操作界面与会话面板保持极简（渠道增删启停更新统一收拢至设置页）；新增应用级 SQLite WAL 渠道注册表（`agent-registry.sqlite` Schema v4，无损迁移既有 Codex 为 `ChatGPT / Codex`，仅持久化不可变账号 ID 不落盘邮箱/显示名，支持经 Desktop 原生票据确认的账号绑定冷启动目录模型，保留 `OpenCode`/`Claude Code` 诚实状态标注，项目库无损升级 Schema v9 记录逐条消息的渠道/模型归属及按 `(session_id, channel_id)` 保存外部续接锚点）；新增五步渠道添加向导并接入 **T3 Code**（官方 `t3` CLI 与本地 3773 桌面服务、真实验证 `usage limits` 与已观测模型、无远端中断时诚实禁用停止并单独呈现等待交互状态）、**Antigravity**（独立渠道呈现与 SamediH/21 账号选择，底层严格经 T3 Code 官方 provider 触达，不碰私有协议、不读凭证文件）、**DSH (DeepSeek Harness)**（headless CLI 零额度发现 12 模型与 `--patch` overlay 切换、Plan 走真只读、Ask 诚实标注私有策略、非零退出标 partial/error 并容错内部 `pwsh` 异常）及 **ChatGPT / Codex**（官方 `codex app-server` + 三态权限门控）；新增白名单化官方组件版本检测与 Desktop 原生一次性确认票据安装/更新流程（支持干跑演练）；会话输入框下方新增紧凑渠道/模型/权限模式切换栏（严格 fail-closed 校验），仅列设置中已启用渠道，切换立即生效于新回合且历史保留渠道标注。
 
 ## 安装和使用
 
@@ -26,9 +26,9 @@ Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布�
 
 自定义 JSON API 支持请求模板、模型查询、异步任务和结果字段映射。渠道服务负责计费。统计只汇总服务明确报告或配置定价可计算的金额，未知项单独显示。OpenAI 图片预设和 Comfy API v2 尚待实际远端账户验收。
 
-## 本机 Agent 会话
+## 本机 Agent 会话与设置中心
 
-点击顶栏「Agent 会话」或按 `Ctrl+Shift+A` 打开侧栏。在「本地 Agent 渠道」选择已安装并登录的本机 CLI：`Codex`（官方 `codex app-server`，需已 `codex login`）可端到端对话，模型列表经协议实时读取；`OpenCode`（原生 ACP，需 `opencode auth login`）；`Claude Code` 仅探测未接入。发送前请选择权限模式：**Plan** 只读（禁止命令与写入）、**Ask** 逐次审批（默认，命令与写入均弹卡）、**Auto-Safe** 仅自动放行经校验的项目工作区内写入（不含 .apeiform/、outputs/、符号链接与工作区外路径），命令与其他写入始终弹出审批卡，超时默认拒绝。三模式均向 Codex 下发 `approvalPolicy=untrusted`（全量审批），确保沙箱内命令也必须经 Apeiform 权限卡。模式与模型绑定到会话并持久化。Apeiform 不读取、不缓存任何 CLI 凭证。
+点击顶栏「设置」进入五分类设置中心，在「本地 Agent 渠道」通过五步向导（检测 → 组件 → 登录引导 → 验证 → 完成）添加、启停、设默认或更新本机渠道：`T3 Code`（官方 `t3` CLI / 桌面版 3773 端口）、`Antigravity`（独立渠道呈现与 SamediH/21 账号选择，底层经 T3 Code 官方 provider 触达）、`DSH (DeepSeek Harness)`（headless CLI，零额度读取 12 模型并以 `--patch` overlay 切换）、`ChatGPT / Codex`（官方 `codex app-server`，支持 Plan / Ask / Auto-Safe 权限门控），并保留 `OpenCode`（待 `opencode auth login`）与 `Claude Code`（未订阅/未接入）的诚实状态标注。点击顶栏「Agent 会话」或按 `Ctrl+Shift+A` 打开极简侧栏，在输入框下方直接切换已启用渠道、模型与权限模式（即时生效于新回合，历史保留逐条渠道标注）；未启用任何渠道时提供一键跳转设置页入口。Apeiform 绝不存储、不读取任何 Agent 凭证文件，组件安装/更新严格走官方白名单命令与执行前确认弹窗。
 
 ## 运行环境
 
