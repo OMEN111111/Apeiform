@@ -112,6 +112,23 @@ public sealed partial class ProjectStore
         return true;
     });
 
+    public AgentSession UpdateAgentSessionSettings(Guid sessionId, string modelId, string permissionMode) => InProject(() =>
+    {
+        RequireAgentSessionExists(sessionId);
+        string cleanModelId = (modelId ?? string.Empty).Trim();
+        if (cleanModelId.Length > 200 || cleanModelId.Any(char.IsControl))
+            throw InvalidAgent("Model ID contains unsupported characters.");
+        string cleanMode = NormalizePermissionMode(permissionMode);
+        string nowText = FormatTimestamp(DateTimeOffset.UtcNow);
+        database.Transaction(() =>
+        {
+            database.Execute(
+                "UPDATE agent_session SET model_id=?, permission_mode=?, updated_at=? WHERE id=?",
+                cleanModelId, cleanMode, nowText, Id(sessionId));
+        });
+        return GetAgentSession(sessionId)!;
+    });
+
     public AgentMessage AppendAgentMessage(
         Guid sessionId,
         Guid turnId,

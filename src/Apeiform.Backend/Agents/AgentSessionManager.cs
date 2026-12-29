@@ -66,8 +66,18 @@ public sealed class AgentSessionManager : IAsyncDisposable
         {
             throw new BackendException(
                 "agent-not-implemented",
-                $"{adapter.DisplayName} 适配器尚未实现（v0.6.1 仅支持 opencode acp 创建与运行会话）。");
+                $"{adapter.DisplayName} 渠道尚未实现，无法创建会话。");
         }
+
+        string permissionMode = AgentPermissionModes.Normalize(request.PermissionMode);
+        if (adapter.PermissionModeSupport is { } support && !support.Supports(permissionMode))
+        {
+            throw new BackendException(
+                "agent-mode-unsupported",
+                $"{adapter.DisplayName} 不支持 {permissionMode} 权限模式：{support.AskNote ?? "请选择其他模式。"}");
+        }
+
+        await ValidateModelIfSupportedAsync(adapter, request.ModelId, ct).ConfigureAwait(false);
 
         string title = string.IsNullOrWhiteSpace(request.Title)
             ? $"{adapter.DisplayName} 会话"
@@ -90,11 +100,113 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 channelKind,
                 adapter.DisplayName,
                 request.ModelId ?? string.Empty,
-                request.PermissionMode),
+                permissionMode),
             ct).ConfigureAwait(false);
         _verifiedSessions[new SessionKey(normalized, created.SessionId)] = 0;
         return created;
     }
+
+    /// <summary>Persists a permission-mode (and optional model) change; the next turn re-opens the runtime so the new sandbox policy takes effect.</summary>
+    public async Task<AgentSession> UpdateSessionModeAsync(AgentUpdateSessionModeRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (request.SessionId == Guid.Empty)
+            throw new BackendException("invalid-payload", "A valid agent session ID is required.");
+
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        string mode = AgentPermissionModes.Normalize(request.PermissionMode);
+        var key = new SessionKey(normalized, request.SessionId);
+
+        // Exclusive with SendPromptAsync: refuse while a turn is active, BEFORE touching SQLite.
+        // Loop until we hold a non-null reference; a concurrent DeleteSession can remove the entry
+        // between TryAdd and TryGetValue, so never dereference a possibly-null state.
+        ActiveSessionState state;
+        bool createdHere;
+        for (int attempt = 0; ; attempt++)
+        {
+            var candidate = new ActiveSessionState(request.SessionId, normalized);
+            if (_sessions.TryGetValue(key, out ActiveSessionState? existing))
+            {
+                state = existing;
+                createdHere = false;
+                break;
+            }
+
+            if (_sessions.TryAdd(key, candidate))
+            {
+                state = candidate;
+                createdHere = true;
+                break;
+            }
+
+            if (attempt > 16)
+                throw new BackendException("agent-session-busy", "会话状态正在被并发修改，请重试。", retryable: true);
+        }
+
+        if (!state.TryAcquireTurnSlot())
+        {
+            // We do not own the slot: never remove the entry, another thread may be mid-turn on it.
+            // An entry we created that nobody verified is cleaned up by the owner when it releases.
+            throw new BackendException(
+                "agent_turn_busy",
+                "该会话有正在进行的回合，无法切换权限模式或模型，请等待完成或先取消。",
+                retryable: true);
+        }
+
+        try
+        {
+            AgentSession session = await WithProjectAsync(
+                normalized,
+                project => project.GetAgentSession(request.SessionId)
+                    ?? throw new ProjectException("agent_session_missing", "The selected agent session does not exist."),
+                ct).ConfigureAwait(false);
+
+            IAgentAdapter adapter = RequireAdapter(session.ChannelId);
+            if (adapter.PermissionModeSupport is { } support && !support.Supports(mode))
+            {
+                throw new BackendException(
+                    "agent-mode-unsupported",
+                    $"{adapter.DisplayName} 不支持 {mode} 权限模式：{NoteFor(support, mode)}");
+            }
+
+            string modelId = string.IsNullOrWhiteSpace(request.ModelId) ? session.ModelId : request.ModelId.Trim();
+            await ValidateModelIfSupportedAsync(adapter, modelId, ct).ConfigureAwait(false);
+
+            AgentSession updated = await WithProjectAsync(
+                normalized,
+                project => project.UpdateAgentSessionSettings(request.SessionId, modelId, mode),
+                ct).ConfigureAwait(false);
+            _verifiedSessions[key] = 0;
+
+            // Sandbox policy and model are bound at thread start, so either change must drop the live runtime.
+            await state.ResetRuntimeAsync().ConfigureAwait(false);
+            return updated;
+        }
+        finally
+        {
+            // While we still hold the slot, atomically remove an entry we created that was never verified
+            // (session missing / validation failed), so no stray runtime state lingers.
+            if (createdHere && !_verifiedSessions.ContainsKey(key))
+                ((ICollection<KeyValuePair<SessionKey, ActiveSessionState>>)_sessions).Remove(new KeyValuePair<SessionKey, ActiveSessionState>(key, state));
+            state.ReleaseTurnSlot();
+        }
+    }
+
+    /// <summary>Validates the model against the channel's live list before persisting it (channels that cannot list skip this).</summary>
+    private static async Task ValidateModelIfSupportedAsync(IAgentAdapter adapter, string? modelId, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(modelId))
+            return;
+        if (adapter is CodexAdapter codex)
+            await codex.ValidateModelAsync(modelId, ct).ConfigureAwait(false);
+    }
+
+    private static string NoteFor(AgentPermissionModeSupport support, string mode) => mode switch
+    {
+        AgentPermissionModes.Plan => support.PlanNote ?? "该渠道不支持 Plan 模式。",
+        AgentPermissionModes.AutoSafe => support.AutoSafeNote ?? "该渠道不支持 Auto-Safe 模式。",
+        _ => support.AskNote ?? "该渠道不支持 Ask 模式。",
+    };
 
     public async Task<AgentSessionHistory> GetSessionHistoryAsync(AgentSessionHistoryRequest request, CancellationToken ct = default)
     {
@@ -171,7 +283,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
         {
             throw new BackendException(
                 "agent-not-implemented",
-                $"{adapter.DisplayName} 适配器尚未实现（v0.6.1 仅支持 opencode acp 会话执行）。");
+                $"{adapter.DisplayName} 渠道尚未实现，无法发送消息。");
         }
 
         string projectRoot = Path.GetDirectoryName(manifestPath)
@@ -230,6 +342,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 manifestPath,
                 projectRoot,
                 session.SessionId,
+                session.ExternalSessionId,
+                session.PermissionMode,
                 turnId,
                 userMessage.MessageId,
                 assistantMessage.MessageId,
@@ -412,6 +526,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
         string manifestPath,
         string projectRoot,
         Guid sessionId,
+        string? externalSessionId,
+        string permissionMode,
         Guid turnId,
         Guid userMessageId,
         Guid assistantMessageId,
@@ -432,7 +548,14 @@ public sealed class AgentSessionManager : IAsyncDisposable
             {
                 using (turnCts)
                 {
-                    if (state.Runtime is null || !state.Runtime.IsRunning)
+                    // A live runtime opened with a different model cannot serve this turn (model binds at thread start).
+                    IAgentRuntimeSession? existing = state.Runtime;
+                    // A channel that reports ModelId == null has no model binding (e.g. opencode ACP); never treat
+                    // that as a mismatch or every turn would rebuild the session and drop multi-turn context.
+                    bool modelMismatch = existing?.ModelId is not null &&
+                        !string.IsNullOrWhiteSpace(modelId) &&
+                        !string.Equals(existing.ModelId, modelId, StringComparison.OrdinalIgnoreCase);
+                    if (state.Runtime is null || !state.Runtime.IsRunning || modelMismatch)
                     {
                         await state.ResetRuntimeAsync().ConfigureAwait(false);
                         IAgentRuntimeSession runtime = await adapter.OpenSessionAsync(
@@ -440,6 +563,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
                             modelId,
                             state.HandleStreamEventAsync,
                             state.HandlePermissionRequestAsync,
+                            new AgentSessionOpenOptions(externalSessionId, permissionMode),
                             turnCts.Token).ConfigureAwait(false);
 
                         // Guard against DisposeAsync racing with handshake: never orphan a newly spawned subprocess.
@@ -483,6 +607,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 finalStatus = "cancelled";
                 errorCode = "agent-cancelled";
                 errorMessage = "当前 Agent 回合已取消。";
+                // Drop the runtime so trailing deltas from the interrupted turn cannot leak into the next one.
+                await state.ResetRuntimeAsync().ConfigureAwait(false);
                 state.RecordAndCollectEvent(new AgentStreamEvent(
                     0, sessionId, turnId, AgentEventKind.Status, DateTimeOffset.UtcNow, DeltaText: "cancelled"), force: true);
             }

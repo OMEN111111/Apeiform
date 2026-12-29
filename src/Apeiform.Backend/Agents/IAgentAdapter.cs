@@ -8,12 +8,20 @@ public interface IAgentRuntimeSession : IAsyncDisposable
 
     bool IsRunning { get; }
 
+    /// <summary>Model the live runtime thread was opened with (null when the channel has no model binding).</summary>
+    string? ModelId { get; }
+
     Task<string> SendPromptAsync(Guid sessionId, Guid turnId, string prompt, CancellationToken ct = default);
 
     Task CancelTurnAsync(CancellationToken ct = default);
 
     Task CloseAsync(CancellationToken ct = default);
 }
+
+/// <summary>Options that the session manager passes when opening a runtime session.</summary>
+public sealed record AgentSessionOpenOptions(
+    string? ExternalSessionId = null,
+    string? PermissionMode = null);
 
 public interface IAgentAdapter
 {
@@ -25,6 +33,9 @@ public interface IAgentAdapter
 
     bool IsImplemented { get; }
 
+    /// <summary>Permission modes this channel genuinely supports (used by the panel to disable unsupported options honestly).</summary>
+    AgentPermissionModeSupport PermissionModeSupport { get; }
+
     Task<AgentProviderInfo> DetectAsync(CancellationToken ct = default);
 
     Task<AgentModelListResult> ListModelsAsync(CancellationToken ct = default);
@@ -34,5 +45,6 @@ public interface IAgentAdapter
         string? modelId,
         Func<AgentStreamEvent, Task> onEvent,
         Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>> onPermission,
+        AgentSessionOpenOptions? options = null,
         CancellationToken ct = default);
 }

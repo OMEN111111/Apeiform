@@ -311,6 +311,6 @@ internal static partial class AgentProcessLauncher
     [GeneratedRegex(@"\b(?:sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,})\b")]
     private static partial Regex TokenPrefixPattern();
 
-    [GeneratedRegex(@"(?i)\b(api[_-]?key|token|secret|authorization)\s*[:=]\s*[^\s,;""']+")]
+    [GeneratedRegex(@"(?i)\b((?:[A-Za-z0-9]+[_\-])*(?:api[_-]?key|token|secret|authorization|access[_-]?key|private[_-]?key))\s*[:=]\s*[^\s,;""']+")]
     private static partial Regex KeyValueSecretPattern();
 }

@@ -1,5 +1,20 @@
 # 更新日志
 
+## v0.6.4
+
+> 审查修复（Neon 只读审查退回项 #1–#13）：权限模式改用 `approvalPolicy=untrusted` 全量审批并由 Gate 裁决；Auto-Safe 路径判定改为 fail-closed（完全限定 + ReparsePoint + 受保护目录排除）；模式/模型切换先独占回合锁再落库；回合失败/进程退出落盘为 `error` 而非 completed；会话级放行契约对齐 `allow_always` 且仅限工作区内写入；入站帧改 Channel 单消费者串行；`turn/completed` 早到竞态与取消串话修复；模型切换重开线程生效；审批/工具载荷统一脱敏；补发 Completed 事件。以上均以伪 app-server 协议层验证（30 项通过），未再消耗真实回合。
+
+- 新增 **Codex 渠道端到端对话（官方 `codex app-server` JSON-RPC over stdio）**：
+  - **协议绑定与子进程托管**：先以 `codex app-server generate-json-schema` / `generate-ts` 生成 0.180.0 协议定义并据此实现 [CodexAppServerClient.cs](src/Apeiform.Backend/Agents/CodexAppServerClient.cs)（`initialize` → `initialized`，`thread/start` / `thread/resume` / `turn/start` / `turn/interrupt` / `model/list` 请求，服务端通知与 `item/*/requestApproval` 服务端请求响应）；启动前以 `codex app-server --print-startup-config` 校验 `appServerVersion`。子进程沿用既有 JobObject 托管与硬超时（握手 15s、回合确认 30s、回合上限 10 分钟、中断 8s），退出时零残留；Apeiform 不读取、不缓存任何 CLI 凭证，登录态仅经官方 CLI/app-server 使用。
+  - **会话续接与事件归一**：Codex `thread.id` 持久化到 `agent_session.external_session_id`，下次回合经 `thread/resume` 续接（失效时回退新建线程）；工作目录绑定项目路径。`item/agentMessage/delta` → `TextDelta`、`item/reasoning/summaryTextDelta|textDelta` → `ThinkingDelta`、`turn/plan/updated` → `Plan`、`item/started|completed`（`commandExecution` / `fileChange` / `mcpToolCall`）→ `ToolCallStart|Result`、`turn/completed` → `Completed`（`interrupted` → `cancelled`）、`error` → `Error`；入站帧按服务端顺序串行分发（审批请求除外，避免阻塞后续增量）。
+  - **真实模型列表与不可用模型处理**：`model/list` 经协议零额度获取，面板直接展示真实列表（本机为 `gpt-6-luna` 默认 / `gpt-5.6-luna`），默认选中渠道默认模型；本机实测确认被当前登录账号拒绝的 `gpt-6.2-sol`（`model/list` 仍会列出）在创建会话、切换模型与打开运行时三处均以 `agent-model-unavailable` 前置拦截，错误文案中的可选列表实时取自 `model/list`，不让用户发消息后才撞墙。
+  - **审批请求映射到权限卡**：`item/commandExecution/requestApproval` 与 `item/fileChange/requestApproval` 映射为面板权限卡（内部 GUID、规范化参数 JSON 的 SHA-256 绑定、`allow_once` / `allow_always`（仅工作区内文件写入提供）/ `reject_once` 选项，超时默认拒绝），决策回传为 `accept` / `acceptForSession` / `decline`；Shell 命令永不允许会话级放行。`item/tool/requestUserInput`、`mcpServer/elicitation/request` 等未支持的交互请求一律拒绝，不自动作答。
+- 新增 **真正生效的 Plan / Ask / Auto-Safe 权限模式**（[CodexPermissionGate.cs](src/Apeiform.Backend/Agents/CodexPermissionGate.cs)）：三模式映射为 Codex `sandbox` + `approvalPolicy` + `approvalsReviewer=user`（绝不走 `auto_review`，绝不设 `never`）并由 PermissionGate 裁决：**Plan** = `read-only` 沙箱，命令与写入在弹卡前即被策略硬拒绝；**Ask** = `workspace-write` 沙箱，命令与所有写入逐次审批；**Auto-Safe** = `workspace-write` 沙箱，仅项目工作区内写入自动放行（记录审计事件），命令与工作区外写入仍逐次审批。模式持久化到会话（新增 `agents.sessions.mode` 接口与 `ProjectStore.UpdateAgentSessionSettings`），面板提供模式选择器并按渠道 `permissionModes` 诚实禁用不支持的选项（`opencode` 仅 Ask、`claude` 全部禁用并说明未实现）；切换模式在下一回合生效（沙箱策略绑定于线程启动）。
+- 完善 **Claude stream-json 适配器接口预留**：按实测结论补齐 `claude --help` 零额度能力探测（`--output-format stream-json` / `--input-format`），面板继续诚实标注「未订阅 / 未接入」，禁止真实回合。
+- **截图**：`Design_Docs/ui-0.6.4/`（Codex 可用态、权限模式选择器、消息流；其中消息流为合成桥接数据，文件名已标注）。
+- **真实回合冒烟证据**：以最便宜可用模型 `gpt-6-luna` 在临时项目目录完成端到端回合：回复 `APEIFORM_OK`，事件序列 `TextDelta ×3`，耗时约 9.2s，`external_session_id` 与两条消息正确落盘；Plan 模式下的写文件请求被策略阻断（`permission_denied_by_policy`，探测文件未写入），命令项 `status=failed`。三模式审批路径仅以伪 app-server 做协议层验证（`approvalPolicy=untrusted` 对真实 Codex 沙箱内命令的拦截行为**未经真实回合验证**，审查要求禁发真实回合）（Plan 零弹卡硬拒绝、Ask 命令与写入均弹卡、Auto-Safe 工作区内写入自动放行而命令与工作区外写入弹卡、增量顺序 `ABCDEF`）。
+- **本阶段遗留与风险**：`opencode` 仍待用户 `auth login`（保持现状）；`claude` 未订阅且无 ACP，仅探测；`codex app-server` 协议标注 experimental，Codex 升级后可能需要重新生成 Schema 对齐；冒烟过程中一次脚本误操作导致额外消耗 1 个 Plan 模式回合（未产生写入），详见任务汇报。
+
 ## v0.6.3
 
 - 新增 **Agent 会话面板 UI（独立可展开/收起侧栏窗口）**：

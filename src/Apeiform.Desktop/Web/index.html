@@ -519,8 +519,12 @@
                 <select id="agent-model-select" class="agent-model-select" data-label="model"></select>
                 <button id="agent-model-refresh" type="button" class="icon-button agent-ctrl-btn" data-label="agentRefreshModels" data-title="agentRefreshModels">↻</button>
               </div>
-              <span id="agent-perm-mode-badge" class="agent-perm-mode-badge"></span>
+              <div class="agent-perm-mode-wrap">
+                <label class="agent-perm-mode-label" for="agent-perm-mode-select" data-i18n="agentPermModeLabel"></label>
+                <select id="agent-perm-mode-select" class="agent-perm-mode-select" data-label="agentPermModeLabel"></select>
+              </div>
             </div>
+            <p id="agent-perm-mode-note" class="agent-perm-mode-note" hidden></p>
             <p id="agent-model-note" class="agent-model-note" hidden></p>
           </div>
           <div id="agent-channel-details" class="agent-channel-details" hidden></div>

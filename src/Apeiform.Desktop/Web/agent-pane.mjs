@@ -11,6 +11,7 @@ const MAX_SUMMARY_CHARS = 300;
 const MAX_CONTEXT_JSON_BYTES = 8000;
 const MAX_TOOL_PREVIEW_CHARS = 1200;
 const DEFAULT_PERMISSION_TIMEOUT_MS = 120000;
+const PERMISSION_MODES = ['plan', 'ask', 'auto-safe'];
 const HISTORY_RECONCILE_RETRIES = 3;
 const HISTORY_RECONCILE_DELAY_MS = 120;
 const utf8Encoder = new TextEncoder();
@@ -198,7 +199,8 @@ export function createAgentPane({
   const modelSelect = byId('agent-model-select');
   const modelRefreshBtn = byId('agent-model-refresh');
   const modelNote = byId('agent-model-note');
-  const permModeBadge = byId('agent-perm-mode-badge');
+  const permModeSelect = byId('agent-perm-mode-select');
+  const permModeNote = byId('agent-perm-mode-note');
   const messagesEl = byId('agent-messages');
   const permSlot = byId('agent-perm-slot');
   const contextBar = byId('agent-context-bar');
@@ -218,6 +220,7 @@ export function createAgentPane({
   let providersLoading = false;
   let providersLoaded = false;
   let selectedProviderId = 'opencode';
+  let pendingPermissionMode = 'ask';
   let modelsByProvider = new Map();
   let modelsLoading = false;
   let sessions = [];
@@ -396,6 +399,134 @@ export function createAgentPane({
     }
   }
 
+  function getPermissionModeSupport() {
+    // With an active session the matrix follows the session's own channel, not the picker.
+    const session = getActiveSession();
+    const providerId = session?.channelId || selectedProviderId;
+    return providers.find((p) => p.id === providerId)?.permissionModes ?? null;
+  }
+
+  function activeSessionMode() {
+    const session = getActiveSession();
+    return session?.permissionMode || null;
+  }
+
+  function modeLabel(mode) {
+    switch (mode) {
+      case 'plan': return text('agentPermModePlan');
+      case 'auto-safe': return text('agentPermModeAutoSafe');
+      default: return text('agentPermModeAsk');
+    }
+  }
+
+  function modeNote(mode) {
+    switch (mode) {
+      case 'plan': return text('agentPermModePlanNote');
+      case 'auto-safe': return text('agentPermModeAutoSafeNote');
+      default: return text('agentPermModeAskNote');
+    }
+  }
+
+  function isModeSupported(support, mode) {
+    if (!support) return mode === 'ask';
+    return mode === 'plan' ? Boolean(support.plan)
+      : mode === 'auto-safe' ? Boolean(support.autoSafe)
+        : Boolean(support.ask);
+  }
+
+  function renderPermissionModeControls() {
+    const provider = getSelectedProvider();
+    const support = getPermissionModeSupport();
+    const sessionMode = activeSessionMode();
+    const effectiveMode = sessionMode || pendingPermissionMode || 'ask';
+    const hasSession = Boolean(getActiveSession());
+    const channelRunnable = Boolean(provider?.installed && provider?.implemented);
+    const streaming = isCurrentSessionStreaming() || sending;
+
+    permModeSelect.replaceChildren();
+    for (const mode of PERMISSION_MODES) {
+      const supported = isModeSupported(support, mode);
+      const label = supported ? modeLabel(mode) : `${modeLabel(mode)} — ${text('agentPermModeUnsupported')}`;
+      const opt = new Option(label, mode);
+      opt.disabled = !supported;
+      if (mode === effectiveMode) opt.selected = true;
+      permModeSelect.append(opt);
+    }
+    permModeSelect.disabled = !channelRunnable || !support || streaming;
+
+    const noteParts = [];
+    if (support && isModeSupported(support, effectiveMode)) {
+      noteParts.push(modeNote(effectiveMode));
+    } else if (support) {
+      noteParts.push(text('agentPermModeUnsupported'));
+    } else if (channelRunnable) {
+      noteParts.push(text('agentPermModeTooltip'));
+    }
+    if (hasSession) noteParts.push(text('agentPermModeSessionHint'));
+    if (streaming) noteParts.push(text('agentPermModeBusyHint'));
+    permModeNote.hidden = noteParts.length === 0;
+    permModeNote.textContent = noteParts.join(' ');
+  }
+
+  async function changePermissionMode(mode) {
+    if (!PERMISSION_MODES.includes(mode)) return;
+    const session = getActiveSession();
+    const project = getProject();
+    if (session && project?.manifestPath) {
+      if (isCurrentSessionStreaming() || sending) {
+        renderPermissionModeControls();
+        showNotice?.(text('agentPermModeBusyHint'), 'warning');
+        return;
+      }
+      try {
+        const updated = await call('agents.sessions.mode', {
+          manifestPath: project.manifestPath,
+          sessionId: session.sessionId,
+          permissionMode: mode,
+          modelId: (modelSelect.disabled ? '' : (modelSelect.value || '')) || null,
+        });
+        const idx = sessions.findIndex((s) => s.sessionId === updated.sessionId);
+        if (idx >= 0) sessions[idx] = updated;
+        renderSessionControls();
+        pendingPermissionMode = mode;
+      } catch (err) {
+        renderPermissionModeControls();
+        showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+      }
+    } else {
+      pendingPermissionMode = mode;
+    }
+    renderPermissionModeControls();
+    renderComposerState();
+  }
+
+  async function changeModel() {
+    const session = getActiveSession();
+    const project = getProject();
+    const nextModel = modelSelect.value || '';
+    if (!session || !project?.manifestPath) return;
+    if (isCurrentSessionStreaming() || sending) {
+      renderModelControls();
+      showNotice?.(text('agentPermModeBusyHint'), 'warning');
+      return;
+    }
+    if (nextModel === (session.modelId || '')) return;
+    try {
+      const updated = await call('agents.sessions.mode', {
+        manifestPath: project.manifestPath,
+        sessionId: session.sessionId,
+        permissionMode: session.permissionMode || 'ask',
+        modelId: nextModel || null,
+      });
+      const idx = sessions.findIndex((s) => s.sessionId === updated.sessionId);
+      if (idx >= 0) sessions[idx] = updated;
+      renderSessionControls();
+    } catch (err) {
+      renderModelControls();
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+    }
+  }
+
   function renderChannelBannerError(msg) {
     channelBanner.replaceChildren();
     channelBanner.dataset.tone = 'error';
@@ -479,6 +610,7 @@ export function createAgentPane({
       }
 
       card.addEventListener('click', () => {
+        if (selectedProviderId !== p.id) pendingPermissionMode = 'ask';
         selectedProviderId = p.id;
         channelSelect.value = p.id;
         renderChannelControls();
@@ -502,8 +634,9 @@ export function createAgentPane({
         channelBanner.hidden = false;
         channelBanner.dataset.tone = 'warning';
         const authExtra = active.authState === 'LoggedIn' ? `（${text('agentCliLoggedIn')}）` : '';
+        const hint = active.id === 'claude' ? text('agentClaudeNotImplementedHint') : text('agentNotImplementedHint');
         channelBanner.append(
-          element('span', 'agent-banner-text', `${active.name}${authExtra}：${text('agentNotImplementedHint')}`),
+          element('span', 'agent-banner-text', `${active.name}${authExtra}：${hint}`),
         );
       } else if (status === 'not-installed') {
         channelBanner.hidden = false;
@@ -538,6 +671,7 @@ export function createAgentPane({
     }
 
     renderModelControls();
+    renderPermissionModeControls();
   }
 
   function renderModelControls() {
@@ -565,15 +699,18 @@ export function createAgentPane({
 
     const list = cached?.models ?? [];
     if (list.length > 0) {
-      const prevValue = modelSelect.value;
-      modelSelect.replaceChildren(new Option(text('agentModelDefault'), ''));
+      modelSelect.replaceChildren();
       for (const m of list) {
         const label = m.providerLabel && !m.displayName.startsWith(m.providerLabel)
           ? `${m.providerLabel} / ${m.displayName}`
           : m.displayName;
         modelSelect.append(new Option(label, m.modelId));
       }
-      if (list.some((m) => m.modelId === prevValue)) modelSelect.value = prevValue;
+      // Active session's persisted model wins; otherwise the channel default.
+      const fallback = list.find((m) => m.isDefault)?.modelId ?? list[0].modelId;
+      const sessionModel = getActiveSession()?.modelId;
+      const wanted = sessionModel || fallback;
+      modelSelect.value = list.some((m) => m.modelId === wanted) ? wanted : fallback;
       modelSelect.disabled = false;
       modelNote.hidden = !cached?.warning;
       modelNote.textContent = cached?.warning || '';
@@ -662,6 +799,7 @@ export function createAgentPane({
     }
     renderMessages();
     renderPermissions();
+    renderPermissionModeControls();
     renderComposerState();
     updateEntryBadges();
   }
@@ -684,7 +822,7 @@ export function createAgentPane({
         title,
         canvasId: getCanvasId?.() || null,
         modelId,
-        permissionMode: 'ask',
+        permissionMode: pendingPermissionMode,
       });
       sessions = [created, ...sessions];
       activeSessionId = created.sessionId;
@@ -1652,13 +1790,16 @@ export function createAgentPane({
     } else if (provider && !provider.installed) {
       composerNote.textContent = text('agentNotInstalledHint');
     } else if (provider && !provider.implemented) {
-      composerNote.textContent = text('agentNotImplementedHint');
+      composerNote.textContent = provider.id === 'claude' ? text('agentClaudeNotImplementedHint') : text('agentNotImplementedHint');
     } else {
       composerNote.textContent = text('agentComposerHint');
     }
 
-    permModeBadge.textContent = text('agentPermModeAskOnly');
-    permModeBadge.title = text('agentPermModeTooltip');
+    // Keep mode/model controls in lock-step with composer busy state (sendPrompt / history reconcile call this).
+    if (!permModeSelect.hidden) renderPermissionModeControls();
+    const providerRunnable = Boolean(provider && provider.installed && provider.implemented);
+    const hasModelList = (modelsByProvider.get(selectedProviderId)?.models ?? []).length > 0;
+    if (providerRunnable && hasModelList) modelSelect.disabled = isRunning || sending;
     renderContextChips();
   }
 
@@ -1703,6 +1844,7 @@ export function createAgentPane({
   });
   channelSelect.addEventListener('change', () => {
     selectedProviderId = channelSelect.value;
+    pendingPermissionMode = 'ask';
     renderChannelControls();
     renderSessionControls();
     renderComposerState();
@@ -1715,6 +1857,8 @@ export function createAgentPane({
     const p = getSelectedProvider();
     if (p) void refreshModels(p.id);
   });
+  permModeSelect.addEventListener('change', () => void changePermissionMode(permModeSelect.value));
+  modelSelect.addEventListener('change', () => void changeModel());
   sessionSelect.addEventListener('change', () => {
     if (sessionSelect.value) void selectSession(sessionSelect.value);
   });
@@ -1784,6 +1928,7 @@ export function createAgentPane({
       renderSessionControls();
       renderMessages();
       renderPermissions();
+      renderPermissionModeControls();
       renderComposerState();
     },
     closeIfOpen: (returnFocus = false) => {

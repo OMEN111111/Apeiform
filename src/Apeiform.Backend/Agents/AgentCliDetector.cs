@@ -70,11 +70,11 @@ public static partial class AgentCliDetector
     {
         var capabilities = new AgentCapabilities(
             SupportsAcp: false,
-            SupportsResume: false,
-            SupportsCancel: false,
+            SupportsResume: true,
+            SupportsCancel: true,
             SupportsMcpInjection: false,
-            SupportsImageInput: false,
-            SupportsThinkingStream: false);
+            SupportsImageInput: true,
+            SupportsThinkingStream: true);
 
         string? exe = await ResolveExecutableAsync("codex", GetCodexCandidates(), EnumerateCodexWindowsAppsCandidates, ct).ConfigureAwait(false);
         if (exe is null)
@@ -91,10 +91,11 @@ public static partial class AgentCliDetector
                 LoginCommandHint: "codex login",
                 InstallCommandHint: "npm i -g @openai/codex",
                 Capabilities: capabilities,
-                Warnings: ["未在本机检测到 codex CLI。", "Codex 适配器在 v0.6.1 仅做探测与接口预留。"]);
+                PermissionModes: null,
+                Warnings: ["未在本机检测到 codex CLI。"]);
         }
 
-        var warnings = new List<string> { "Codex 适配器在 v0.6.1 仅做探测与接口预留，尚未接入会话执行。" };
+        var warnings = new List<string>();
         Task<(string? Version, bool TimedOut)> versionTask = ProbeVersionAsync(exe, ["--version"], ct);
         Task<(AgentAuthState State, bool TimedOut)> authTask = ProbeCodexAuthStateAsync(exe, ct);
         await Task.WhenAll(versionTask, authTask).ConfigureAwait(false);
@@ -118,11 +119,14 @@ public static partial class AgentCliDetector
             LoginCommandHint: "codex login",
             InstallCommandHint: "npm i -g @openai/codex",
             Capabilities: capabilities,
+            PermissionModes: null,
             Warnings: [.. warnings]);
     }
 
     public static async Task<AgentProviderInfo> DetectClaudeAsync(CancellationToken ct = default)
     {
+        // Verified in Design_Docs/20_ACP_SPIKE.md §2.4: claude 2.1.x has no ACP subcommand; headless
+        // `-p --output-format stream-json --input-format stream-json` is the only machine interface.
         var capabilities = new AgentCapabilities(
             SupportsAcp: false,
             SupportsResume: false,
@@ -146,10 +150,17 @@ public static partial class AgentCliDetector
                 LoginCommandHint: "claude login",
                 InstallCommandHint: "winget install Anthropic.ClaudeCode",
                 Capabilities: capabilities,
-                Warnings: ["未在本机检测到 claude CLI。", "Claude Code 适配器在 v0.6.1 仅做探测与接口预留。"]);
+                PermissionModes: null,
+                Warnings: ["未在本机检测到 claude CLI。"]);
         }
 
-        var warnings = new List<string> { "Claude Code 适配器在 v0.6.1 仅做探测与接口预留，尚未接入会话执行。" };
+        bool hasStreamJson = await ProbeClaudeStreamJsonSupportAsync(exe, ct).ConfigureAwait(false);
+        var warnings = new List<string>
+        {
+            hasStreamJson
+                ? "Claude Code 已安装且 CLI 支持 stream-json 无头模式，但渠道尚未接入（本机未订阅）。"
+                : "Claude Code 已安装，但 CLI 未提供 stream-json 无头模式，渠道不可接入。",
+        };
         (string? version, bool versionTimedOut) = await ProbeVersionAsync(exe, ["--version"], ct).ConfigureAwait(false);
         if (versionTimedOut)
             warnings.Add("获取 claude 版本超时（≤4s）。");
@@ -167,7 +178,20 @@ public static partial class AgentCliDetector
             LoginCommandHint: "claude login",
             InstallCommandHint: "winget install Anthropic.ClaudeCode",
             Capabilities: capabilities,
+            PermissionModes: null,
             Warnings: [.. warnings]);
+    }
+
+    /// <summary>Zero-quota: `claude --help` is parsed for the stream-json flags observed in the spike (no auth, no model call).</summary>
+    private static async Task<bool> ProbeClaudeStreamJsonSupportAsync(string exe, CancellationToken ct)
+    {
+        CliRunResult run = await AgentProcessLauncher.RunCommandAsync(exe, ["--help"], ProbeTimeout, ct).ConfigureAwait(false);
+        if (run.TimedOut || run.ExitCode != 0)
+            return false;
+        string combined = $"{run.StdOut}\n{run.StdErr}";
+        return combined.Contains("--output-format", StringComparison.Ordinal) &&
+               combined.Contains("stream-json", StringComparison.Ordinal) &&
+               combined.Contains("--input-format", StringComparison.Ordinal);
     }
 
     private static async Task<(string? Version, bool TimedOut)> ProbeVersionAsync(string exe, IReadOnlyList<string> args, CancellationToken ct)

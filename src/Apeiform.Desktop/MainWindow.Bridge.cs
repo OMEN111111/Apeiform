@@ -252,6 +252,8 @@ internal sealed partial class MainWindow
                 return await CanvasCommand<AgentCreateSessionRequest, AgentSession>(call, request => request.ManifestPath);
             case "agents.sessions.rename":
                 return await CanvasCommand<AgentRenameSessionRequest, AgentSession>(call, request => request.ManifestPath);
+            case "agents.sessions.mode":
+                return await CanvasCommand<AgentUpdateSessionModeRequest, AgentSession>(call, request => request.ManifestPath);
             case "agents.sessions.history":
                 return await CanvasCommand<AgentSessionHistoryRequest, AgentSessionHistory>(call, request => request.ManifestPath);
             case "agents.sessions.delete":

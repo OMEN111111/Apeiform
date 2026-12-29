@@ -49,6 +49,26 @@ public sealed record AgentCapabilities(
     bool SupportsImageInput,
     bool SupportsThinkingStream);
 
+/// <summary>
+/// Which Apeiform permission modes a channel genuinely enforces. Unsupported modes are disabled in the
+/// panel with an explanation rather than presented as functional.
+/// </summary>
+public sealed record AgentPermissionModeSupport(
+    bool Plan,
+    bool Ask,
+    bool AutoSafe,
+    string? PlanNote = null,
+    string? AskNote = null,
+    string? AutoSafeNote = null)
+{
+    public bool Supports(string mode) => (mode ?? "ask").Trim().ToLowerInvariant() switch
+    {
+        "plan" => Plan,
+        "auto-safe" => AutoSafe,
+        _ => Ask,
+    };
+}
+
 public sealed record AgentProviderInfo(
     string Id,
     string Name,
@@ -61,12 +81,16 @@ public sealed record AgentProviderInfo(
     string? LoginCommandHint,
     string? InstallCommandHint,
     AgentCapabilities Capabilities,
-    string[] Warnings);
+    string[] Warnings,
+    AgentPermissionModeSupport? PermissionModes = null);
 
 public sealed record AgentModelInfo(
     string ModelId,
     string DisplayName,
-    string? ProviderLabel = null);
+    string? ProviderLabel = null,
+    string? Description = null,
+    bool IsDefault = false,
+    string? DefaultReasoningEffort = null);
 
 public sealed record AgentModelListResult(
     string ProviderId,
@@ -149,6 +173,12 @@ public sealed record AgentStreamEvent(
     AgentPlanEntry[]? Plan = null);
 
 public sealed record AgentListModelsRequest(string ProviderId);
+
+public sealed record AgentUpdateSessionModeRequest(
+    string ManifestPath,
+    Guid SessionId,
+    string PermissionMode,
+    string? ModelId = null);
 
 public sealed record AgentListSessionsRequest(string ManifestPath);
 

@@ -1,6 +1,6 @@
 # Apeiform
 
-Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流，以及内嵌式本机 Agent 会话窗口。`v0.6.3` 在 `v0.6.1` Agent/ACP 地基与 `v0.6.2` 深色 UI 设计系统之上落地独立可展开/收起的 **Agent 会话面板 UI**（侧栏让位布局与宽度持久化、零额度本机渠道探测状态、项目级多会话 SQLite 持久化、安全防 XSS Markdown 渲染、思考/计划/工具调用卡片、GUID + SHA-256 权限审批卡与画布选中节点上下文附带）。
+Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流，以及内嵌式本机 Agent 会话窗口。`v0.6.4` 在 `v0.6.3` 会话面板 UI 之上打通 **Codex 渠道端到端对话**：通过官方 `codex app-server` JSON-RPC（`thread/start` / `thread/resume` / `turn/start` / `turn/interrupt` / `model/list`）实现会话续接、流式消息/思考/计划/工具调用事件、带 GUID + SHA-256 绑定与超时默认拒绝的命令/文件修改审批卡，以及真正生效的 **Plan / Ask / Auto-Safe 三档权限模式**（Codex 沙箱 + 审批策略 + Apeiform PermissionGate 裁决，持久化到会话）。
 
 ## 安装和使用
 
@@ -25,6 +25,10 @@ Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布�
 本机 ComfyUI 可连接已运行的实例。也可指定现有 Python、`main.py` 和回环地址，由 Apeiform 管理该实例。导入 ComfyUI 导出的 API 格式工作流后设置输入映射，并在存在多个正式输出时手选入库终点。保存后，每个工作流会按名称出现在画布添加菜单中，添加时自动绑定对应渠道和工作流。
 
 自定义 JSON API 支持请求模板、模型查询、异步任务和结果字段映射。渠道服务负责计费。统计只汇总服务明确报告或配置定价可计算的金额，未知项单独显示。OpenAI 图片预设和 Comfy API v2 尚待实际远端账户验收。
+
+## 本机 Agent 会话
+
+点击顶栏「Agent 会话」或按 `Ctrl+Shift+A` 打开侧栏。在「本地 Agent 渠道」选择已安装并登录的本机 CLI：`Codex`（官方 `codex app-server`，需已 `codex login`）可端到端对话，模型列表经协议实时读取；`OpenCode`（原生 ACP，需 `opencode auth login`）；`Claude Code` 仅探测未接入。发送前请选择权限模式：**Plan** 只读（禁止命令与写入）、**Ask** 逐次审批（默认，命令与写入均弹卡）、**Auto-Safe** 仅自动放行经校验的项目工作区内写入（不含 .apeiform/、outputs/、符号链接与工作区外路径），命令与其他写入始终弹出审批卡，超时默认拒绝。三模式均向 Codex 下发 `approvalPolicy=untrusted`（全量审批），确保沙箱内命令也必须经 Apeiform 权限卡。模式与模型绑定到会话并持久化。Apeiform 不读取、不缓存任何 CLI 凭证。
 
 ## 运行环境
 

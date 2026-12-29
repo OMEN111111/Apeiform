@@ -26,8 +26,20 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
 
     public bool IsImplemented => true;
 
-    public Task<AgentProviderInfo> DetectAsync(CancellationToken ct = default) =>
-        AgentCliDetector.DetectOpenCodeAsync(ct);
+    /// <summary>opencode ACP exposes no mode switch; every prompt is asked via session/request_permission (behaves as Ask).</summary>
+    public AgentPermissionModeSupport PermissionModeSupport { get; } = new(
+        Plan: false,
+        Ask: true,
+        AutoSafe: false,
+        AskNote: "opencode ACP 无权限模式开关，所有工具调用逐次询问。",
+        PlanNote: "opencode ACP 未提供只读模式。",
+        AutoSafeNote: "opencode ACP 未提供受限自动模式。");
+
+    public async Task<AgentProviderInfo> DetectAsync(CancellationToken ct = default)
+    {
+        AgentProviderInfo info = await AgentCliDetector.DetectOpenCodeAsync(ct).ConfigureAwait(false);
+        return info with { PermissionModes = PermissionModeSupport };
+    }
 
     public async Task<AgentModelListResult> ListModelsAsync(CancellationToken ct = default)
     {
@@ -90,6 +102,7 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
         string? modelId,
         Func<AgentStreamEvent, Task> onEvent,
         Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>> onPermission,
+        AgentSessionOpenOptions? options = null,
         CancellationToken ct = default)
     {
         AgentProviderInfo detected = await DetectAsync(ct).ConfigureAwait(false);
@@ -98,6 +111,14 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
             throw new BackendException(
                 "agent-not-installed",
                 "未在本机检测到 opencode CLI。请先安装（例如 npm i -g opencode-ai）并执行 opencode auth login。");
+        }
+
+        if (!string.IsNullOrWhiteSpace(options?.PermissionMode) &&
+            !AgentPermissionModes.Normalize(options.PermissionMode).Equals(AgentPermissionModes.Ask, StringComparison.Ordinal))
+        {
+            throw new BackendException(
+                "agent-mode-unsupported",
+                "opencode ACP 不支持该权限模式，请使用 Ask。");
         }
 
         var client = new AcpClient(
@@ -135,6 +156,8 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
         public string? ExternalSessionId => externalSessionId;
 
         public bool IsRunning => client.IsRunning;
+
+        public string? ModelId => null;
 
         public Task<string> SendPromptAsync(Guid sessionId, Guid turnId, string prompt, CancellationToken ct = default) =>
             client.SendPromptAsync(sessionId, turnId, externalSessionId, prompt, ct);

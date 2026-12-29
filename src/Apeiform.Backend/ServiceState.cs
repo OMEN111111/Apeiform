@@ -284,6 +284,7 @@ internal sealed class ServiceState : IAsyncDisposable
                 "agents.sessions.list" => await _agents.ListSessionsAsync(RequirePayload<AgentListSessionsRequest>(request).ManifestPath, token).ConfigureAwait(false),
                 "agents.sessions.create" => await CreateAgentSessionAsync(RequirePayload<AgentCreateSessionRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.rename" => await RenameAgentSessionAsync(RequirePayload<AgentRenameSessionRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.mode" => await UpdateAgentSessionModeAsync(RequirePayload<AgentUpdateSessionModeRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.history" => await _agents.GetSessionHistoryAsync(RequirePayload<AgentSessionHistoryRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.delete" => await DeleteAgentSessionAsync(RequirePayload<AgentDeleteSessionRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.send" => await _agents.SendPromptAsync(
@@ -336,6 +337,13 @@ internal sealed class ServiceState : IAsyncDisposable
         AgentSession renamed = await _agents.RenameSessionAsync(request, token).ConfigureAwait(false);
         AppendEvent("agent.updated", request.ManifestPath);
         return renamed;
+    }
+
+    private async Task<AgentSession> UpdateAgentSessionModeAsync(AgentUpdateSessionModeRequest request, CancellationToken token)
+    {
+        AgentSession updated = await _agents.UpdateSessionModeAsync(request, token).ConfigureAwait(false);
+        AppendEvent("agent.updated", request.ManifestPath);
+        return updated;
     }
 
     private async Task<bool> DeleteAgentSessionAsync(AgentDeleteSessionRequest request, CancellationToken token)

@@ -1,6 +1,6 @@
 # 项目说明
 
-Apeiform 将文本、图片、三维模型、视频、音频和生成相关资料组织在同一个本地项目里。`v0.6.3` 落地独立可展开/收起的 **Agent 会话面板 UI**（工具栏/画布入口与 `Ctrl+Shift+A` 快捷键、侧栏让位布局与拖拽宽度持久化、本机 `opencode`/`codex`/`claude` 零额度探测状态展示、项目绑定 SQLite 多会话管理、防 XSS 纯 DOM Markdown 渲染、思考/计划/工具调用卡片、带 GUID + SHA-256 绑定与超时默认拒绝的权限审批卡、画布选中节点上下文附带）；MCP 工具桥、Codex/Claude 执行适配器与 Blender 拼装工作流随后续小阶段推进。
+Apeiform 将文本、图片、三维模型、视频、音频和生成相关资料组织在同一个本地项目里。`v0.6.4` 在 `v0.6.3` 会话面板 UI 之上打通 **Codex 渠道端到端对话**：基于官方 `codex app-server` JSON-RPC 协议（按 `--generate-json-schema` 生成的 0.180.0 Schema 绑定）实现 `thread/start` / `thread/resume` 会话续接映射到项目 SQLite、`turn/start` / `turn/interrupt` 回合发送与停止、流式消息/思考/计划/工具调用事件归一、真实模型列表（`model/list`，默认选中账号可用模型并对不可用模型诚实报错）、命令执行/文件修改审批映射到 GUID + SHA-256 绑定且超时默认拒绝的权限卡，以及真正生效并持久化到会话的 **Plan / Ask / Auto-Safe 三档权限模式**（Codex 沙箱 + `approvalsReviewer=user` 审批策略 + Apeiform PermissionGate 裁决）；`opencode` 保持原生 ACP 现状（待用户登录）、`claude` 仅探测未接入（未订阅）；MCP 工具桥与 Blender 拼装工作流随后续小阶段推进。
 
 | 目录 | 职责 |
 |---|---|
