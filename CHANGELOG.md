@@ -1,5 +1,20 @@
 # 更新日志
 
+## v0.6.1
+
+- 新增 **Agent 渠道地基（纯后端与存储层，无前端 UI）**：
+  - **Agent 契约与事件模型**：在 [Agents.cs](src/Apeiform.Contracts/Agents.cs) 新增渠道描述（`AgentProviderInfo`、含 `AuthState{LoggedIn,LoggedOut,Unknown}` 与官方登录命令提示）、会话与消息结构（`AgentSession`、`AgentMessage`、`AgentSessionHistory`）、流式事件（`TextDelta`、`ThinkingDelta`、`ToolCallStart/Update/Result`、`PermissionRequest`、`Status`、`Completed`、`Error`）及带参数摘要（`ArgumentsSha256`）的权限决策模型（`AgentPermissionDecision`）。
+  - **本机 CLI 零额度探测器**：在 [AgentCliDetector.cs](src/Apeiform.Backend/Agents/AgentCliDetector.cs) 实现对 `opencode`、`codex`、`claude` 的 PATH 与常见安装路径（含 WindowsApps 与 WinGet 安全定位）探测，单项探测强制 ≤4s 超时，仅执行 `--version` 与 `codex login status` 等零额度只读命令，绝不读取任何凭证文件、绝不发送模型请求；无法确认的登录态统一上报 `Unknown`。
+  - **ACP stdio JSON-RPC 2.0 客户端核心**：在 [AcpClient.cs](src/Apeiform.Backend/Agents/AcpClient.cs) 与 [AgentProcessLauncher.cs](src/Apeiform.Backend/Agents/AgentProcessLauncher.cs) 实现子进程工作目录绑定、`.cmd` 包装解包/转义与 JobObject 生命周期托管，完整支持 `initialize`（保留初始化能力协商结果并读取程序集版本）、`session/new`、`session/prompt`（默认 4 分钟硬超时，低于客户端 IPC 超时）、`session/cancel`、`session/close`（按 `SupportsClose` 能力协商触发）、`session/request_permission`（内部 GUID 隔离请求号、默认拒绝、校验会话归属与参数 SHA-256 防篡改）以及 `session/update` 通知归一；`initialize` / `session/new` 设硬超时（≤15s），超时立即终止子进程并返回「未登录/无响应」错误；进程异常退出时发出错误事件并清理资源。
+  - **适配器与会话管理**：在 [OpenCodeAdapter.cs](src/Apeiform.Backend/Agents/OpenCodeAdapter.cs) 基于 ACP 核心实现 `opencode acp` 接入及带 5s 超时保护与严格模型 ID 格式校验的模型列表查询；[CodexAdapter.cs](src/Apeiform.Backend/Agents/CodexAdapter.cs) 与 [ClaudeCodeAdapter.cs](src/Apeiform.Backend/Agents/ClaudeCodeAdapter.cs) 提供探测器与未实现骨架预留（拒绝创建未实现适配器会话）；[AgentSessionManager.cs](src/Apeiform.Backend/Agents/AgentSessionManager.cs) 管理多会话生命周期、同会话并发拦截（`agent_turn_busy`）、项目锁互斥与 `project_busy` 重试写回、事件缓冲、回合取消与后台退出清理。
+  - **SQLite Schema v4 最小会话存储**：在 [ProjectStore.cs](src/Apeiform.Storage/ProjectStore.cs) 与 [ProjectAgents.cs](src/Apeiform.Storage/ProjectAgents.cs) 完成 v3 → v4 无损迁移，新增 `agent_session` 与 `agent_message` 两张 `STRICT` 表，支持会话创建、列表、历史查询与级联删除，保留旧项目全部画布、资产与任务数据。
+  - **后台命名管道接口**：在 [BackendHost.cs](src/Apeiform.Backend/BackendHost.cs)、[ServiceState.cs](src/Apeiform.Backend/ServiceState.cs) 与 [BackendClient.cs](src/Apeiform.Backend/BackendClient.cs) 保持 PipeProtocol v3 向后兼容，绕过任务调度串行锁暴露 `agents.providers`、`agents.models`、`agents.sessions.list/create/history/delete/send/cancel/events/permission` 方法；`agents.sessions.send` 默认 `WaitForCompletion = false`，推荐配合 `agents.sessions.events` 轮询获取流式事件与权限请求。
+- **本阶段未交付项（留待后续小阶段）**：
+  - 桌面端 UI 设计系统与全局视觉重构（计划 `v0.6.2`）及独立 Agent 会话浮层 UI 与渠道设置界面（顺延至 `v0.6.3`）。
+  - Codex（`app-server`）与 Claude Code（`stream-json`）实际会话执行适配器（当前仅探测与接口预留）。
+  - Apeiform 自有 MCP Server、画布上下文注入、工具调用审计表与模块化 Manifest / Blender 拼装工作流（顺延至后续小阶段）。
+  - 既有 API Key 渠道凭证存储迁移（本阶段未改动既有明文存储逻辑）。
+
 ## v0.6.0
 
 - 新增 **阶段 06 视频与音频系统（本地 LGPL v3 FFmpeg 工具链 + 全流程媒体编辑工作台）**：

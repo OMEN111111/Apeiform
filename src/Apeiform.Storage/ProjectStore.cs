@@ -9,7 +9,8 @@ public sealed partial class ProjectStore : IDisposable
     private const int ManifestSchemaVersion = 1;
     private const int LegacySchemaVersion = 1;
     private const int CanvasSchemaVersion = 2;
-    private const int SchemaVersion = 3;
+    private const int AssetRefSchemaVersion = 3;
+    private const int SchemaVersion = 4;
     private const int ApplicationId = 0x41504549;
     private const string SystemDirectoryName = ".apeiform";
     private const string IndexName = "project.sqlite";
@@ -364,6 +365,7 @@ public sealed partial class ProjectStore : IDisposable
                 """);
             database.Execute("INSERT INTO project(id, name) VALUES(?, ?)", Id(manifest.ProjectId), manifest.Name);
             CreateTaskTables(database);
+            CreateAgentTables(database);
         });
     }
 
@@ -372,7 +374,7 @@ public sealed partial class ProjectStore : IDisposable
     private static void CheckDatabase(SqliteDatabase database, Manifest manifest)
     {
         var version = ReadPragma(database, "PRAGMA user_version");
-        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or SchemaVersion))
+        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or AssetRefSchemaVersion or SchemaVersion))
             throw new ProjectException("unsupported_schema", "This project index version is unsupported. Its files were preserved.");
         if (ReadPragma(database, "PRAGMA application_id") != ApplicationId ||
             database.Query("SELECT name FROM project WHERE id=?", row => row.Text(0), Id(manifest.ProjectId)).SingleOrDefault() != manifest.Name)
@@ -387,16 +389,21 @@ public sealed partial class ProjectStore : IDisposable
         bool needsVersionUpgrade = version != SchemaVersion;
         bool needsAssetColumn = !HasColumn(database, "asset", "external_path");
         bool needsIntentColumn = !HasColumn(database, "asset_intent", "external_path");
-        if (!needsVersionUpgrade && !needsAssetColumn && !needsIntentColumn)
+        bool needsAgentTables = !HasTable(database, "agent_session") || !HasTable(database, "agent_message");
+        if (!needsVersionUpgrade && !needsAssetColumn && !needsIntentColumn && !needsAgentTables)
             return;
         database.Transaction(() =>
         {
             if (version == LegacySchemaVersion) CreateTaskTables(database);
             if (needsAssetColumn) database.Execute("ALTER TABLE asset ADD COLUMN external_path TEXT");
             if (needsIntentColumn) database.Execute("ALTER TABLE asset_intent ADD COLUMN external_path TEXT");
+            if (needsAgentTables) CreateAgentTables(database);
             if (needsVersionUpgrade) database.Execute($"PRAGMA user_version={SchemaVersion}");
         });
     }
+
+    private static bool HasTable(SqliteDatabase database, string table) =>
+        database.Query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", row => row.Integer(0), table).Count > 0;
 
     private static bool HasColumn(SqliteDatabase database, string table, string column) =>
         database.Query($"PRAGMA table_info({table})", row => row.Text(1))

@@ -16,6 +16,7 @@ public sealed class BackendClient : IAsyncDisposable
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan AgentSendTimeout = TimeSpan.FromMinutes(6);
     private readonly string _pipeName;
     private readonly Action _startService;
     private readonly SemaphoreSlim _startup = new(1);
@@ -54,7 +55,8 @@ public sealed class BackendClient : IAsyncDisposable
 
         bool readOnly = method is "projects.recent" or "service.status" or "service.events" or "tasks.list" or "tasks.costSummary" or
             "providers.list" or "providers.diagnose" or "providers.discoverModels" or "providers.balance" or "providers.detectComfy" or "providers.nodeInfo" or
-            "models.inspect" or "models.preview" or "media.ffmpegStatus" or "media.inspect" or "videos.proxy" or "assets.inspectDelete";
+            "models.inspect" or "models.preview" or "media.ffmpegStatus" or "media.inspect" or "videos.proxy" or "assets.inspectDelete" or
+            "agents.providers" or "agents.models" or "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events";
         try
         {
             return await ExchangeAsync<T>(request, requestBytes, readOnly, token).ConfigureAwait(false);
@@ -72,7 +74,7 @@ public sealed class BackendClient : IAsyncDisposable
         using NamedPipeClientStream pipe = await OpenPipeAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(RequestTimeout);
+        deadline.CancelAfter(request.Method == "agents.sessions.send" ? AgentSendTimeout : RequestTimeout);
         WireResponse response;
         try
         {

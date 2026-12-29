@@ -1,6 +1,6 @@
 # Apeiform
 
-Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换及基于 LGPL FFmpeg 的音视频处理工作流。`v0.6.0` 新增视频与音频全流程系统，包括静态首帧画布视频卡、音频波形卡、首尾帧节点、遮罩追踪与本地超分插帧/粗剪转码，以及安全资产文件清理。
+Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换及基于 LGPL FFmpeg 的音视频处理工作流。`v0.6.1` 新增 Agent 渠道与 ACP（Agent Client Protocol）后端地基，包括本机 CLI 零额度探测、ACP stdio JSON-RPC 2.0 宿主与超时保护、`opencode acp` 适配器、SQLite Schema v4 会话存储及后台命名管道接口（前端会话界面将于后续阶段接入）。
 
 ## 安装和使用
 

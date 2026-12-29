@@ -19,7 +19,7 @@ public static class BackendHost
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var serializer = new SemaphoreSlim(1);
         await using var managed = new ManagedComfy(fullPath);
-        var state = new ServiceState(fullPath, managed, stop.Token);
+        await using var state = new ServiceState(fullPath, managed, stop.Token);
         string pipeName = PipeProtocol.PipeName(fullPath);
         await Task.WhenAll(Enumerable.Range(0, ListenerCount).Select(_ => ListenAsync(pipeName, state, serializer, stop))
             .Append(AdvanceTasksAsync(state, serializer, stop))).ConfigureAwait(false);
@@ -114,6 +114,12 @@ public static class BackendHost
         {
             WireResponse mediaResp = await state.RunMediaAsync(request, stop.Token).ConfigureAwait(false);
             await ReplyAsync(pipe, mediaResp, stop.Token).ConfigureAwait(false);
+            return;
+        }
+        if (request.Method.StartsWith("agents.", StringComparison.Ordinal))
+        {
+            WireResponse agentResp = await state.RunAgentAsync(request, stop.Token).ConfigureAwait(false);
+            await ReplyAsync(pipe, agentResp, stop.Token).ConfigureAwait(false);
             return;
         }
 

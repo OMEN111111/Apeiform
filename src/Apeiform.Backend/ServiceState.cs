@@ -1,11 +1,12 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Apeiform.Backend.Agents;
 using Apeiform.Contracts;
 using Apeiform.Storage;
 
 namespace Apeiform.Backend;
 
-internal sealed class ServiceState
+internal sealed class ServiceState : IAsyncDisposable
 {
     private const int EventLimit = 256;
     private readonly string _dataDirectory;
@@ -13,6 +14,8 @@ internal sealed class ServiceState
     private readonly GenerationScheduler _generation;
     private readonly ProviderRegistry _providers;
     private readonly ManagedComfy _managed;
+    private readonly AgentSessionManager _agents;
+    private readonly CancellationToken _lifetime;
     private readonly string _stagingDirectory;
     private readonly Guid _instanceId = Guid.NewGuid();
     private readonly Queue<ServiceEvent> _events = new(EventLimit);
@@ -26,9 +29,13 @@ internal sealed class ServiceState
         _recents = new(dataDirectory);
         _providers = new(dataDirectory);
         _managed = managed;
+        _agents = new();
+        _lifetime = lifetime;
         _stagingDirectory = Path.Combine(dataDirectory, "asset-staging");
         _generation = new(dataDirectory, _providers, managed, lifetime);
     }
+
+    public ValueTask DisposeAsync() => _agents.DisposeAsync();
 
     internal WireResponse Dispatch(WireRequest request)
     {
@@ -262,6 +269,79 @@ internal sealed class ServiceState
         {
             _mediaGate.Release();
         }
+    }
+
+    internal async Task<WireResponse> RunAgentAsync(WireRequest request, CancellationToken token)
+    {
+        if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
+            return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        try
+        {
+            object result = request.Method switch
+            {
+                "agents.providers" => await WithoutPayloadAsync(request, () => _agents.ListProvidersAsync(token)).ConfigureAwait(false),
+                "agents.models" => await _agents.ListModelsAsync(RequirePayload<AgentListModelsRequest>(request).ProviderId, token).ConfigureAwait(false),
+                "agents.sessions.list" => await _agents.ListSessionsAsync(RequirePayload<AgentListSessionsRequest>(request).ManifestPath, token).ConfigureAwait(false),
+                "agents.sessions.create" => await CreateAgentSessionAsync(RequirePayload<AgentCreateSessionRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.history" => await _agents.GetSessionHistoryAsync(RequirePayload<AgentSessionHistoryRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.delete" => await DeleteAgentSessionAsync(RequirePayload<AgentDeleteSessionRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.send" => await _agents.SendPromptAsync(
+                    RequirePayload<AgentSendPromptRequest>(request),
+                    (eventType, manifestPath) => AppendEvent(eventType, manifestPath),
+                    _lifetime).ConfigureAwait(false),
+                "agents.sessions.cancel" => await _agents.CancelTurnAsync(RequirePayload<AgentCancelTurnRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.events" => _agents.PollEvents(RequirePayload<AgentPollEventsRequest>(request)),
+                "agents.sessions.permission" => _agents.RespondPermission(RequirePayload<AgentPermissionDecisionRequest>(request)),
+                _ => throw new BackendException("unknown-method", "Unknown agent service method."),
+            };
+            return WireResponse.Success(request.RequestId, result);
+        }
+        catch (BackendException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (ProjectException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return WireResponse.Failure(request.RequestId, "access-denied", "The required agent resource could not be accessed.");
+        }
+        catch (IOException)
+        {
+            return WireResponse.Failure(request.RequestId, "io-error", "A local agent operation could not be confirmed.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return WireResponse.Failure(request.RequestId, "agent-cancelled", "The agent operation was cancelled.", retryable: true);
+        }
+        catch (Exception error)
+        {
+            Trace.WriteLine($"Agent background error: {error.GetType().Name}");
+            return WireResponse.Failure(request.RequestId, "internal-error", "The background agent operation could not be confirmed.");
+        }
+    }
+
+    private async Task<AgentSession> CreateAgentSessionAsync(AgentCreateSessionRequest request, CancellationToken token)
+    {
+        AgentSession created = await _agents.CreateSessionAsync(request, token).ConfigureAwait(false);
+        AppendEvent("agent.updated", request.ManifestPath);
+        return created;
+    }
+
+    private async Task<bool> DeleteAgentSessionAsync(AgentDeleteSessionRequest request, CancellationToken token)
+    {
+        bool deleted = await _agents.DeleteSessionAsync(request, token).ConfigureAwait(false);
+        if (deleted)
+            AppendEvent("agent.updated", request.ManifestPath);
+        return deleted;
+    }
+
+    private static Task<T> WithoutPayloadAsync<T>(WireRequest request, Func<Task<T>> function)
+    {
+        if (request.Payload is not null) throw new BackendException("invalid-payload", "This method takes no parameters.");
+        return function();
     }
 
     private async Task<T> TrackMediaImport<T>(string manifestPath, Func<Task<T>> action)
