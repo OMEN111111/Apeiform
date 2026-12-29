@@ -149,6 +149,101 @@ public sealed partial class ProjectStore
         return headers.Select(h => BuildManifestSummary(h, byManifest.GetValueOrDefault(h.Id) ?? [])).ToArray();
     });
 
+    /// <summary>
+    /// Lists only the manifests bound to <paramref name="canvasId"/>. Manifests without a canvas owner
+    /// (legacy / orphaned rows) are NEVER returned to scoped (agent) callers: they fail closed.
+    /// </summary>
+    public ManifestSummary[] ListManifestsForCanvas(Guid canvasId) => InProject(() =>
+    {
+        RequireTaskCanvas(canvasId);
+        List<ManifestHeaderRow> headers = database.Query(
+            ReadManifestHeaderSql + " WHERE canvas_id=? ORDER BY updated_at DESC, rowid DESC",
+            ReadManifestHeaderRow, Id(canvasId));
+        if (headers.Count == 0)
+            return [];
+
+        List<ManifestItem> allItems = database.Query(
+            ReadManifestItemSql + " WHERE manifest_id IN (SELECT id FROM modular_manifest WHERE canvas_id=?) ORDER BY code ASC",
+            ReadManifestItemRow, Id(canvasId));
+        Dictionary<Guid, List<ManifestItem>> byManifest = allItems
+            .GroupBy(i => i.ManifestId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        return headers.Select(h => BuildManifestSummary(h, byManifest.GetValueOrDefault(h.Id) ?? [])).ToArray();
+    });
+
+    /// <summary>
+    /// Returns the manifest only when it exists AND is bound to <paramref name="canvasId"/>.
+    /// A manifest owned by another canvas (or with no canvas owner) is reported as missing to the caller.
+    /// </summary>
+    public ManifestDocument? GetManifestForCanvas(Guid manifestId, Guid canvasId) => InProject(() =>
+    {
+        if (manifestId == Guid.Empty)
+            return null;
+        RequireTaskCanvas(canvasId);
+        ManifestHeaderRow? header = database.Query(
+            ReadManifestHeaderSql + " WHERE id=? AND canvas_id=?",
+            ReadManifestHeaderRow, Id(manifestId), Id(canvasId)).SingleOrDefault();
+        if (header is null)
+            return null;
+        return BuildManifestDocument(header);
+    });
+
+    /// <summary>
+    /// Throws unless <paramref name="manifestId"/> is owned by exactly <paramref name="canvasId"/>.
+    /// Used by every agent-side manifest write path so a grant can never mutate another canvas' manifest.
+    /// </summary>
+    public void RequireManifestOwnedByCanvas(Guid manifestId, Guid canvasId) => InProject(() =>
+    {
+        RequireTaskCanvas(canvasId);
+        if (manifestId != Guid.Empty &&
+            database.Query(
+                "SELECT 1 FROM modular_manifest WHERE id=? AND canvas_id=?",
+                row => row.Integer(0), Id(manifestId), Id(canvasId)).Count == 1)
+        {
+            return true;
+        }
+        throw new ProjectException(
+            "mcp_canvas_mismatch",
+            "指定的资产清单不属于当前授权画布（或没有画布归属），跨画布清单访问已拒绝。");
+    });
+
+    /// <summary>
+    /// Validates that EVERY Manifest reference carried by the graph (manifest nodes, workflow stages, confirmation
+    /// gates) belongs to <paramref name="canvasId"/>. A reference to another canvas' manifest — or to a manifest with
+    /// no canvas owner — is rejected with `mcp_canvas_mismatch`. Pre-existing references on the canvas that already
+    /// violate the rule are reported too (fail closed), so an agent can never persist a cross-canvas reference.
+    /// </summary>
+    public void ValidateGraphManifestOwnership(Guid canvasId, CanvasGraph graph, IEnumerable<Guid>? pendingManifestIds = null)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        RequireTaskCanvas(canvasId);
+        HashSet<Guid> pending = (pendingManifestIds ?? []).ToHashSet();
+        var referenced = new Dictionary<Guid, string>();
+        foreach (CanvasNode node in graph.Nodes)
+        {
+            if (node.Manifest is { } m && !pending.Contains(m.ManifestId))
+                referenced[m.ManifestId] = $"清单节点 {node.Title ?? node.Id.ToString("N")[..8]}";
+            if (node.Stage?.ManifestId is Guid sm && !pending.Contains(sm))
+                referenced[sm] = $"阶段节点 {node.Title ?? node.Id.ToString("N")[..8]}";
+            if (node.Gate?.ManifestId is Guid gm && !pending.Contains(gm))
+                referenced[gm] = $"确认门 {node.Title ?? node.Id.ToString("N")[..8]}";
+        }
+
+        foreach ((Guid manifestId, string owner) in referenced)
+        {
+            bool owned = manifestId != Guid.Empty && database.Query(
+                "SELECT 1 FROM modular_manifest WHERE id=? AND canvas_id=?",
+                row => row.Integer(0), Id(manifestId), Id(canvasId)).Count == 1;
+            if (!owned)
+            {
+                throw new ProjectException(
+                    "mcp_canvas_mismatch",
+                    $"{owner} 引用的资产清单 {manifestId:D} 不属于当前授权画布（或没有画布归属），跨画布清单引用已拒绝。");
+            }
+        }
+    }
+
     public ManifestDocument? GetManifest(Guid manifestId) => InProject(() =>
     {
         if (manifestId == Guid.Empty)
@@ -181,7 +276,7 @@ public sealed partial class ProjectStore
         DateTimeOffset now = DateTimeOffset.UtcNow;
         string nowText = FormatTimestamp(now);
 
-        database.Transaction(() =>
+        WriteTransaction(() =>
         {
             database.Execute(
                 """
@@ -214,7 +309,7 @@ public sealed partial class ProjectStore
         string cleanPreset = NormalizeCoordinatePreset(coordinatePreset);
         string? cleanNotes = NormalizeOptionalNote(notes, 2000);
 
-        database.Transaction(() =>
+        WriteTransaction(() =>
         {
             ManifestHeaderRow current = RequireManifestHeader(manifestId);
             if (current.Revision != expectedRevision)
@@ -245,7 +340,7 @@ public sealed partial class ProjectStore
             return false;
 
         bool existed = false;
-        database.Transaction(() =>
+        WriteTransaction(() =>
         {
             ManifestHeaderRow? header = database.Query(
                 ReadManifestHeaderSql + " WHERE id=?",
@@ -306,51 +401,60 @@ public sealed partial class ProjectStore
     {
         ArgumentNullException.ThrowIfNull(input);
         string actor = NormalizeCallerSource(source);
-        Guid newId = Guid.NewGuid();
-
-        database.Transaction(() =>
+        Guid newId = Guid.Empty;
+        WriteTransaction(() =>
         {
-            ManifestHeaderRow header = RequireManifestHeader(manifestId);
-            HashSet<string> projectCodes = QueryAllProjectItemCodes();
-            List<ManifestItem> siblings = QueryManifestItems(manifestId);
-            HashSet<Guid> validAssets = QueryAllProjectAssetIds();
-
-            ValidatedItem validated = ValidateAndNormalizeItemInput(
-                input,
-                existingItem: null,
-                projectCodes: projectCodes,
-                validAssets: validAssets,
-                allowAutoCode: true);
-
-            ValidateManifestDependencies(siblings, candidateItemId: newId, candidateCode: validated.Code,
-                candidateDependsOn: validated.DependsOnCodes, candidateMaterialSlots: validated.MaterialSlots);
-
-            string effectiveStatus = validated.Status;
-            bool pendingApproval = false;
-            string? pendingNote = null;
-            string auditAction = "item_create";
-            string? auditNote = NormalizeOptionalNote(changeNote, MaxAuditNoteChars);
-
-            if (actor == "agent" && ManifestCatalog.IsConfirmedStatus(effectiveStatus))
-            {
-                effectiveStatus = "review";
-                pendingApproval = true;
-                pendingNote = auditNote ?? $"Agent 请求创建状态为 {validated.Status} 的条目，已转为待确认等待人工审批。";
-                auditAction = "agent_write_pending";
-                auditNote = pendingNote;
-            }
-
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            string nowText = FormatTimestamp(now);
-
-            InsertItemRow(newId, manifestId, validated, effectiveStatus, actor, pendingApproval, null, pendingNote, nowText, nowText);
-            BumpManifestRevision(manifestId, header.Revision, nowText);
-            InsertAuditRow(manifestId, header.Name, newId, validated.Code, null, auditAction, actor, null, effectiveStatus,
-                auditNote ?? $"新增条目 {validated.Code} {validated.Name}", nowText);
+            newId = CreateManifestItemInTransaction(manifestId, input, actor, changeNote);
         });
-
         return RequireManifestItem(manifestId, newId);
     });
+
+    internal Guid CreateManifestItemInTransaction(
+        Guid manifestId,
+        ManifestItemInput input,
+        string actor,
+        string? changeNote = null)
+    {
+        Guid newId = Guid.NewGuid();
+        ManifestHeaderRow header = RequireManifestHeader(manifestId);
+        HashSet<string> projectCodes = QueryAllProjectItemCodes();
+        List<ManifestItem> siblings = QueryManifestItems(manifestId);
+        HashSet<Guid> validAssets = QueryAllProjectAssetIds();
+
+        ValidatedItem validated = ValidateAndNormalizeItemInput(
+            input,
+            existingItem: null,
+            projectCodes: projectCodes,
+            validAssets: validAssets,
+            allowAutoCode: true);
+
+        ValidateManifestDependencies(siblings, candidateItemId: newId, candidateCode: validated.Code,
+            candidateDependsOn: validated.DependsOnCodes, candidateMaterialSlots: validated.MaterialSlots);
+
+        string effectiveStatus = validated.Status;
+        bool pendingApproval = false;
+        string? pendingNote = null;
+        string auditAction = "item_create";
+        string? auditNote = NormalizeOptionalNote(changeNote, MaxAuditNoteChars);
+
+        if (actor == "agent" && ManifestCatalog.IsConfirmedStatus(effectiveStatus))
+        {
+            effectiveStatus = "review";
+            pendingApproval = true;
+            pendingNote = auditNote ?? $"Agent 请求创建状态为 {validated.Status} 的条目，已转为待确认等待人工审批。";
+            auditAction = "agent_write_pending";
+            auditNote = pendingNote;
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string nowText = FormatTimestamp(now);
+
+        InsertItemRow(newId, manifestId, validated, effectiveStatus, actor, pendingApproval, null, pendingNote, nowText, nowText);
+        BumpManifestRevision(manifestId, header.Revision, nowText);
+        InsertAuditRow(manifestId, header.Name, newId, validated.Code, null, auditAction, actor, null, effectiveStatus,
+            auditNote ?? $"新增条目 {validated.Code} {validated.Name}", nowText);
+        return newId;
+    }
 
     public ManifestItem UpdateManifestItem(
         Guid manifestId,
@@ -365,123 +469,138 @@ public sealed partial class ProjectStore
         if (expectedRevision < 0)
             throw new ProjectException("revision_conflict", "条目修订号无效，请刷新后重试。", true);
 
-        database.Transaction(() =>
+        WriteTransaction(() =>
         {
-            ManifestHeaderRow header = RequireManifestHeader(manifestId);
-            ManifestItem existing = RequireManifestItem(manifestId, itemId);
-            if (existing.Revision != expectedRevision)
-                throw new ProjectException("revision_conflict", $"条目 {existing.Code} 已被其他操作修改（当前修订 {existing.Revision}，提交修订 {expectedRevision}），请刷新后重试。", true);
-
-            HashSet<string> projectCodes = QueryAllProjectItemCodes();
-            projectCodes.Remove(existing.Code);
-
-            List<ManifestItem> siblings = QueryManifestItems(manifestId);
-            HashSet<Guid> validAssets = QueryAllProjectAssetIds();
-
-            ValidatedItem validated = ValidateAndNormalizeItemInput(
-                input,
-                existingItem: existing,
-                projectCodes: projectCodes,
-                validAssets: validAssets,
-                allowAutoCode: false);
-
-            bool codeRenamed = !string.Equals(existing.Code, validated.Code, StringComparison.OrdinalIgnoreCase);
-            List<ManifestItem> effectiveSiblings = siblings;
-            List<ManifestItem> siblingsToRemap = [];
-            if (codeRenamed)
-            {
-                effectiveSiblings = new List<ManifestItem>(siblings.Count);
-                foreach (ManifestItem sib in siblings)
-                {
-                    if (sib.ItemId == existing.ItemId)
-                    {
-                        effectiveSiblings.Add(sib);
-                        continue;
-                    }
-                    bool hasDep = sib.DependsOnCodes.Contains(existing.Code, StringComparer.OrdinalIgnoreCase);
-                    bool hasSlotLink = sib.MaterialSlots.Any(s => string.Equals(s.LinkedCode, existing.Code, StringComparison.OrdinalIgnoreCase));
-                    if (!hasDep && !hasSlotLink)
-                    {
-                        effectiveSiblings.Add(sib);
-                        continue;
-                    }
-                    string[] remappedDeps = sib.DependsOnCodes
-                        .Select(c => string.Equals(c, existing.Code, StringComparison.OrdinalIgnoreCase) ? validated.Code : c)
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToArray();
-                    ManifestMaterialSlot[] remappedSlots = sib.MaterialSlots
-                        .Select(s => string.Equals(s.LinkedCode, existing.Code, StringComparison.OrdinalIgnoreCase)
-                            ? s with { LinkedCode = validated.Code }
-                            : s)
-                        .ToArray();
-                    ManifestItem updatedSib = sib with { DependsOnCodes = remappedDeps, MaterialSlots = remappedSlots };
-                    effectiveSiblings.Add(updatedSib);
-                    siblingsToRemap.Add(updatedSib);
-                }
-            }
-
-            ValidateManifestDependencies(effectiveSiblings, candidateItemId: existing.ItemId, candidateCode: validated.Code,
-                candidateDependsOn: validated.DependsOnCodes, candidateMaterialSlots: validated.MaterialSlots);
-
-            string effectiveStatus = validated.Status;
-            bool pendingApproval = existing.PendingApproval;
-            string? previousApprovedStatus = existing.PreviousApprovedStatus;
-            string? pendingNote = existing.PendingApprovalNote;
-            string auditAction = "item_update";
-            string? cleanNote = NormalizeOptionalNote(changeNote, MaxAuditNoteChars);
-
-            if (actor == "agent")
-            {
-                bool wasConfirmed = ManifestCatalog.IsConfirmedStatus(existing.Status);
-                bool wantsConfirmed = ManifestCatalog.IsConfirmedStatus(effectiveStatus);
-                if (wasConfirmed || wantsConfirmed)
-                {
-                    effectiveStatus = "review";
-                    pendingApproval = true;
-                    if (wasConfirmed)
-                        previousApprovedStatus = existing.Status;
-                    pendingNote = cleanNote ?? (wasConfirmed
-                        ? $"Agent 修改了已确认条目（原状态：{existing.Status}），已自动转为待确认，等待人工确认门放行。"
-                        : $"Agent 请求将条目状态置为 {validated.Status}，已自动转为待确认，等待人工确认。");
-                    auditAction = "agent_write_pending";
-                }
-            }
-            else if (ManifestCatalog.IsConfirmedStatus(effectiveStatus))
-            {
-                pendingApproval = false;
-                previousApprovedStatus = null;
-                pendingNote = null;
-            }
-
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            string nowText = FormatTimestamp(now);
-
-            int changed = UpdateItemRow(existing.ItemId, manifestId, expectedRevision, validated, effectiveStatus, actor,
-                pendingApproval, previousApprovedStatus, pendingNote, nowText);
-            if (changed != 1)
-                throw new ProjectException("revision_conflict", $"条目 {existing.Code} 已被并发修改，请刷新后重试。", true);
-
-            foreach (ManifestItem sib in siblingsToRemap)
-            {
-                int sibChanged = database.ExecuteChanges(
-                    "UPDATE manifest_item SET depends_on_json=?, material_slots_json=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?",
-                    JsonSerializer.Serialize(sib.DependsOnCodes, Json),
-                    JsonSerializer.Serialize(sib.MaterialSlots, Json),
-                    nowText,
-                    Id(sib.ItemId),
-                    sib.Revision);
-                if (sibChanged != 1)
-                    throw new ProjectException("revision_conflict", $"关联条目 {sib.Code} 发生并发冲突，请重试。", true);
-            }
-
-            BumpManifestRevision(manifestId, header.Revision, nowText);
-            InsertAuditRow(manifestId, header.Name, existing.ItemId, validated.Code, null, auditAction, actor,
-                existing.Status, effectiveStatus,
-                cleanNote ?? pendingNote ?? $"更新条目 {validated.Code} {validated.Name}", nowText);
+            UpdateManifestItemInTransaction(manifestId, itemId, expectedRevision, input, actor, changeNote, requireExplicitApprovalIfConfirmed: false);
         });
 
         return RequireManifestItem(manifestId, itemId);
     });
+
+    internal void UpdateManifestItemInTransaction(
+        Guid manifestId,
+        Guid itemId,
+        long expectedRevision,
+        ManifestItemInput input,
+        string actor,
+        string? changeNote,
+        bool requireExplicitApprovalIfConfirmed)
+    {
+        ManifestHeaderRow header = RequireManifestHeader(manifestId);
+        ManifestItem existing = RequireManifestItem(manifestId, itemId);
+        if (existing.Revision != expectedRevision)
+            throw new ProjectException("revision_conflict", $"条目 {existing.Code} 已被其他操作修改（当前修订 {existing.Revision}，提交修订 {expectedRevision}），请刷新后重试。", true);
+
+        if (requireExplicitApprovalIfConfirmed && ManifestCatalog.IsConfirmedStatus(existing.Status))
+            throw new ProjectException("mcp_approval_stale", $"条目 {existing.Code} 已变更为已确认状态（{existing.Status}），需重新走 L2 权限卡审批。");
+
+        HashSet<string> projectCodes = QueryAllProjectItemCodes();
+        projectCodes.Remove(existing.Code);
+
+        List<ManifestItem> siblings = QueryManifestItems(manifestId);
+        HashSet<Guid> validAssets = QueryAllProjectAssetIds();
+
+        ValidatedItem validated = ValidateAndNormalizeItemInput(
+            input,
+            existingItem: existing,
+            projectCodes: projectCodes,
+            validAssets: validAssets,
+            allowAutoCode: false);
+
+        bool codeRenamed = !string.Equals(existing.Code, validated.Code, StringComparison.OrdinalIgnoreCase);
+        List<ManifestItem> effectiveSiblings = siblings;
+        List<ManifestItem> siblingsToRemap = [];
+        if (codeRenamed)
+        {
+            effectiveSiblings = new List<ManifestItem>(siblings.Count);
+            foreach (ManifestItem sib in siblings)
+            {
+                if (sib.ItemId == existing.ItemId)
+                {
+                    effectiveSiblings.Add(sib);
+                    continue;
+                }
+                bool hasDep = sib.DependsOnCodes.Contains(existing.Code, StringComparer.OrdinalIgnoreCase);
+                bool hasSlotLink = sib.MaterialSlots.Any(s => string.Equals(s.LinkedCode, existing.Code, StringComparison.OrdinalIgnoreCase));
+                if (!hasDep && !hasSlotLink)
+                {
+                    effectiveSiblings.Add(sib);
+                    continue;
+                }
+                string[] remappedDeps = sib.DependsOnCodes
+                    .Select(c => string.Equals(c, existing.Code, StringComparison.OrdinalIgnoreCase) ? validated.Code : c)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                ManifestMaterialSlot[] remappedSlots = sib.MaterialSlots
+                    .Select(s => string.Equals(s.LinkedCode, existing.Code, StringComparison.OrdinalIgnoreCase)
+                        ? s with { LinkedCode = validated.Code }
+                        : s)
+                    .ToArray();
+                ManifestItem updatedSib = sib with { DependsOnCodes = remappedDeps, MaterialSlots = remappedSlots };
+                effectiveSiblings.Add(updatedSib);
+                siblingsToRemap.Add(updatedSib);
+            }
+        }
+
+        ValidateManifestDependencies(effectiveSiblings, candidateItemId: existing.ItemId, candidateCode: validated.Code,
+            candidateDependsOn: validated.DependsOnCodes, candidateMaterialSlots: validated.MaterialSlots);
+
+        string effectiveStatus = validated.Status;
+        bool pendingApproval = existing.PendingApproval;
+        string? previousApprovedStatus = existing.PreviousApprovedStatus;
+        string? pendingNote = existing.PendingApprovalNote;
+        string auditAction = "item_update";
+        string? cleanNote = NormalizeOptionalNote(changeNote, MaxAuditNoteChars);
+
+        if (actor == "agent")
+        {
+            bool wasConfirmed = ManifestCatalog.IsConfirmedStatus(existing.Status);
+            bool wantsConfirmed = ManifestCatalog.IsConfirmedStatus(effectiveStatus);
+            if (wasConfirmed || wantsConfirmed)
+            {
+                effectiveStatus = "review";
+                pendingApproval = true;
+                if (wasConfirmed)
+                    previousApprovedStatus = existing.Status;
+                pendingNote = cleanNote ?? (wasConfirmed
+                    ? $"Agent 修改了已确认条目（原状态：{existing.Status}），已自动转为待确认，等待人工确认门放行。"
+                    : $"Agent 请求将条目状态置为 {validated.Status}，已自动转为待确认，等待人工确认。");
+                auditAction = "agent_write_pending";
+            }
+        }
+        else if (ManifestCatalog.IsConfirmedStatus(effectiveStatus))
+        {
+            pendingApproval = false;
+            previousApprovedStatus = null;
+            pendingNote = null;
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string nowText = FormatTimestamp(now);
+
+        int changed = UpdateItemRow(existing.ItemId, manifestId, expectedRevision, validated, effectiveStatus, actor,
+            pendingApproval, previousApprovedStatus, pendingNote, nowText);
+        if (changed != 1)
+            throw new ProjectException("revision_conflict", $"条目 {existing.Code} 已被并发修改，请刷新后重试。", true);
+
+        foreach (ManifestItem sib in siblingsToRemap)
+        {
+            int sibChanged = database.ExecuteChanges(
+                "UPDATE manifest_item SET depends_on_json=?, material_slots_json=?, revision=revision+1, updated_at=? WHERE id=? AND revision=?",
+                JsonSerializer.Serialize(sib.DependsOnCodes, Json),
+                JsonSerializer.Serialize(sib.MaterialSlots, Json),
+                nowText,
+                Id(sib.ItemId),
+                sib.Revision);
+            if (sibChanged != 1)
+                throw new ProjectException("revision_conflict", $"关联条目 {sib.Code} 发生并发冲突，请重试。", true);
+        }
+
+        BumpManifestRevision(manifestId, header.Revision, nowText);
+        InsertAuditRow(manifestId, header.Name, existing.ItemId, validated.Code, null, auditAction, actor,
+            existing.Status, effectiveStatus,
+            cleanNote ?? pendingNote ?? $"更新条目 {validated.Code} {validated.Name}", nowText);
+    }
 
     public ManifestItemDeleteResult DeleteManifestItem(
         Guid manifestId,
@@ -497,7 +616,7 @@ public sealed partial class ProjectStore
         string deletedCode = string.Empty;
         string[] detachedFrom = [];
 
-        database.Transaction(() =>
+        WriteTransaction(() =>
         {
             ManifestHeaderRow header = RequireManifestHeader(manifestId);
             ManifestItem existing = RequireManifestItem(manifestId, itemId);
@@ -619,7 +738,7 @@ public sealed partial class ProjectStore
 
         string? cleanNote = NormalizeOptionalNote(note, MaxAuditNoteChars);
 
-        database.Transaction(() =>
+        WriteTransaction(() =>
         {
             ManifestHeaderRow header = RequireManifestHeader(manifestId);
             ManifestItem existing = RequireManifestItem(manifestId, itemId);
@@ -977,7 +1096,7 @@ public sealed partial class ProjectStore
         int renamedCount = 0;
         var codeRemap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        database.Transaction(() =>
+        WriteTransaction(() =>
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
             string nowText = FormatTimestamp(now);
@@ -1784,35 +1903,7 @@ public sealed partial class ProjectStore
         {
             if (string.IsNullOrWhiteSpace(raw))
                 continue;
-            // Preserve trailing spaces before segment check so StoragePaths trailing-space rule catches them.
-            string normalizedSlash = raw.Replace('\\', '/');
-            if (normalizedSlash.Length > 260 || normalizedSlash.Any(char.IsControl) ||
-                normalizedSlash.StartsWith('/') || normalizedSlash.Contains(':'))
-            {
-                throw InvalidManifest($"文件引用路径必须是项目内合法相对路径：{raw}");
-            }
-            string[] segments = normalizedSlash.Split('/');
-            if (segments.Any(seg => seg is ".." or "." or ""))
-                throw InvalidManifest($"文件引用路径不能包含相对上级或空段：{raw}");
-            if (OperatingSystem.IsWindows() && segments.Any(seg => seg.EndsWith('.') || seg.EndsWith(' ')))
-                throw new ProjectException("unsafe_path", $"文件引用路径不能包含尾部点号或空格：{raw}");
-
-            string clean = string.Join('/', segments);
-            if (clean.StartsWith("outputs/", StringComparison.OrdinalIgnoreCase) ||
-                clean.Equals("outputs", StringComparison.OrdinalIgnoreCase) ||
-                clean.StartsWith(".apeiform/project.sqlite", StringComparison.OrdinalIgnoreCase) ||
-                clean.StartsWith(".apeiform/project.lock", StringComparison.OrdinalIgnoreCase))
-            {
-                throw InvalidManifest($"文件引用禁止指向受保护路径：{clean}");
-            }
-
-            // Reuse StoragePaths.Check to reject any ReparsePoint (symlink/junction) along the resolved project path.
-            string fullCandidate = Path.GetFullPath(Path.Combine(root, clean.Replace('/', Path.DirectorySeparatorChar)));
-            string rootPrefix = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
-            if (!fullCandidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
-                throw new ProjectException("unsafe_path", $"文件引用越出项目根目录：{raw}");
-            StoragePaths.Check(fullCandidate);
-
+            string clean = StoragePaths.ValidateProjectRelativeFileRef(root, raw);
             if (seen.Add(clean))
                 list.Add(clean);
         }

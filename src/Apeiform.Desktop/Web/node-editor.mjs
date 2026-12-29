@@ -1552,7 +1552,7 @@ export function createNodeEditor({
   function draw(next = frame, force = false) {
     frame = next;
     if (!frame) return;
-    const { viewport, assetMap, scene, preview, selected, box } = frame;
+    const { viewport, assetMap, scene, preview, selected, box, agentHighlights } = frame;
     const { x, y, zoom } = viewport;
     marquee.hidden = !box;
     if (box) {
@@ -1600,6 +1600,11 @@ export function createNodeEditor({
         if ((view.card.dataset.hasOut || '') !== hasOut) {
           if (hasOut) view.card.dataset.hasOut = 'true';
           else delete view.card.dataset.hasOut;
+        }
+        const hl = agentHighlights?.get(node.id) || '';
+        if ((view.card.dataset.agentHighlight || '') !== hl) {
+          if (hl) view.card.dataset.agentHighlight = hl;
+          else delete view.card.dataset.agentHighlight;
         }
         view.place(rect, index + 1, selection.get(node.id), selected.length === 1 && selected[0] === node.id);
         view.sync(node, assetMap, force);

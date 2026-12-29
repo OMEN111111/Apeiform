@@ -197,7 +197,7 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
       ctx.clearRect(0, 0, width, height);
     }
     const colors = tokens ?? (tokens = readCanvasTokens());
-    const { scene, viewport, selected, edges, assetMap, text, preview } = frame;
+    const { scene, viewport, selected, edges, assetMap, text, preview, agentHighlights } = frame;
     const controlIds = drawControls?.(frame);
     const z = viewport.zoom;
     const positions = (node) => {
@@ -348,11 +348,16 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
       const queued = QUEUED_STATES.has(status);
       const approved = status === 'approved' || status === 'completed';
       const catColor = colors.categories[node.kind] || colors.categories.text;
+      const agentHl = agentHighlights?.get(node.id);
 
       labels.strokeStyle = rank
         ? colors.accentBorder
-        : (failed ? colors.fault : (approved ? colors.success : (warning ? colors.warning : (running ? colors.accentBorder : (queued ? colors.info : (node.kind === 'group' ? colors.groupBorder : colors.borderDefault))))));
-      labels.lineWidth = rank || running ? 1.8 : 1;
+        : (agentHl === 'added'
+          ? colors.categories.manifest
+          : (agentHl === 'modified'
+            ? colors.accentBorder
+            : (failed ? colors.fault : (approved ? colors.success : (warning ? colors.warning : (running ? colors.accentBorder : (queued ? colors.info : (node.kind === 'group' ? colors.groupBorder : colors.borderDefault))))))));
+      labels.lineWidth = rank || running || agentHl ? 2 : 1;
       labels.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
       if (controlIds?.has(node.id)) continue;
 

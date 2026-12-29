@@ -97,6 +97,43 @@ internal static class PipeProtocol
         byte[] expected = HMACSHA256.HashData(uiAuthKey, canonical);
         return CryptographicOperations.FixedTimeEquals(provided, expected);
     }
+
+    internal static string ComputeMcpProof(ReadOnlySpan<byte> mcpSecretKey, int version, Guid requestId, string tokenId, long mcpSequence, string method, JsonElement? payload)
+    {
+        byte[] payloadBytes = payload is JsonElement elem
+            ? JsonSerializer.SerializeToUtf8Bytes(elem, Json)
+            : [];
+        string payloadHash = Convert.ToHexStringLower(SHA256.HashData(payloadBytes));
+        byte[] canonical = Encoding.UTF8.GetBytes($"mcp-v{version}|{requestId:N}|{tokenId}|{mcpSequence}|{method}|{payloadHash}");
+        byte[] mac = HMACSHA256.HashData(mcpSecretKey, canonical);
+        return Convert.ToBase64String(mac);
+    }
+
+    internal static bool VerifyMcpProof(ReadOnlySpan<byte> mcpSecretKey, string expectedTokenId, WireRequest request)
+    {
+        if (mcpSecretKey.Length != 32 ||
+            string.IsNullOrWhiteSpace(expectedTokenId) ||
+            !string.Equals(request.McpTokenId, expectedTokenId, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(request.McpProof) ||
+            request.RequestId == Guid.Empty ||
+            request.McpSequence is not long seq ||
+            seq <= 0)
+        {
+            return false;
+        }
+        byte[] provided;
+        try { provided = Convert.FromBase64String(request.McpProof); }
+        catch (FormatException) { return false; }
+        if (provided.Length != 32)
+            return false;
+        byte[] payloadBytes = request.Payload is JsonElement elem
+            ? JsonSerializer.SerializeToUtf8Bytes(elem, Json)
+            : [];
+        string payloadHash = Convert.ToHexStringLower(SHA256.HashData(payloadBytes));
+        byte[] canonical = Encoding.UTF8.GetBytes($"mcp-v{request.Version}|{request.RequestId:N}|{expectedTokenId}|{seq}|{request.Method}|{payloadHash}");
+        byte[] expected = HMACSHA256.HashData(mcpSecretKey, canonical);
+        return CryptographicOperations.FixedTimeEquals(provided, expected);
+    }
 }
 
 internal sealed record WireRequest(
@@ -105,7 +142,10 @@ internal sealed record WireRequest(
     string Method,
     JsonElement? Payload = null,
     string? UiProof = null,
-    long? UiSequence = null);
+    long? UiSequence = null,
+    string? McpTokenId = null,
+    string? McpProof = null,
+    long? McpSequence = null);
 
 internal sealed record WireError(string Code, string Message, bool Retryable = false);
 

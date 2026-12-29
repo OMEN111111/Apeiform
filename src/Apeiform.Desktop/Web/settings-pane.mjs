@@ -62,6 +62,14 @@ export function createSettingsPane({
   const channelAddOpenBtn = byId('settings-agent-add-btn');
   const channelFeedbackEl = byId('settings-agent-feedback');
 
+  // Apeiform MCP server & grants elements (inside Local Agent Channels tab)
+  const mcpEnabledInput = byId('settings-mcp-enabled');
+  const mcpMetaEl = byId('settings-mcp-meta');
+  const mcpChannelsEl = byId('settings-mcp-channels');
+  const mcpGrantsEl = byId('settings-mcp-grants');
+  const mcpGrantsEmptyEl = byId('settings-mcp-grants-empty');
+  const mcpRevokeAllBtn = byId('settings-mcp-revoke-all');
+
   // 5-step wizard elements
   const wizardWrap = byId('settings-agent-wizard');
   const wizardStepBar = byId('wizard-step-bar');
@@ -105,6 +113,8 @@ export function createSettingsPane({
   let activeTab = 'general';
   let channels = [];
   let loadingChannels = false;
+  let mcpStatus = null;
+  let loadingMcp = false;
 
   // Wizard state
   let wizardOpen = false;
@@ -131,6 +141,7 @@ export function createSettingsPane({
     if (tabId === 'agents') {
       if (!channels.length && !loadingChannels) void refreshChannels();
       else renderChannelsList();
+      void refreshMcpStatus();
     } else if (tabId === 'providers') {
       renderProviderSummary();
     } else if (tabId === 'storage') {
@@ -163,7 +174,115 @@ export function createSettingsPane({
 
   function renderAbout() {
     const info = getAppInfo?.() ?? {};
-    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.6.6'}`;
+    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.6.7'}`;
+  }
+
+  // ---- Apeiform MCP Server & Active Session Grants ----
+
+  async function refreshMcpStatus() {
+    if (loadingMcp || !mcpMetaEl) return;
+    loadingMcp = true;
+    try {
+      mcpStatus = await call('mcp.status');
+      renderMcpSection();
+    } catch (err) {
+      if (mcpMetaEl) {
+        mcpMetaEl.replaceChildren(element('span', 'settings-ch-warning', redactText(err?.message || text('genericError'))));
+      }
+    } finally {
+      loadingMcp = false;
+    }
+  }
+
+  function renderMcpSection() {
+    if (!mcpMetaEl || !mcpStatus) return;
+    if (mcpEnabledInput) mcpEnabledInput.checked = Boolean(mcpStatus.enabled);
+
+    mcpMetaEl.replaceChildren();
+    const pills = [
+      { label: mcpStatus.enabled ? text('settingsMcpStateOn') : text('settingsMcpStateOff'), tone: mcpStatus.enabled ? 'ready' : 'muted' },
+      { label: text('settingsMcpTransportStdio'), tone: 'ready' },
+      { label: mcpStatus.executableAvailable ? text('settingsMcpBinaryReady') : text('settingsMcpBinaryMissing'), tone: mcpStatus.executableAvailable ? 'ready' : 'error' },
+    ];
+    for (const p of pills) {
+      const pill = element('span', 'agent-status-pill', p.label);
+      pill.dataset.status = p.tone;
+      mcpMetaEl.append(pill);
+    }
+    if (mcpStatus.executablePath) {
+      mcpMetaEl.append(element('span', 'subtle mf-mono settings-comp-path', mcpStatus.executablePath));
+    }
+
+    if (mcpChannelsEl) {
+      mcpChannelsEl.replaceChildren();
+      const supportList = Array.isArray(mcpStatus.channelSupport) ? mcpStatus.channelSupport : [];
+      for (const item of supportList) {
+        const row = element('div', 'settings-mcp-ch-row');
+        const head = element('div', 'settings-mcp-ch-head');
+        const badge = element('span', 'agent-status-pill', item.statusLabel || '');
+        badge.dataset.status = item.supported ? 'ready' : 'muted';
+        head.append(
+          element('strong', 'settings-mcp-ch-name', item.displayName || item.channelId),
+          badge,
+          element('span', 'subtle mf-mono', item.transport || ''),
+        );
+        row.append(head);
+        if (item.note) row.append(element('p', 'subtle settings-mcp-ch-note', item.note));
+        mcpChannelsEl.append(row);
+      }
+    }
+
+    if (mcpGrantsEl) {
+      mcpGrantsEl.replaceChildren();
+      const grants = Array.isArray(mcpStatus.activeGrants) ? mcpStatus.activeGrants : [];
+      if (mcpGrantsEmptyEl) mcpGrantsEmptyEl.hidden = grants.length > 0;
+      if (mcpRevokeAllBtn) mcpRevokeAllBtn.hidden = grants.length === 0;
+      for (const g of grants) {
+        const row = element('div', 'settings-mcp-grant-row');
+        const info = element('div', 'settings-mcp-grant-info');
+        const expText = g.expiresAt ? new Date(g.expiresAt).toLocaleTimeString() : '—';
+        info.append(
+          element('strong', '', `${g.projectName || 'Project'} · ${g.channelId || 'codex'} · ${g.permissionMode || 'ask'}`),
+          element('span', 'subtle mf-mono', `${g.tokenId} · ${text('settingsMcpExpiresAt')} ${expText}`),
+        );
+        const revokeBtn = element('button', 'quiet settings-sm-btn settings-ch-remove-btn', text('settingsMcpRevokeOne'));
+        revokeBtn.type = 'button';
+        revokeBtn.addEventListener('click', () => void handleRevokeMcpGrant(g.tokenId));
+        row.append(info, revokeBtn);
+        mcpGrantsEl.append(row);
+      }
+    }
+  }
+
+  async function handleToggleMcpEnabled(enabled) {
+    try {
+      mcpStatus = await call('mcp.setEnabled', { enabled });
+      renderMcpSection();
+      showChannelFeedback(enabled ? text('settingsMcpEnabledNotice') : text('settingsMcpDisabledNotice'), enabled ? 'success' : 'info');
+    } catch (err) {
+      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      await refreshMcpStatus();
+    }
+  }
+
+  async function handleRevokeMcpGrant(tokenId) {
+    try {
+      mcpStatus = await call('mcp.revokeGrant', { tokenId });
+      renderMcpSection();
+      showChannelFeedback(text('settingsMcpGrantRevoked'), 'info');
+    } catch (err) {
+      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+    }
+  }
+
+  async function handleRevokeAllMcpGrants() {
+    try {
+      mcpStatus = await call('mcp.revokeAllGrants');
+      renderMcpSection();
+      showChannelFeedback(text('settingsMcpAllRevoked'), 'info');
+    } catch (err) {
+      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+    }
   }
 
   function renderProviderSummary() {
@@ -992,7 +1111,12 @@ export function createSettingsPane({
     openProvidersDialog?.();
   });
 
-  channelRefreshBtn.addEventListener('click', () => void refreshChannels());
+  channelRefreshBtn.addEventListener('click', () => {
+    void refreshChannels();
+    void refreshMcpStatus();
+  });
+  mcpEnabledInput?.addEventListener('change', () => void handleToggleMcpEnabled(mcpEnabledInput.checked));
+  mcpRevokeAllBtn?.addEventListener('click', () => void handleRevokeAllMcpGrants());
   channelAddOpenBtn.addEventListener('click', () => openWizard());
   wizardBackBtn.addEventListener('click', () => {
     if (wizardStep > 1 && !wizardBusy) {
@@ -1024,6 +1148,7 @@ export function createSettingsPane({
         renderProviderSummary();
         renderPaths();
         renderAbout();
+        renderMcpSection();
         if (wizardOpen) renderWizard();
       }
     },

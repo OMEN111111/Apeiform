@@ -34,8 +34,8 @@ const UNKNOWN_PERMISSION_OUTCOME_CODES = new Set([
   'local_io',
 ]);
 
-const HIGH_RISK_PATTERN = /(?:^|[\W_])(exec|execute|eval|python|shell|bash|powershell|cmd|run_script|delete|remove|rm|unlink|write_file)(?:$|[\W_])/i;
-const WRITE_RISK_PATTERN = /(?:^|[\W_])(write|create|update|edit|modify|patch|place|bind|import|export|save)(?:$|[\W_])/i;
+const HIGH_RISK_PATTERN = /(?:^|[\W_])(exec|execute|eval|python|shell|bash|powershell|cmd|run_script|delete|remove|rm|unlink|write_file|delete_nodes)(?:$|[\W_])/i;
+const WRITE_RISK_PATTERN = /(?:^|[\W_])(write|create|update|edit|modify|patch|place|bind|import|export|save|connect|disconnect|instantiate)(?:$|[\W_])/i;
 
 function truncateText(value, maxChars) {
   const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -67,6 +67,11 @@ function formatJsonPreview(raw) {
 }
 
 function inferToolRisk(toolName, title) {
+  const name = String(toolName ?? '').trim();
+  if (name === 'apeiform_delete_nodes') return 'L2';
+  if (name === 'apeiform_manifest_write_item' && String(title ?? '').includes('已确认')) return 'L2';
+  if (name.startsWith('apeiform_get_') || name.startsWith('apeiform_list_') || name === 'apeiform_manifest_list' || name === 'apeiform_manifest_get') return 'L0';
+  if (name.startsWith('apeiform_')) return 'L1';
   const combined = `${toolName ?? ''} ${title ?? ''}`;
   if (HIGH_RISK_PATTERN.test(combined)) return 'L3';
   if (WRITE_RISK_PATTERN.test(combined)) return 'L1';
@@ -228,11 +233,15 @@ export function createAgentPane({
   getCanvasId,
   getAssets,
   getSelectedNodes,
+  getCanvasNode,
   getManifestOverview,
   getPanelWidth,
   savePanelWidth,
   openDialog,
   onOpenAgentSettings,
+  onAgentCanvasMutated,
+  onAgentCanvasUndone,
+  onLocateCanvasNode,
   showNotice,
 }) {
   const panel = byId('agent-panel');
@@ -285,6 +294,8 @@ export function createAgentPane({
   // Runtime turn & event state isolated per sessionId -> turnState
   const activeTurnsBySession = new Map(); // sessionId -> { sessionId, turnId, assistantMessageId, content, thinking, toolCalls: Map, plan: [], status, errorCode, errorMessage }
   const completedTurnArtifacts = new Map(); // `${sessionId}:${turnId}` -> { toolCalls: Array, plan: Array }
+  const turnCanvasSummaries = new Map(); // `${sessionId}:${turnId}` -> AgentTurnCanvasChangeRecord
+  const undoingTurns = new Set();
   const pendingPermissions = new Map(); // requestId -> { info, state, expiresAtMs, errorText, decision }
   const submittedPermissionIds = new Set();
   let lastSequenceBySession = new Map();
@@ -758,6 +769,7 @@ export function createAgentPane({
         ingestEventBatch(batch, sessionId);
         if (batch.active) startPolling(sessionId);
       }
+      await refreshCanvasHistoryForSession(sessionId);
     } catch (err) {
       showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
     }
@@ -1212,7 +1224,12 @@ export function createAgentPane({
           status: evt.toolCall.status || (kind === 'ToolCallStart' ? 'running' : prev.status || 'running'),
           argumentsJson: evt.toolCall.argumentsJson ?? prev.argumentsJson ?? null,
           resultJson: evt.toolCall.resultJson ?? prev.resultJson ?? null,
+          canvasChange: evt.canvasChange ?? prev.canvasChange ?? null,
         });
+        if (evt.canvasChange) {
+          mergeLiveCanvasChange(sid, turn.turnId, evt.canvasChange);
+          onAgentCanvasMutated?.(evt.canvasChange);
+        }
       }
     } else if (kind === 'Plan' && Array.isArray(evt.plan)) {
       const turn = ensureTurnState(evt, sid);
@@ -1333,11 +1350,109 @@ export function createAgentPane({
         }
         await new Promise((r) => setTimeout(r, HISTORY_RECONCILE_DELAY_MS));
       }
+      await refreshCanvasHistoryForSession(sessionId);
     }
     renderMessages(true);
     renderPermissions();
     renderComposerState();
     updateEntryBadges();
+  }
+
+  function mergeLiveCanvasChange(sessionId, turnId, change) {
+    if (!sessionId || !turnId || !change) return;
+    const key = artifactKey(sessionId, turnId);
+    const existing = turnCanvasSummaries.get(key);
+    if (!existing) {
+      turnCanvasSummaries.set(key, {
+        sessionId,
+        turnId,
+        canvasId: change.canvasId,
+        createdNodeIds: [...(change.addedNodeIds ?? [])],
+        modifiedNodeIds: [...(change.modifiedNodeIds ?? [])],
+        deletedNodeIds: [...(change.deletedNodeIds ?? [])],
+        addedEdgesCount: change.addedEdges ?? 0,
+        removedEdgesCount: change.removedEdges ?? 0,
+        manifestItemsChangedCount: change.manifestItemsChanged ?? 0,
+        undone: false,
+        invalidated: false,
+        createdManifestIds: [...(change.createdManifestIds ?? [])],
+        affectedManifestIds: [...(change.affectedManifestIds ?? [])],
+      });
+      return;
+    }
+    const created = new Set(existing.createdNodeIds ?? []);
+    const modified = new Set(existing.modifiedNodeIds ?? []);
+    const deleted = new Set(existing.deletedNodeIds ?? []);
+    for (const id of change.addedNodeIds ?? []) { created.add(id); deleted.delete(id); }
+    for (const id of change.modifiedNodeIds ?? []) { if (!created.has(id)) modified.add(id); }
+    for (const id of change.deletedNodeIds ?? []) {
+      if (created.delete(id)) modified.delete(id);
+      else { modified.delete(id); deleted.add(id); }
+    }
+    turnCanvasSummaries.set(key, {
+      ...existing,
+      canvasId: change.canvasId || existing.canvasId,
+      createdNodeIds: [...created],
+      modifiedNodeIds: [...modified],
+      deletedNodeIds: [...deleted],
+      addedEdgesCount: (existing.addedEdgesCount ?? 0) + (change.addedEdges ?? 0),
+      removedEdgesCount: (existing.removedEdgesCount ?? 0) + (change.removedEdges ?? 0),
+      manifestItemsChangedCount: (existing.manifestItemsChangedCount ?? 0) + (change.manifestItemsChanged ?? 0),
+      createdManifestIds: [...new Set([...(existing.createdManifestIds ?? []), ...(change.createdManifestIds ?? [])])],
+      affectedManifestIds: [...new Set([...(existing.affectedManifestIds ?? []), ...(change.affectedManifestIds ?? [])])],
+    });
+  }
+
+  async function refreshCanvasHistoryForSession(sessionId) {
+    const project = getProject();
+    if (!project?.manifestPath || !sessionId) return;
+    try {
+      const history = await call('agents.canvas.history', {
+        manifestPath: project.manifestPath,
+        sessionId,
+        limit: 40,
+      });
+      if (Array.isArray(history?.turns)) {
+        for (const rec of history.turns) {
+          turnCanvasSummaries.set(artifactKey(rec.sessionId, rec.turnId), rec);
+        }
+      }
+    } catch {
+      // Non-fatal if history query fails during transition
+    }
+  }
+
+  async function handleUndoTurnCanvas(sessionId, turnId, forceIfModified = false) {
+    const project = getProject();
+    if (!project?.manifestPath || !sessionId || !turnId) return;
+    const key = artifactKey(sessionId, turnId);
+    if (undoingTurns.has(key)) return;
+    undoingTurns.add(key);
+    renderMessages();
+    try {
+      const res = await call('agents.canvas.undoTurn', {
+        manifestPath: project.manifestPath,
+        sessionId,
+        turnId,
+        forceIfModified,
+      });
+      if (res?.turnSummary) {
+        turnCanvasSummaries.set(key, res.turnSummary);
+      }
+      onAgentCanvasUndone?.(res);
+      // Undoing an older turn (forced) invalidates every later turn on this canvas; re-sync their badges.
+      await refreshCanvasHistoryForSession(sessionId);
+      showNotice?.(text('agentCanvasUndoDone'), 'success');
+    } catch (err) {
+      if (err?.code === 'agent_undo_conflict' && !forceIfModified) {
+        showNotice?.(redactLocalText(err.message || text('agentCanvasUndoConflict')), 'warning');
+      } else {
+        showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+      }
+    } finally {
+      undoingTurns.delete(key);
+      renderMessages();
+    }
   }
 
   // ---- Permission Request Approval (GUID + ArgumentsSha256, Anti-Duplicate) ----
@@ -1521,6 +1636,7 @@ export function createAgentPane({
     const statusDot = element('span', 'agent-tool-status-dot');
     statusDot.dataset.status = tc.status || 'running';
 
+    const isApeiformMcp = tc.kind === 'mcp' || String(tc.toolName || '').startsWith('apeiform_');
     const nameEl = element('span', 'agent-tool-name', tc.toolName || 'tool');
     const risk = inferToolRisk(tc.toolName, tc.title);
     const riskBadge = element('span', 'agent-risk-pill', risk);
@@ -1533,7 +1649,15 @@ export function createAgentPane({
     const stateBadge = element('span', 'agent-tool-state', stateLabel);
     stateBadge.dataset.status = tc.status || 'running';
 
-    summary.append(statusDot, nameEl, riskBadge, stateBadge);
+    summary.append(statusDot);
+    if (isApeiformMcp) {
+      summary.append(element('span', 'agent-tool-mcp-pill', 'MCP'));
+    }
+    summary.append(nameEl, riskBadge);
+    if (tc.canvasChange?.summaryText) {
+      summary.append(element('span', 'agent-tool-delta-pill', tc.canvasChange.summaryText));
+    }
+    summary.append(stateBadge);
     details.append(summary);
 
     const body = element('div', 'agent-tool-body');
@@ -1579,6 +1703,88 @@ export function createAgentPane({
       list.append(li);
     }
     card.append(head, list);
+    return card;
+  }
+
+  function buildCanvasChangeSummaryCard(summary, msgStatus) {
+    const created = summary.createdNodeIds ?? [];
+    const modified = summary.modifiedNodeIds ?? [];
+    const deleted = summary.deletedNodeIds ?? [];
+    const addedEdges = summary.addedEdgesCount ?? 0;
+    const removedEdges = summary.removedEdgesCount ?? 0;
+    const manifestItems = summary.manifestItemsChangedCount ?? 0;
+    // Manifest-only turns are undoable too: count created manifests (e.g. an empty template manifest with no items
+    // yet) and every manifest the turn wrote into, not just item mutations.
+    const createdManifests = summary.createdManifestIds ?? [];
+    const affectedManifests = summary.affectedManifestIds ?? [];
+    const manifestWork = manifestItems > 0 || createdManifests.length > 0 || affectedManifests.length > 0;
+    if (!created.length && !modified.length && !deleted.length && !addedEdges && !removedEdges && !manifestWork) {
+      return null;
+    }
+
+    const card = element('section', 'agent-canvas-summary');
+    const isUndone = Boolean(summary.undone);
+    const isInvalidated = !isUndone && Boolean(summary.invalidated);
+    card.dataset.undone = String(isUndone);
+    card.dataset.invalidated = String(isInvalidated);
+
+    const head = element('div', 'agent-canvas-summary-head');
+    head.append(element('strong', 'agent-canvas-summary-title', text('agentCanvasChangeTitle')));
+    const statePill = element('span', 'agent-status-pill',
+      isUndone ? text('agentCanvasUndoneBadge') : isInvalidated ? text('agentCanvasInvalidatedBadge') : text('agentCanvasAppliedBadge'));
+    statePill.dataset.status = (isUndone || isInvalidated) ? 'muted' : 'ready';
+    head.append(statePill);
+    card.append(head);
+    if (isInvalidated) {
+      card.append(element('p', 'agent-canvas-summary-note', text('agentCanvasInvalidatedNote')));
+    }
+
+    const stats = element('div', 'agent-canvas-summary-stats');
+    if (created.length) stats.append(element('span', 'agent-change-stat agent-change-added mf-mono', `${text('agentChangeAddedNodes')} +${created.length}`));
+    if (modified.length) stats.append(element('span', 'agent-change-stat agent-change-modified mf-mono', `${text('agentChangeModifiedNodes')} ~${modified.length}`));
+    if (deleted.length) stats.append(element('span', 'agent-change-stat agent-change-deleted mf-mono', `${text('agentChangeDeletedNodes')} -${deleted.length}`));
+    if (addedEdges || removedEdges) {
+      const edgeStr = `${addedEdges ? `+${addedEdges}` : ''}${addedEdges && removedEdges ? '/' : ''}${removedEdges ? `-${removedEdges}` : ''}`;
+      stats.append(element('span', 'agent-change-stat mf-mono', `${text('agentChangeEdges')} ${edgeStr}`));
+    }
+    if (manifestItems) {
+      stats.append(element('span', 'agent-change-stat mf-mono', `${text('agentChangeManifestItems')} ${manifestItems}`));
+    }
+    if (!manifestItems && manifestWork) {
+      stats.append(element('span', 'agent-change-stat mf-mono', `${text('agentChangeManifests')} ${Math.max(createdManifests.length, affectedManifests.length)}`));
+    }
+    card.append(stats);
+
+    const clickableIds = [...created, ...modified].slice(0, 12);
+    if (clickableIds.length && !isUndone && !isInvalidated) {
+      const chips = element('div', 'agent-canvas-node-links');
+      for (const nid of clickableIds) {
+        const node = getCanvasNode?.(nid);
+        const label = node?.title || (node?.kind ? text(`node-${node.kind}`) : nid.slice(0, 8));
+        const chipBtn = element('button', 'quiet agent-node-jump-btn', label);
+        chipBtn.type = 'button';
+        chipBtn.title = text('agentLocateNodeHint');
+        chipBtn.addEventListener('click', () => onLocateCanvasNode?.(nid));
+        chips.append(chipBtn);
+      }
+      card.append(chips);
+    }
+
+    if (!isUndone && msgStatus !== 'streaming' && (created.length || modified.length || deleted.length || addedEdges || removedEdges || manifestWork)) {
+      const key = artifactKey(summary.sessionId, summary.turnId);
+      const isUndoing = undoingTurns.has(key);
+      const actions = element('div', 'agent-canvas-summary-actions');
+      const undoBtn = element('button', 'secondary agent-mini-btn',
+        isInvalidated ? text('agentCanvasUndoInvalidatedBtn') : isUndoing ? text('agentCanvasUndoing') : text('agentCanvasUndoBtn'));
+      undoBtn.type = 'button';
+      undoBtn.disabled = isUndoing || isInvalidated;
+      undoBtn.title = isInvalidated ? text('agentCanvasInvalidatedNote') : text('agentCanvasUndoBtn');
+      if (!isInvalidated) {
+        undoBtn.addEventListener('click', () => void handleUndoTurnCanvas(summary.sessionId, summary.turnId, false));
+      }
+      actions.append(undoBtn);
+      card.append(actions);
+    }
     return card;
   }
 
@@ -1674,6 +1880,13 @@ export function createAgentPane({
             toolsWrap.append(buildToolCallCard(tc));
           }
           article.append(toolsWrap);
+        }
+
+        // Turn-level canvas change summary + one-click undo
+        const canvasSummary = turnCanvasSummaries.get(artifactKey(msg.sessionId, msg.turnId));
+        if (canvasSummary) {
+          const summaryCard = buildCanvasChangeSummaryCard(canvasSummary, msg.status);
+          if (summaryCard) article.append(summaryCard);
         }
 
         // Markdown content (pure-DOM, zero innerHTML, XSS safe)
@@ -1952,6 +2165,8 @@ export function createAgentPane({
       pendingPermissions.clear();
       submittedPermissionIds.clear();
       completedTurnArtifacts.clear();
+      turnCanvasSummaries.clear();
+      undoingTurns.clear();
       lastSequenceBySession.clear();
       stopPolling();
       renderSessionControls();

@@ -21,6 +21,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     private readonly string _executablePath;
     private readonly string _workingDirectory;
     private readonly TimeSpan _initializeTimeout;
+    private readonly McpLaunchBinding? _mcpBinding;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly object _stderrLock = new();
@@ -39,13 +40,15 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     public CodexAppServerClient(
         string executablePath,
         string workingDirectory,
-        TimeSpan? initializeTimeout = null)
+        TimeSpan? initializeTimeout = null,
+        McpLaunchBinding? mcpBinding = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
         _executablePath = executablePath;
         _workingDirectory = workingDirectory;
         _initializeTimeout = initializeTimeout ?? TimeSpan.FromSeconds(15);
+        _mcpBinding = mcpBinding;
     }
 
     /// <summary>One inbound message: a server notification, or a server-initiated request awaiting a response.</summary>
@@ -86,10 +89,36 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         if (!Directory.Exists(_workingDirectory))
             throw new BackendException("invalid-working-directory", "The project working directory for the Codex subprocess does not exist.");
 
+        var launchArgs = new List<string> { "app-server", "--listen", "stdio://" };
+        if (_mcpBinding is not null)
+        {
+            // Inject local stdio MCP server via official `-c mcp_servers.<name>.*` config overrides.
+            // Secrets stay strictly in ProcessStartInfo.Environment (only env var NAMES appear in `env_vars`).
+            string serverName = _mcpBinding.ServerName;
+            launchArgs.Add("-c");
+            launchArgs.Add($"mcp_servers.{serverName}.command={ToTomlString(_mcpBinding.ExecutablePath)}");
+            launchArgs.Add("-c");
+            launchArgs.Add($"mcp_servers.{serverName}.args=[{string.Join(",", _mcpBinding.Arguments.Select(ToTomlString))}]");
+            launchArgs.Add("-c");
+            launchArgs.Add($"mcp_servers.{serverName}.env_vars=[{string.Join(",", _mcpBinding.EnvironmentVariables.Keys.Select(ToTomlString))}]");
+            launchArgs.Add("-c");
+            launchArgs.Add($"mcp_servers.{serverName}.enabled=true");
+            // Pre-approve tool invocation on Apeiform's own local stdio MCP server so calls reach
+            // Apeiform.Backend's authoritative Plan/Ask/Auto-Safe permission gate (shell/file/3rd-party
+            // MCP servers remain strictly under approvalPolicy="untrusted" + user review).
+            launchArgs.Add("-c");
+            launchArgs.Add($"mcp_servers.{serverName}.default_tools_approval_mode=\"approve\"");
+        }
+
         ProcessStartInfo start = AgentProcessLauncher.CreateStartInfo(
             _executablePath,
-            ["app-server", "--listen", "stdio://"],
+            launchArgs,
             _workingDirectory);
+        if (_mcpBinding is not null)
+        {
+            foreach (KeyValuePair<string, string> kv in _mcpBinding.EnvironmentVariables)
+                start.Environment[kv.Key] = kv.Value;
+        }
         Process process;
         try
         {
@@ -378,7 +407,9 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     }
 
     private static bool IsApprovalMethod(string method) =>
-        method is "item/commandExecution/requestApproval" or "item/fileChange/requestApproval";
+        method is "item/commandExecution/requestApproval"
+            or "item/fileChange/requestApproval"
+            or "mcpServer/elicitation/request";
 
     private async Task ConsumeOrderedFramesAsync()
     {
@@ -455,6 +486,8 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         _orderedFrames.Writer.TryComplete();
         KillAndCleanup();
     }
+
+    private static string ToTomlString(string value) => JsonSerializer.Serialize(value);
 
     private static string FirstLine(string text) =>
         text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is { Length: > 0 } lines

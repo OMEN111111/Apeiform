@@ -179,7 +179,8 @@ public sealed record AgentStreamEvent(
     string? StopReason = null,
     string? ErrorCode = null,
     string? ErrorMessage = null,
-    AgentPlanEntry[]? Plan = null);
+    AgentPlanEntry[]? Plan = null,
+    AgentCanvasMutationSummary? CanvasChange = null);
 
 public sealed record AgentListModelsRequest(string ProviderId);
 
@@ -318,7 +319,8 @@ public sealed record AgentChannelRecord(
     bool SupportsCancel = true,
     string? ModelsSource = null,
     DateTimeOffset? ModelsCachedAt = null,
-    AgentConfirmedCatalogModel[]? ConfirmedModels = null);
+    AgentConfirmedCatalogModel[]? ConfirmedModels = null,
+    bool SupportsMcpInjection = false);
 
 public sealed record AgentChannelProbeRequest(string ChannelId, string? AccountId = null, string? ProjectPath = null);
 

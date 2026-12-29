@@ -36,6 +36,80 @@ internal static class StoragePaths
             throw new ProjectException("invalid_path", "A project directory is unavailable.");
     }
 
+    private static readonly HashSet<string> ProtectedTopDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".apeiform",
+        "outputs",
+    };
+
+    private static readonly HashSet<string> ReservedWindowsDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    /// <summary>
+    /// Validates and normalizes a project-relative file reference strictly inside <paramref name="projectRoot"/>.
+    /// Unified storage-layer enforcement: rejects absolute paths, drive prefixes, Windows NTFS ADS (':'),
+    /// control characters, traversal ('..'), trailing dots/spaces, Windows device names, the ENTIRE
+    /// protected directories ('.apeiform/*' and 'outputs/*'), and any symlink/junction along the path.
+    /// </summary>
+    internal static string ValidateProjectRelativeFileRef(string projectRoot, string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            throw new ProjectException("invalid_manifest", "文件引用路径不能为空。");
+
+        // Preserve trailing spaces before segment checks so Windows trailing-space normalization hazards are caught.
+        string normalizedSlash = raw.Replace('\\', '/');
+        if (normalizedSlash.Length > 260 ||
+            normalizedSlash.Any(char.IsControl) ||
+            normalizedSlash.StartsWith('/') ||
+            normalizedSlash.Contains(':'))
+        {
+            throw new ProjectException("unsafe_path", $"文件引用路径必须是项目内合法相对路径（禁止绝对路径、盘符与 NTFS ADS）：{raw}");
+        }
+
+        string[] segments = normalizedSlash.Split('/');
+        if (segments.Length == 0 || segments.Any(seg => seg is ".." or "." or ""))
+            throw new ProjectException("unsafe_path", $"文件引用路径不能包含相对上级或空段：{raw}");
+
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (string seg in segments)
+            {
+                if (seg.EndsWith('.') || seg.EndsWith(' '))
+                    throw new ProjectException("unsafe_path", $"文件引用路径不能包含尾部点号或空格：{raw}");
+                string baseName = seg.IndexOf('.') is int dot && dot >= 0 ? seg[..dot] : seg;
+                if (ReservedWindowsDeviceNames.Contains(baseName))
+                    throw new ProjectException("unsafe_path", $"文件引用路径不能包含 Windows 保留设备名：{raw}");
+            }
+        }
+
+        // Block ENTIRE protected top-level directories (.apeiform and outputs), not just specific filenames.
+        if (ProtectedTopDirectories.Contains(segments[0]))
+            throw new ProjectException("unsafe_path", $"文件引用禁止指向受保护目录 {segments[0]}/：{raw}");
+
+        string clean = string.Join('/', segments);
+        string fullCandidate;
+        try
+        {
+            fullCandidate = Path.GetFullPath(Path.Combine(projectRoot, clean.Replace('/', Path.DirectorySeparatorChar)));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new ProjectException("unsafe_path", $"文件引用路径格式无效：{raw}");
+        }
+
+        string rootPrefix = Path.TrimEndingDirectorySeparator(projectRoot) + Path.DirectorySeparatorChar;
+        if (!fullCandidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new ProjectException("unsafe_path", $"文件引用越出项目根目录：{raw}");
+
+        // Reject any ReparsePoint (symlink/junction) along the resolved path.
+        Check(fullCandidate);
+        return clean;
+    }
+
     internal static FileAttributes? Check(string absolute)
     {
         var root = Path.GetPathRoot(absolute) ?? throw new ProjectException("invalid_path", "The project path is invalid.");
@@ -159,16 +233,22 @@ internal static class StoragePaths
         }
     }
 
-    internal static void TryDelete(string path)
+    /// <summary>
+    /// Best-effort delete. Returns true only when the path is confirmed absent afterwards; an I/O failure leaves
+    /// the file intact and returns false so callers must NOT assume the rollback completed.
+    /// </summary>
+    internal static bool TryDelete(string path)
     {
         try
         {
             if (FileExists(path))
                 File.Delete(path);
+            return !FileExists(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // The existing recoverable journal or file is left intact.
+            // The existing recoverable journal or file is left intact; report the failure honestly.
+            return false;
         }
     }
 

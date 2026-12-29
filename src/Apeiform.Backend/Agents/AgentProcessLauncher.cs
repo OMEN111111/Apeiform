@@ -188,6 +188,7 @@ internal static partial class AgentProcessLauncher
         if (string.IsNullOrEmpty(text))
             return string.Empty;
         string cleaned = BearerPattern().Replace(text, "Bearer [redacted]");
+        cleaned = McpTokenPattern().Replace(cleaned, "mcp-[redacted]");
         cleaned = TokenPrefixPattern().Replace(cleaned, "[redacted]");
         cleaned = KeyValueSecretPattern().Replace(cleaned, "$1=[redacted]");
         return cleaned;
@@ -314,6 +315,9 @@ internal static partial class AgentProcessLauncher
 
     [GeneratedRegex(@"Bearer\s+[A-Za-z0-9._\-~+/=]+", RegexOptions.IgnoreCase)]
     private static partial Regex BearerPattern();
+
+    [GeneratedRegex(@"\bmcp-[0-9a-f]{8,}:[A-Za-z0-9+/=]{16,}", RegexOptions.IgnoreCase)]
+    private static partial Regex McpTokenPattern();
 
     [GeneratedRegex(@"\b(?:sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,})\b")]
     private static partial Regex TokenPrefixPattern();

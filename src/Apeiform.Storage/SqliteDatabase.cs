@@ -153,6 +153,30 @@ internal sealed class SqliteDatabase : IDisposable
     internal sealed class Statement(nint handle) : IDisposable
     {
         internal nint Handle { get; } = handle;
+        private Dictionary<string, int>? _ordinals;
+
+        /// <summary>Resolves a column ordinal by name (case-insensitive) once per statement, so readers are bound to
+        /// column names instead of brittle positional indexes.</summary>
+        internal int Ordinal(string column)
+        {
+            _ordinals ??= BuildOrdinals();
+            return _ordinals.TryGetValue(column, out int ordinal)
+                ? ordinal
+                : throw new ProjectException("project_corrupt", $"The project database result set has no column '{column}'.");
+        }
+
+        private Dictionary<string, int> BuildOrdinals()
+        {
+            int count = Native.sqlite3_column_count(Handle);
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < count; i++)
+            {
+                string? name = Marshal.PtrToStringUTF8(Native.sqlite3_column_name(Handle, i));
+                if (!string.IsNullOrEmpty(name))
+                    map[name] = i;
+            }
+            return map;
+        }
 
         internal string? TextOrNull(int ordinal) => Marshal.PtrToStringUTF8(Native.sqlite3_column_text(Handle, ordinal));
 
@@ -162,6 +186,14 @@ internal sealed class SqliteDatabase : IDisposable
         internal long Integer(int ordinal) => Native.sqlite3_column_int64(Handle, ordinal);
 
         internal double Real(int ordinal) => Native.sqlite3_column_double(Handle, ordinal);
+
+        internal string? TextOrNull(string column) => TextOrNull(Ordinal(column));
+
+        internal string Text(string column) => Text(Ordinal(column));
+
+        internal long Integer(string column) => Integer(Ordinal(column));
+
+        internal double Real(string column) => Real(Ordinal(column));
 
         public void Dispose()
         {
@@ -227,6 +259,12 @@ internal sealed class SqliteDatabase : IDisposable
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern nint sqlite3_column_text(nint statement, int index);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int sqlite3_column_count(nint statement);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern nint sqlite3_column_name(nint statement, int index);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern long sqlite3_column_int64(nint statement, int index);

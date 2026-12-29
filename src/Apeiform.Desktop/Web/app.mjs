@@ -27,7 +27,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.6.6', dataDirectory: '' },
+  appInfo: { appVersion: '0.6.7', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -77,6 +77,7 @@ const editor = createCanvasEditor({
     canRedo = redo;
     renderSelection();
     agentPane?.onSelectionChanged(nodes);
+    syncSelectionToBackend(nodes);
     if ([...editor.nodes().values()].some((n) => n.kind === 'generator' && n.generator?.channel === 'provider')) {
       refreshNodes();
     }
@@ -166,6 +167,7 @@ const agentPane = createAgentPane({
   getCanvasId: () => state.selectedCanvas,
   getAssets: () => state.assetsById,
   getSelectedNodes: () => chosenNodes,
+  getCanvasNode: (id) => editor.nodes().get(id) ?? null,
   getManifestOverview: (manifestId) => manifestPane.getOverview(manifestId),
   getPanelWidth: () => state.settings.agentPanelWidth,
   savePanelWidth: async (width) => {
@@ -183,6 +185,9 @@ const agentPane = createAgentPane({
   },
   openDialog,
   onOpenAgentSettings: () => settingsPane.open('agents'),
+  onAgentCanvasMutated: (change) => void handleAgentCanvasMutated(change),
+  onAgentCanvasUndone: (result) => handleAgentCanvasUndone(result),
+  onLocateCanvasNode: (nodeId) => locateCanvasNodeById(nodeId),
   showNotice: (msg, kind = 'info') => {
     if (kind === 'error') delete byId('notice').dataset.kind;
     else byId('notice').dataset.kind = kind;
@@ -190,6 +195,90 @@ const agentPane = createAgentPane({
     byId('notice').hidden = false;
   },
 });
+
+let selectionSyncTimer = null;
+function syncSelectionToBackend(nodes) {
+  if (!state.project?.manifestPath || !state.selectedCanvas) return;
+  clearTimeout(selectionSyncTimer);
+  const manifestPath = state.project.manifestPath;
+  const canvasId = state.selectedCanvas;
+  const selectedNodeIds = (nodes ?? []).map((n) => n.id).filter(Boolean);
+  selectionSyncTimer = setTimeout(() => {
+    if (state.project?.manifestPath !== manifestPath || state.selectedCanvas !== canvasId) return;
+    void call('agents.canvas.selection', { manifestPath, canvasId, selectedNodeIds }).catch(() => {});
+  }, 180);
+}
+
+let agentRefreshInFlight = false;
+let pendingAgentHighlight = null;
+async function handleAgentCanvasMutated(change) {
+  if (!state.project?.manifestPath || !change) return;
+  pendingAgentHighlight = {
+    added: [...(pendingAgentHighlight?.added ?? []), ...(change.addedNodeIds ?? [])],
+    modified: [...(pendingAgentHighlight?.modified ?? []), ...(change.modifiedNodeIds ?? [])],
+    manifestChanged: Boolean(pendingAgentHighlight?.manifestChanged || (change.manifestItemsChanged ?? 0) > 0),
+    targetCanvasId: change.canvasId || state.selectedCanvas,
+  };
+  if (agentRefreshInFlight) return;
+  agentRefreshInFlight = true;
+  try {
+    while (pendingAgentHighlight) {
+      const batch = pendingAgentHighlight;
+      pendingAgentHighlight = null;
+      if (isDirty()) {
+        byId('notice').dataset.kind = 'info';
+        byId('notice-message').textContent = t('agentCanvasExternalChangeDirty');
+        byId('notice').hidden = false;
+        continue;
+      }
+      const prevViewport = state.draft?.graph?.viewport ? { ...state.draft.graph.viewport } : null;
+      const refreshed = await call('projects.open', { manifestPath: state.project.manifestPath });
+      if (!state.project || state.project.manifestPath !== refreshed.manifestPath) break;
+      loadProject(refreshed, batch.targetCanvasId || state.selectedCanvas);
+      if (prevViewport && state.draft?.graph) {
+        const preserved = { ...state.draft.graph, viewport: prevViewport };
+        state.draft.graph = preserved;
+        state.draft.baseGraph = preserved;
+        editor.bind(`${state.project.manifestPath}\n${state.selectedCanvas}`, preserved, state.project.assets ?? []);
+        renderCanvasState();
+      }
+      if (batch.added.length || batch.modified.length) {
+        editor.setAgentHighlights(batch.added, batch.modified);
+      }
+      void manifestPane.refreshAll();
+    }
+  } catch {
+    // Non-fatal transient refresh error
+  } finally {
+    agentRefreshInFlight = false;
+  }
+}
+
+function handleAgentCanvasUndone(result) {
+  if (!result?.project) return;
+  const prevViewport = state.draft?.graph?.viewport ? { ...state.draft.graph.viewport } : null;
+  loadProject(result.project, result.canvasId || state.selectedCanvas);
+  if (prevViewport && state.draft?.graph) {
+    const preserved = { ...state.draft.graph, viewport: prevViewport };
+    state.draft.graph = preserved;
+    state.draft.baseGraph = preserved;
+    editor.bind(`${state.project.manifestPath}\n${state.selectedCanvas}`, preserved, state.project.assets ?? []);
+    renderCanvasState();
+  }
+  const undoneIds = [
+    ...(result.turnSummary?.createdNodeIds ?? []),
+    ...(result.turnSummary?.modifiedNodeIds ?? []),
+  ];
+  editor.clearAgentHighlights(undoneIds.length ? undoneIds : null);
+  void manifestPane.refreshAll();
+}
+
+function locateCanvasNodeById(nodeId) {
+  const node = editor.nodes().get(nodeId);
+  if (!node) return;
+  editor.choose([nodeId]);
+  editor.reveal(node, nodeControlZoom);
+}
 
 const settingsPane = createSettingsPane({
   byId,
@@ -2131,7 +2220,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.6', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.7', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

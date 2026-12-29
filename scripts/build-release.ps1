@@ -53,6 +53,16 @@ try {
         '-p:ContinuousIntegrationBuild=true' '-p:UseSharedCompilation=false' --output $payload
     if ($LASTEXITCODE -ne 0) { throw 'Release publish failed.' }
 
+    $mcpProject = Join-Path $root 'src/Apeiform.Mcp/Apeiform.Mcp.csproj'
+    $mcpRestore = @('restore',$mcpProject,'--runtime','win-x64','-m:1','-p:RuntimeFrameworkVersion=10.0.15','-p:SelfContained=true')
+    if ($PackageSource) { $mcpRestore += @('--source',$PackageSource) }
+    & dotnet @mcpRestore
+    if ($LASTEXITCODE -ne 0) { throw 'MCP release restore failed.' }
+    & dotnet publish $mcpProject --no-restore --runtime win-x64 --self-contained true --configuration Release -m:1 `
+        '-p:RuntimeFrameworkVersion=10.0.15' '-p:DebugType=None' '-p:DebugSymbols=false' `
+        '-p:ContinuousIntegrationBuild=true' '-p:UseSharedCompilation=false' --output $payload
+    if ($LASTEXITCODE -ne 0) { throw 'MCP release publish failed.' }
+
     $sqlite = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $SqliteArchive).ProviderPath)
     try { [IO.Compression.ZipFileExtensions]::ExtractToFile($sqlite.GetEntry('sqlite3.dll'),(Join-Path $payload 'sqlite3.dll')) }
     finally { $sqlite.Dispose() }
@@ -103,7 +113,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $coreRuntime 'THIRD-PARTY-NOTICES.TXT') -Destination (Join-Path $payload 'DOTNET-THIRD-PARTY-NOTICES.txt')
     Copy-Item -LiteralPath (Join-Path $desktopRuntime 'LICENSE') -Destination (Join-Path $payload 'DOTNET-WINDOWSDESKTOP-LICENSE.txt')
 
-    foreach ($required in @('Apeiform.exe','sqlite3.dll','hostfxr.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','FFMPEG-LICENSE.txt','tools/ffmpeg/ffmpeg.exe','tools/ffmpeg/ffprobe.exe')) {
+    foreach ($required in @('Apeiform.exe','Apeiform.Mcp.exe','sqlite3.dll','hostfxr.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','FFMPEG-LICENSE.txt','tools/ffmpeg/ffmpeg.exe','tools/ffmpeg/ffprobe.exe')) {
         if (-not (Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) { throw "Missing release file: $required" }
     }
     if (-not (Get-ChildItem -LiteralPath $payload -File -Recurse -Filter 'WebView2Loader.dll')) { throw 'Missing WebView2 native loader.' }

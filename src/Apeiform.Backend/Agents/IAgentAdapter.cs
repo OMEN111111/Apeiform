@@ -18,12 +18,20 @@ public interface IAgentRuntimeSession : IAsyncDisposable
     Task CloseAsync(CancellationToken ct = default);
 }
 
+/// <summary>In-memory stdio MCP launch binding injected into supported Agent channels (secrets stay in EnvironmentVariables only).</summary>
+public sealed record McpLaunchBinding(
+    string ServerName,
+    string ExecutablePath,
+    string[] Arguments,
+    IReadOnlyDictionary<string, string> EnvironmentVariables);
+
 /// <summary>Options that the session manager passes when opening a runtime session.</summary>
 public sealed record AgentSessionOpenOptions(
     string? ExternalSessionId = null,
     string? PermissionMode = null,
     string? AccountId = null,
-    IReadOnlyCollection<AgentConfirmedCatalogModel>? ConfirmedModels = null);
+    IReadOnlyCollection<AgentConfirmedCatalogModel>? ConfirmedModels = null,
+    McpLaunchBinding? McpServer = null);
 
 public interface IAgentAdapter
 {

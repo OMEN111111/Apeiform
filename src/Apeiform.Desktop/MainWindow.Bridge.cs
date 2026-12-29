@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
                     settings = preferences.Value,
                     initialProject = activeManifest ?? launch.ManifestPath,
                     maximized = WindowState == FormWindowState.Maximized,
-                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.6",
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.7",
                     dataDirectory = launch.DataDirectory,
                 };
             case "desktop.windowAction":
@@ -421,6 +421,20 @@ internal sealed partial class MainWindow
                 return await CanvasCommand<AgentPollEventsRequest, AgentEventBatch>(call, request => request.ManifestPath);
             case "agents.sessions.permission":
                 return await CanvasCommand<AgentPermissionDecisionRequest, bool>(call, request => request.ManifestPath);
+            case "agents.canvas.history":
+                return await CanvasCommand<AgentCanvasHistoryRequest, AgentCanvasHistoryResult>(call, request => request.ManifestPath);
+            case "agents.canvas.undoTurn":
+                return await CanvasCommand<AgentCanvasUndoTurnRequest, AgentCanvasUndoTurnResult>(call, request => request.ManifestPath);
+            case "agents.canvas.selection":
+                return await CanvasCommand<AgentUpdateCanvasSelectionRequest, bool>(call, request => request.ManifestPath);
+            case "mcp.status":
+                return await BackendCall<McpServerStatusInfo>(call.Method);
+            case "mcp.setEnabled":
+                return await BackendCall<McpServerStatusInfo>(call.Method, Payload<McpSetEnabledRequest>(call));
+            case "mcp.revokeGrant":
+                return await BackendCall<McpServerStatusInfo>(call.Method, Payload<McpRevokeGrantRequest>(call));
+            case "mcp.revokeAllGrants":
+                return await BackendCall<McpServerStatusInfo>(call.Method);
             case "manifest.list":
                 return await CanvasCommand<ManifestListRequest, ManifestSummary[]>(call, request => request.ManifestPath);
             case "manifest.get":

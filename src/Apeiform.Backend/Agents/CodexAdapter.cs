@@ -38,9 +38,9 @@ public sealed class CodexAdapter : IAgentAdapter
         Plan: true,
         Ask: true,
         AutoSafe: true,
-        PlanNote: "read-only 沙箱 + 全量审批；命令与写入在弹卡前即被策略拒绝。",
-        AskNote: "workspace-write 沙箱 + 全量审批；命令与写入均逐次弹卡。",
-        AutoSafeNote: "workspace-write 沙箱 + 全量审批；仅项目工作区内写入自动放行，命令与工作区外写入仍弹卡。");
+        PlanNote: "只读沙箱 + MCP 只读：仅分析与规划，禁止写入画布、文件或执行命令。",
+        AskNote: "画布改动与文件/命令均经权限卡逐批确认。",
+        AutoSafeNote: "画布内建/改节点、连线、模板实例化自动放行并留痕可撤销；删已有用户节点、改已确认清单、命令与工作区外写入仍走权限卡。");
 
     /// <summary>
     /// Models verified on this machine (Design_Docs/20_ACP_SPIKE.md, real turn in the v0.6.4 smoke) as rejected by
@@ -75,6 +75,7 @@ public sealed class CodexAdapter : IAgentAdapter
             {
                 SupportsResume = true,
                 SupportsCancel = true,
+                SupportsMcpInjection = true,
                 SupportsThinkingStream = true,
                 SupportsImageInput = true,
             },
@@ -252,6 +253,7 @@ public sealed class CodexAdapter : IAgentAdapter
         private readonly CodexAppServerClient _client;
         private readonly string _projectRoot;
         private readonly string _permissionMode;
+        private readonly bool _hasApeiformMcp;
         private readonly Func<AgentStreamEvent, Task> _onEvent;
         private readonly Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>> _onPermission;
         private readonly AcpClientOptions _options;
@@ -271,6 +273,7 @@ public sealed class CodexAdapter : IAgentAdapter
             string threadId,
             string projectRoot,
             string permissionMode,
+            bool hasApeiformMcp,
             Func<AgentStreamEvent, Task> onEvent,
             Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>> onPermission,
             AcpClientOptions options)
@@ -279,6 +282,7 @@ public sealed class CodexAdapter : IAgentAdapter
             ExternalSessionId = threadId;
             _projectRoot = projectRoot;
             _permissionMode = permissionMode;
+            _hasApeiformMcp = hasApeiformMcp;
             _onEvent = onEvent;
             _onPermission = onPermission;
             _options = options;
@@ -306,14 +310,16 @@ public sealed class CodexAdapter : IAgentAdapter
             CodexPermissionGate.SandboxMapping mapping = CodexPermissionGate.MapMode(permissionMode);
             string model = (modelId ?? string.Empty).Trim();
 
-            var client = new CodexAppServerClient(executablePath, projectRoot);
+            var client = new CodexAppServerClient(executablePath, projectRoot, mcpBinding: options.McpServer);
+            bool hasMcp = options.McpServer is not null;
+            string? devInstructions = hasMcp ? BuildMcpDeveloperInstructions(permissionMode) : null;
             try
             {
                 await client.StartAsync(ct).ConfigureAwait(false);
                 string threadId = string.IsNullOrWhiteSpace(options.ExternalSessionId)
-                    ? await StartThreadAsync(client, projectRoot, mapping, model, ct).ConfigureAwait(false)
-                    : await ResumeThreadAsync(client, options.ExternalSessionId.Trim(), projectRoot, mapping, model, ct).ConfigureAwait(false);
-                return new CodexRuntimeSession(client, threadId, projectRoot, permissionMode, onEvent, onPermission, clientOptions) { ModelId = model };
+                    ? await StartThreadAsync(client, projectRoot, mapping, model, devInstructions, ct).ConfigureAwait(false)
+                    : await ResumeThreadAsync(client, options.ExternalSessionId.Trim(), projectRoot, mapping, model, devInstructions, ct).ConfigureAwait(false);
+                return new CodexRuntimeSession(client, threadId, projectRoot, permissionMode, hasMcp, onEvent, onPermission, clientOptions) { ModelId = model };
             }
             catch
             {
@@ -322,11 +328,17 @@ public sealed class CodexAdapter : IAgentAdapter
             }
         }
 
+        private static string BuildMcpDeveloperInstructions(string permissionMode) =>
+            $"You are connected to the local Apeiform MCP server (`apeiform`) bound strictly to the user's current Apeiform project and canvas. " +
+            $"Always use `apeiform_*` MCP tools (e.g., `apeiform_get_canvas_overview`, `apeiform_list_nodes`, `apeiform_create_nodes`, `apeiform_update_node`, `apeiform_connect_edges`, `apeiform_instantiate_workflow_template`, `apeiform_manifest_list`, `apeiform_manifest_write_item`, `apeiform_list_stages_and_gates`, `apeiform_list_tasks`) to inspect or build canvas workflows rather than editing project JSON/SQLite files on disk. " +
+            $"Current permission mode is `{permissionMode}`. In `plan` mode, only read and propose a plan without calling mutating tools. Confirmation gates (`G1`–`G8`) can ONLY be approved by the human user in Apeiform desktop UI; never attempt to approve gates.";
+
         private static async Task<string> StartThreadAsync(
             CodexAppServerClient client,
             string projectRoot,
             CodexPermissionGate.SandboxMapping mapping,
             string model,
+            string? developerInstructions,
             CancellationToken ct)
         {
             JsonElement result = await client.SendRequestAsync(
@@ -338,6 +350,7 @@ public sealed class CodexAdapter : IAgentAdapter
                     approvalPolicy = mapping.ApprovalPolicy,
                     approvalsReviewer = mapping.Reviewer,
                     sandbox = mapping.SandboxMode,
+                    developerInstructions,
                 },
                 ThreadStartTimeout,
                 ct).ConfigureAwait(false);
@@ -351,6 +364,7 @@ public sealed class CodexAdapter : IAgentAdapter
             string projectRoot,
             CodexPermissionGate.SandboxMapping mapping,
             string model,
+            string? developerInstructions,
             CancellationToken ct)
         {
             try
@@ -365,6 +379,7 @@ public sealed class CodexAdapter : IAgentAdapter
                         approvalPolicy = mapping.ApprovalPolicy,
                         approvalsReviewer = mapping.Reviewer,
                         sandbox = mapping.SandboxMode,
+                        developerInstructions,
                         excludeTurns = true,
                     },
                     ThreadStartTimeout,
@@ -374,7 +389,7 @@ public sealed class CodexAdapter : IAgentAdapter
             catch (BackendException ex) when (ex.Code.StartsWith("codex-rpc-", StringComparison.Ordinal))
             {
                 // Stale / deleted rollout: fall back to a fresh thread instead of failing the whole turn.
-                return await StartThreadAsync(client, projectRoot, mapping, model, ct).ConfigureAwait(false);
+                return await StartThreadAsync(client, projectRoot, mapping, model, developerInstructions, ct).ConfigureAwait(false);
             }
         }
 
@@ -532,6 +547,12 @@ public sealed class CodexAdapter : IAgentAdapter
             if (message.Method is "item/commandExecution/requestApproval" or "item/fileChange/requestApproval")
             {
                 await HandleApprovalRequestAsync(message).ConfigureAwait(false);
+                return;
+            }
+
+            if (message.Method == "mcpServer/elicitation/request")
+            {
+                await HandleMcpElicitationRequestAsync(message).ConfigureAwait(false);
                 return;
             }
 
@@ -710,13 +731,20 @@ public sealed class CodexAdapter : IAgentAdapter
                 {
                     string server = TryGetString(item, "server") ?? "mcp";
                     string tool = TryGetString(item, "tool") ?? "tool";
+                    bool hasErr = item.TryGetProperty("error", out JsonElement e) && e.ValueKind == JsonValueKind.Object;
+                    // For mutating `apeiform` MCP calls, McpToolExecutor already emits rich cards with CanvasChange.
+                    // Keep L0 read calls and transport errors visible here so every MCP call shows in the panel.
+                    if (_hasApeiformMcp && string.Equals(server, "apeiform", StringComparison.OrdinalIgnoreCase) && !hasErr)
+                    {
+                        Mcp.McpToolDefinition? def = Mcp.McpToolCatalog.Find(tool);
+                        if (def is not null && def.DefaultRiskLevel != "L0")
+                            break;
+                    }
                     string? resultJson = item.TryGetProperty("result", out JsonElement r) && r.ValueKind == JsonValueKind.Object
                         ? Truncate(AgentProcessLauncher.RedactSecrets(r.GetRawText()))
                         : null;
-                    string status = completed
-                        ? (item.TryGetProperty("error", out JsonElement e) && e.ValueKind == JsonValueKind.Object ? "failed" : "completed")
-                        : "running";
-                    await EmitAsync(Tool(itemId, $"{server}/{tool}", "tool", tool, status,
+                    string status = completed ? (hasErr ? "failed" : "completed") : "running";
+                    await EmitAsync(Tool(itemId, $"{server}/{tool}", "mcp", tool, status,
                         item.TryGetProperty("arguments", out JsonElement a) ? Truncate(AgentProcessLauncher.RedactSecrets(a.GetRawText())) : null,
                         resultJson)).ConfigureAwait(false);
                     break;
@@ -859,6 +887,44 @@ public sealed class CodexAdapter : IAgentAdapter
             try
             {
                 await _client.RespondAsync(requestId, result, null, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception) { }
+        }
+
+        private async Task HandleMcpElicitationRequestAsync(CodexAppServerClient.InboundMessage message)
+        {
+            if (!message.IsRequest || message.RequestId is null)
+                return;
+
+            string serverName = TryGetString(message.Params, "serverName") ?? string.Empty;
+            string mode = TryGetString(message.Params, "mode") ?? string.Empty;
+
+            // Only accept non-URL form elicitations originating from Apeiform's own bound local stdio MCP server,
+            // because every tool call is adjudicated authoritatively inside Apeiform.Backend (Plan/Ask/Auto-Safe).
+            // Third-party MCP servers and URL elicitations are always declined.
+            if (_hasApeiformMcp &&
+                string.Equals(serverName, "apeiform", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(mode, "url", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await _client.RespondAsync(
+                        message.RequestId.Value,
+                        new { action = "accept", content = new Dictionary<string, object?>() },
+                        null,
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception) { }
+                return;
+            }
+
+            try
+            {
+                await _client.RespondAsync(
+                    message.RequestId.Value,
+                    new { action = "decline" },
+                    null,
+                    CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception) { }
         }

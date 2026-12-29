@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Text.Json;
+using Apeiform.Backend.Mcp;
 
 namespace Apeiform.Backend;
 
@@ -9,7 +10,7 @@ public static class BackendHost
     private static readonly TimeSpan FrameTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TaskTick = TimeSpan.FromMilliseconds(200);
 
-    public static async Task RunAsync(string dataDirectory, CancellationToken token = default, byte[]? uiAuthKey = null, string? authorizedAgentProjectPath = null)
+    public static async Task RunAsync(string dataDirectory, CancellationToken token = default, byte[]? uiAuthKey = null, string? authorizedAgentProjectPath = null, McpAuthManager? mcpAuth = null)
     {
         string fullPath = PipeProtocol.DataDirectory(dataDirectory);
         Directory.CreateDirectory(fullPath);
@@ -22,7 +23,7 @@ public static class BackendHost
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var serializer = new SemaphoreSlim(1);
         await using var managed = new ManagedComfy(fullPath);
-        await using var state = new ServiceState(fullPath, managed, stop.Token, authorizedAgentProjectPath, keyCopy is not null);
+        await using var state = new ServiceState(fullPath, managed, stop.Token, authorizedAgentProjectPath, keyCopy is not null, mcpAuth);
         string pipeName = PipeProtocol.PipeName(fullPath);
         await Task.WhenAll(Enumerable.Range(0, ListenerCount).Select(_ => ListenAsync(pipeName, state, serializer, keyCopy, uiReplayGuard, stop))
             .Append(AdvanceTasksAsync(state, serializer, stop))).ConfigureAwait(false);
@@ -110,6 +111,7 @@ public static class BackendHost
         bool isAuthenticatedUi = PipeProtocol.VerifyUiProof(uiAuthKey, request) &&
             request.UiSequence is long seq &&
             uiReplayGuard.TryConsume(seq);
+        McpSessionGrant? verifiedMcpGrant = isAuthenticatedUi ? null : state.VerifyMcpRequest(request);
 
         if (request.Method is "providers.diagnose" or "providers.discoverModels" or "providers.balance" or "providers.start" or "providers.stop" or "providers.workflowFiles" or "providers.readWorkflow" or "providers.nodeInfo")
         {
@@ -127,6 +129,12 @@ public static class BackendHost
         {
             WireResponse agentResp = await state.RunAgentAsync(request, isAuthenticatedUi, stop.Token).ConfigureAwait(false);
             await ReplyAsync(pipe, agentResp, stop.Token).ConfigureAwait(false);
+            return;
+        }
+        if (request.Method.StartsWith("mcp.", StringComparison.Ordinal))
+        {
+            WireResponse mcpResp = await state.RunMcpAsync(request, isAuthenticatedUi, verifiedMcpGrant, stop.Token).ConfigureAwait(false);
+            await ReplyAsync(pipe, mcpResp, stop.Token).ConfigureAwait(false);
             return;
         }
         if (request.Method.StartsWith("manifest.", StringComparison.Ordinal))

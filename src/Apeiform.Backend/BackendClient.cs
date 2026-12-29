@@ -22,16 +22,21 @@ public sealed class BackendClient : IAsyncDisposable
     private readonly Action _startService;
     private readonly byte[]? _uiAuthKey;
     private readonly UiSequenceCounter? _uiSequenceCounter;
+    private readonly string? _mcpTokenId;
+    private readonly byte[]? _mcpSecretKey;
+    private long _mcpSequence;
     private readonly SemaphoreSlim _startup = new(1);
     private volatile bool _disposed;
 
-    private BackendClient(string dataDirectory, Action startService, byte[]? uiAuthKey)
+    private BackendClient(string dataDirectory, Action startService, byte[]? uiAuthKey, string? mcpTokenId = null, byte[]? mcpSecretKey = null)
     {
         ArgumentNullException.ThrowIfNull(startService);
         _pipeName = PipeProtocol.PipeName(dataDirectory);
         _startService = startService;
         _uiAuthKey = uiAuthKey is { Length: 32 } ? [.. uiAuthKey] : null;
         _uiSequenceCounter = _uiAuthKey is null ? null : UiSequenceCounters.ForKey(_uiAuthKey);
+        _mcpTokenId = string.IsNullOrWhiteSpace(mcpTokenId) ? null : mcpTokenId.Trim();
+        _mcpSecretKey = mcpSecretKey is { Length: 32 } ? [.. mcpSecretKey] : null;
     }
 
     public static async Task<BackendClient> ConnectAsync(string dataDirectory, Action startService, CancellationToken token = default, byte[]? uiAuthKey = null)
@@ -46,6 +51,19 @@ public sealed class BackendClient : IAsyncDisposable
         return client;
     }
 
+    public static BackendClient CreateMcpClient(string dataDirectory, string mcpTokenId, byte[] mcpSecretKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mcpTokenId);
+        if (mcpSecretKey is not { Length: 32 })
+            throw new ArgumentException("MCP secret key must be 32 bytes.", nameof(mcpSecretKey));
+        return new BackendClient(
+            dataDirectory,
+            static () => throw new BackendException("service-unavailable", "Apeiform 后台服务未运行，MCP 无法连接。"),
+            uiAuthKey: null,
+            mcpTokenId: mcpTokenId,
+            mcpSecretKey: mcpSecretKey);
+    }
+
     public async Task<T> CallAsync<T>(string method, object? payload = null, CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -57,7 +75,8 @@ public sealed class BackendClient : IAsyncDisposable
             "providers.list" or "providers.diagnose" or "providers.discoverModels" or "providers.balance" or "providers.detectComfy" or "providers.nodeInfo" or
             "models.inspect" or "models.preview" or "media.ffmpegStatus" or "media.inspect" or "videos.proxy" or "assets.inspectDelete" or
             "agents.providers" or "agents.models" or "agents.channels.list" or "agents.channels.probe" or "agents.components.plan" or
-            "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events" or
+            "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events" or "agents.canvas.history" or
+            "mcp.status" or
             "manifest.list" or "manifest.get" or "manifest.nextCode" or "manifest.item.get" or "manifest.exportJson" or "manifest.audit.list";
         try
         {
@@ -81,7 +100,15 @@ public sealed class BackendClient : IAsyncDisposable
         string? uiProof = _uiAuthKey is not null && uiSequence is long seq
             ? PipeProtocol.ComputeUiProof(_uiAuthKey, PipeProtocol.Version, requestId, seq, method, payloadElement)
             : null;
-        var request = new WireRequest(PipeProtocol.Version, requestId, method, payloadElement, uiProof, uiSequence);
+        long? mcpSequence = _mcpSecretKey is not null && _mcpTokenId is not null
+            ? Interlocked.Increment(ref _mcpSequence)
+            : null;
+        string? mcpProof = _mcpSecretKey is not null && _mcpTokenId is not null && mcpSequence is long mSeq
+            ? PipeProtocol.ComputeMcpProof(_mcpSecretKey, PipeProtocol.Version, requestId, _mcpTokenId, mSeq, method, payloadElement)
+            : null;
+        var request = new WireRequest(
+            PipeProtocol.Version, requestId, method, payloadElement, uiProof, uiSequence,
+            mcpProof is not null ? _mcpTokenId : null, mcpProof, mcpSequence);
         try
         {
             return (request, PipeProtocol.Encode(request));
@@ -97,7 +124,7 @@ public sealed class BackendClient : IAsyncDisposable
         using NamedPipeClientStream pipe = await OpenPipeAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(request.Method == "agents.sessions.send" ? AgentSendTimeout : RequestTimeout);
+        deadline.CancelAfter(request.Method is "agents.sessions.send" or "mcp.callTool" ? AgentSendTimeout : RequestTimeout);
         WireResponse response;
         try
         {
@@ -127,6 +154,8 @@ public sealed class BackendClient : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         _disposed = true;
+        if (_mcpSecretKey is not null)
+            CryptographicOperations.ZeroMemory(_mcpSecretKey);
         return ValueTask.CompletedTask;
     }
 

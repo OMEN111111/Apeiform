@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Apeiform.Backend.Agents;
 using Apeiform.Backend.Manifests;
+using Apeiform.Backend.Mcp;
 using Apeiform.Contracts;
 using Apeiform.Storage;
 
@@ -15,8 +16,10 @@ internal sealed class ServiceState : IAsyncDisposable
     private readonly GenerationScheduler _generation;
     private readonly ProviderRegistry _providers;
     private readonly ManagedComfy _managed;
+    private readonly McpAuthManager _mcpAuth;
     private readonly AgentSessionManager _agents;
     private readonly ManifestManager _manifests;
+    private readonly McpToolExecutor _mcpExecutor;
     private readonly CancellationToken _lifetime;
     private readonly string _stagingDirectory;
     private readonly Guid _instanceId = Guid.NewGuid();
@@ -28,13 +31,14 @@ internal sealed class ServiceState : IAsyncDisposable
     private string? _authorizedAgentProjectPath;
     private long _sequence;
 
-    internal ServiceState(string dataDirectory, ManagedComfy managed, CancellationToken lifetime, string? authorizedAgentProjectPath = null, bool uiAuthenticationAvailable = false)
+    internal ServiceState(string dataDirectory, ManagedComfy managed, CancellationToken lifetime, string? authorizedAgentProjectPath = null, bool uiAuthenticationAvailable = false, McpAuthManager? mcpAuth = null)
     {
         _dataDirectory = dataDirectory;
         _recents = new(dataDirectory);
         _providers = new(dataDirectory);
         _managed = managed;
-        _agents = new(dataDirectory: dataDirectory);
+        _mcpAuth = mcpAuth ?? new McpAuthManager(initialEnabled: true);
+        _agents = new(dataDirectory: dataDirectory, mcpAuth: _mcpAuth);
         _manifests = new();
         _lifetime = lifetime;
         _uiAuthenticationAvailable = uiAuthenticationAvailable;
@@ -43,13 +47,17 @@ internal sealed class ServiceState : IAsyncDisposable
             : Path.GetFullPath(authorizedAgentProjectPath.Trim());
         _stagingDirectory = Path.Combine(dataDirectory, "asset-staging");
         _generation = new(dataDirectory, _providers, managed, lifetime);
+        _mcpExecutor = new McpToolExecutor(_agents, _generation);
     }
 
     public async ValueTask DisposeAsync()
     {
+        _mcpAuth.Dispose();
         _manifests.Dispose();
         await _agents.DisposeAsync().ConfigureAwait(false);
     }
+
+    internal McpSessionGrant? VerifyMcpRequest(WireRequest request) => _mcpAuth.VerifyRequest(request);
 
     internal WireResponse Dispatch(WireRequest request, bool isAuthenticatedUi = false)
     {
@@ -327,6 +335,12 @@ internal sealed class ServiceState : IAsyncDisposable
                 "agents.sessions.cancel" => await _agents.CancelTurnAsync(RequirePayload<AgentCancelTurnRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.events" => await _agents.PollEventsAsync(RequirePayload<AgentPollEventsRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.permission" => _agents.RespondPermission(RequirePayload<AgentPermissionDecisionRequest>(request)),
+                "agents.canvas.history" => await _agents.GetCanvasHistoryAsync(RequirePayload<AgentCanvasHistoryRequest>(request), token).ConfigureAwait(false),
+                "agents.canvas.undoTurn" => await _agents.UndoCanvasTurnAsync(
+                    RequirePayload<AgentCanvasUndoTurnRequest>(request),
+                    (eventType, manifestPath) => AppendEvent(eventType, manifestPath),
+                    token).ConfigureAwait(false),
+                "agents.canvas.selection" => UpdateAgentCanvasSelection(RequirePayload<AgentUpdateCanvasSelectionRequest>(request)),
                 _ => throw new BackendException("unknown-method", "Unknown agent service method."),
             };
             return WireResponse.Success(request.RequestId, result);
@@ -385,6 +399,93 @@ internal sealed class ServiceState : IAsyncDisposable
         if (deleted)
             AppendEvent("agent.updated", request.ManifestPath);
         return deleted;
+    }
+
+    private bool UpdateAgentCanvasSelection(AgentUpdateCanvasSelectionRequest request)
+    {
+        _mcpExecutor.UpdateCanvasSelection(RequireText(request.ManifestPath), request.CanvasId, request.SelectedNodeIds);
+        return true;
+    }
+
+    internal async Task<WireResponse> RunMcpAsync(WireRequest request, bool isAuthenticatedUi, McpSessionGrant? verifiedMcpGrant, CancellationToken token)
+    {
+        if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
+            return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        try
+        {
+            if (request.Method == "mcp.callTool")
+            {
+                if (verifiedMcpGrant is null)
+                    return WireResponse.Failure(request.RequestId, "mcp-auth-required", "MCP 工具调用需要有效的短期会话授权令牌与 HMAC 证明。");
+                McpToolCallRequest toolReq = RequirePayload<McpToolCallRequest>(request);
+                McpToolCallResponse toolResp = await _mcpExecutor.ExecuteAsync(
+                    verifiedMcpGrant,
+                    toolReq,
+                    (evType, manifestPath, canvasId) => AppendEvent(evType, manifestPath, canvasId),
+                    token).ConfigureAwait(false);
+                return WireResponse.Success(request.RequestId, toolResp);
+            }
+
+            if (!isAuthenticatedUi)
+                return WireResponse.Failure(request.RequestId, "ui-auth-required", "MCP 管理与授权操作仅允许经认证的 Apeiform 桌面 UI 通道调用。");
+
+            object result = request.Method switch
+            {
+                "mcp.status" => WithoutPayload(request, BuildMcpStatus),
+                "mcp.setEnabled" => SetMcpEnabled(RequirePayload<McpSetEnabledRequest>(request).Enabled),
+                "mcp.revokeGrant" => RevokeMcpGrant(RequirePayload<McpRevokeGrantRequest>(request).TokenId),
+                "mcp.revokeAllGrants" => WithoutPayload(request, RevokeAllMcpGrants),
+                _ => throw new BackendException("unknown-method", "Unknown MCP service method."),
+            };
+            return WireResponse.Success(request.RequestId, result);
+        }
+        catch (BackendException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (ProjectException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (Exception error)
+        {
+            Trace.WriteLine($"MCP background error: {error.GetType().Name}");
+            return WireResponse.Failure(request.RequestId, "internal-error", "The background MCP operation could not be confirmed.");
+        }
+    }
+
+    private McpServerStatusInfo BuildMcpStatus()
+    {
+        (string? exe, _) = AgentSessionManager.ResolveMcpServerBinary();
+        return new McpServerStatusInfo(
+            Enabled: _agents.GetMcpEnabled(),
+            Transport: "stdio",
+            NetworkPortOpened: false,
+            ExecutablePath: exe,
+            ExecutableAvailable: !string.IsNullOrWhiteSpace(exe),
+            ActiveProjectPath: Volatile.Read(ref _activeUiProjectPath),
+            ActiveGrants: _mcpAuth.ListActiveGrants(),
+            ChannelSupport: AgentSessionManager.BuildChannelMcpSupportMatrix());
+    }
+
+    private McpServerStatusInfo SetMcpEnabled(bool enabled)
+    {
+        _agents.SetMcpEnabled(enabled);
+        return BuildMcpStatus();
+    }
+
+    private McpServerStatusInfo RevokeMcpGrant(string tokenId)
+    {
+        if (_mcpAuth.RevokeGrant(tokenId))
+            _ = _agents.ResetAllRuntimesAsync();
+        return BuildMcpStatus();
+    }
+
+    private McpServerStatusInfo RevokeAllMcpGrants()
+    {
+        if (_mcpAuth.RevokeAll() > 0)
+            _ = _agents.ResetAllRuntimesAsync();
+        return BuildMcpStatus();
     }
 
     internal async Task<WireResponse> RunManifestAsync(WireRequest request, bool isAuthenticatedUi, CancellationToken token)

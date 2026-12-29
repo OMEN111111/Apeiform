@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>Apeiform.Mcp</AssemblyName>
+    <RootNamespace>Apeiform.Mcp</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Apeiform.Contracts/Apeiform.Contracts.csproj" />
+    <ProjectReference Include="../Apeiform.Backend/Apeiform.Backend.csproj" />
+  </ItemGroup>
+</Project>

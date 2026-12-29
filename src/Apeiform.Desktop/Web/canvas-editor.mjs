@@ -33,6 +33,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   const undoStack = [], redoStack = [];
   let graph = canvasGraph();
   let tasks = [], selected = [], assetMap = new Map(), context = null;
+  let agentHighlights = new Map();
   let scene = sceneFrom(graph, tasks);
   let gesture, transientView, preview, box;
   let space = false, lastEdit = null;
@@ -46,7 +47,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   function draw() {
     const frame = { scene, viewport: transientView ?? graph.viewport, edges: graph.edgeFilter,
-      selected, box, assetMap, text, preview };
+      selected, box, assetMap, text, preview, agentHighlights };
     renderer.invalidate(frame);
   }
 
@@ -113,6 +114,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       context = key;
       selected = [];
       tasks = [];
+      agentHighlights.clear();
       undoStack.length = redoStack.length = 0;
       lastEdit = null;
       if (key) surface.scrollIntoView({ block: 'nearest' });
@@ -614,8 +616,28 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     }
   }
 
+  function setAgentHighlights(addedIds = [], modifiedIds = []) {
+    for (const id of addedIds ?? []) {
+      if (id) agentHighlights.set(id, 'added');
+    }
+    for (const id of modifiedIds ?? []) {
+      if (id && !agentHighlights.has(id)) agentHighlights.set(id, 'modified');
+    }
+    draw();
+  }
+
+  function clearAgentHighlights(ids = null) {
+    if (!ids) {
+      agentHighlights.clear();
+    } else {
+      for (const id of ids) agentHighlights.delete(id);
+    }
+    draw();
+  }
+
   return {
     bind, draw, addNode, addNodes, addNodesWithEdges, updateNode, erase, choose, fit, group, reveal,
+    setAgentHighlights, clearAgentHighlights,
     copySelection, cutSelection, pasteSelection, hasClipboard: () => Boolean(clipboard?.nodes?.length),
     selection: () => [...selected],
     nodes: () => scene.nodes,

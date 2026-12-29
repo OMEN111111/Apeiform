@@ -34,7 +34,7 @@ public sealed record StoredAgentChannel(
 /// </summary>
 public sealed partial class AgentChannelRegistryStore : IDisposable
 {
-    private const int SchemaVersion = 4;
+    private const int SchemaVersion = 5;
     private const int ApplicationId = 0x41504143; // "APAC" (Apeiform Agent Channels)
     private const string DatabaseFileName = "agent-registry.sqlite";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -540,9 +540,38 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
     [GeneratedRegex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")]
     private static partial Regex EmailPattern();
 
+    public bool GetMcpEnabled() => InLock(() =>
+    {
+        string? raw = _database.Query(
+            "SELECT value FROM registry_setting WHERE key='mcp_enabled'",
+            r => r.Text(0)).SingleOrDefault();
+        return raw is null || raw == "1" || string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase);
+    });
+
+    public bool SetMcpEnabled(bool enabled) => InLock(() =>
+    {
+        string nowText = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        _database.Transaction(() =>
+        {
+            _database.Execute(
+                """
+                INSERT INTO registry_setting(key, value, updated_at) VALUES('mcp_enabled', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                enabled ? "1" : "0",
+                nowText);
+        });
+        return enabled;
+    });
+
     private void CreateSchema()
     {
         _database.Execute("""
+            CREATE TABLE IF NOT EXISTS registry_setting(
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            ) STRICT;
             CREATE TABLE IF NOT EXISTS agent_channel(
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,

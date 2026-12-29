@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Apeiform.Backend.Mcp;
 using Apeiform.Contracts;
 using Apeiform.Storage;
 
@@ -40,6 +41,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
     private readonly Dictionary<string, IAgentAdapter> _adapters;
     private readonly AgentChannelRegistryStore? _registry;
+    private readonly McpAuthManager? _mcpAuth;
+    private readonly string? _dataDirectory;
     private readonly ConcurrentDictionary<SessionKey, ActiveSessionState> _sessions = new();
     private readonly ConcurrentDictionary<SessionKey, byte> _verifiedSessions = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _projectGates = new(StringComparer.OrdinalIgnoreCase);
@@ -52,7 +55,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
     internal int PendingCatalogTicketCount => _pendingCatalogTickets.Count;
     internal int PendingForceDeleteTicketCount => _pendingForceDeleteTickets.Count;
 
-    public AgentSessionManager(IEnumerable<IAgentAdapter>? adapters = null, string? dataDirectory = null)
+    public AgentSessionManager(IEnumerable<IAgentAdapter>? adapters = null, string? dataDirectory = null, McpAuthManager? mcpAuth = null)
     {
         IEnumerable<IAgentAdapter> source = adapters ??
         [
@@ -64,8 +67,13 @@ public sealed class AgentSessionManager : IAsyncDisposable
             new ClaudeCodeAdapter(),
         ];
         _adapters = source.ToDictionary(a => a.ProviderId, StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(dataDirectory))
-            _registry = new AgentChannelRegistryStore(dataDirectory);
+        _dataDirectory = string.IsNullOrWhiteSpace(dataDirectory) ? null : Path.GetFullPath(dataDirectory);
+        _mcpAuth = mcpAuth;
+        if (!string.IsNullOrWhiteSpace(_dataDirectory))
+        {
+            _registry = new AgentChannelRegistryStore(_dataDirectory);
+            _mcpAuth?.SetEnabled(_registry.GetMcpEnabled());
+        }
     }
 
     public async Task<AgentProviderInfo[]> ListProvidersAsync(CancellationToken ct = default)
@@ -686,7 +694,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
             SupportsCancel: info.Capabilities.SupportsCancel,
             ModelsSource: modelsSource,
             ModelsCachedAt: modelsCachedAt,
-            ConfirmedModels: confirmedList);
+            ConfirmedModels: confirmedList,
+            SupportsMcpInjection: info.Capabilities.SupportsMcpInjection);
     }
 
     private static AgentModelInfo[] ApplyUserConfirmedCatalog(
@@ -1123,6 +1132,10 @@ public sealed class AgentSessionManager : IAsyncDisposable
             _verifiedSessions[key] = 0;
 
             // Sandbox policy, channel, and model are bound at thread start, so any change drops the live runtime.
+            if (channelChanged)
+                _mcpAuth?.RevokeSessionGrants(request.SessionId);
+            else
+                _mcpAuth?.UpdateSessionMode(request.SessionId, mode);
             await state.ResetRuntimeAsync().ConfigureAwait(false);
             return updated;
         }
@@ -1241,6 +1254,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
         if (deleted)
         {
             _verifiedSessions.TryRemove(key, out _);
+            _mcpAuth?.RevokeSessionGrants(request.SessionId);
             if (_sessions.TryRemove(key, out ActiveSessionState? removed))
             {
                 if (nonCancellableRemote)
@@ -1540,6 +1554,183 @@ public sealed class AgentSessionManager : IAsyncDisposable
         _registry?.Dispose();
     }
 
+    public async Task<AgentCanvasHistoryResult> GetCanvasHistoryAsync(AgentCanvasHistoryRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        if (request.SessionId == Guid.Empty)
+            throw new BackendException("invalid-payload", "A valid agent session ID is required.");
+        return await WithProjectAsync(
+            normalized,
+            project => project.GetAgentCanvasHistory(request.SessionId, request.TurnId, request.Limit),
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<AgentCanvasUndoTurnResult> UndoCanvasTurnAsync(
+        AgentCanvasUndoTurnRequest request,
+        Action<string, string>? onProjectEvent = null,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        if (request.SessionId == Guid.Empty || request.TurnId == Guid.Empty)
+            throw new BackendException("invalid-payload", "A valid session ID and turn ID are required.");
+        AgentCanvasUndoTurnResult result = await WithProjectAsync(
+            normalized,
+            project => project.UndoAgentCanvasTurn(request.SessionId, request.TurnId, request.ForceIfModified),
+            ct).ConfigureAwait(false);
+        onProjectEvent?.Invoke("canvas.saved", normalized);
+        return result;
+    }
+
+    internal bool GetMcpEnabled() => _registry?.GetMcpEnabled() ?? _mcpAuth?.Enabled ?? true;
+
+    internal bool SetMcpEnabled(bool enabled)
+    {
+        bool saved = _registry?.SetMcpEnabled(enabled) ?? enabled;
+        _mcpAuth?.SetEnabled(saved);
+        if (!saved)
+            _ = ResetAllRuntimesAsync();
+        return saved;
+    }
+
+    internal async Task ResetAllRuntimesAsync()
+    {
+        foreach (ActiveSessionState state in _sessions.Values)
+            await state.ResetRuntimeAsync().ConfigureAwait(false);
+    }
+
+    internal Task<T> WithProjectDirectAsync<T>(string manifestPath, Func<ProjectStore, T> action, CancellationToken ct) =>
+        WithProjectAsync(NormalizeManifestPath(manifestPath), action, ct);
+
+    internal Task<AgentSession?> GetSessionDirectAsync(string manifestPath, Guid sessionId, CancellationToken ct) =>
+        WithProjectAsync(NormalizeManifestPath(manifestPath), project => project.GetAgentSession(sessionId), ct);
+
+    internal Guid GetActiveTurnIdOrFallback(string manifestPath, Guid sessionId)
+    {
+        var key = new SessionKey(NormalizeManifestPath(manifestPath), sessionId);
+        if (_sessions.TryGetValue(key, out ActiveSessionState? state) && state.ActiveTurnId is Guid tid && tid != Guid.Empty)
+            return tid;
+        return sessionId;
+    }
+
+    internal void RecordMcpStreamEvent(string manifestPath, Guid sessionId, AgentStreamEvent evt)
+    {
+        string normalized = NormalizeManifestPath(manifestPath);
+        var key = new SessionKey(normalized, sessionId);
+        ActiveSessionState state = _sessions.GetOrAdd(key, _ => new ActiveSessionState(sessionId, normalized));
+        state.RecordAndCollectEvent(evt, force: true);
+    }
+
+    internal async Task<AcpPermissionReply> RequestMcpPermissionAsync(
+        string manifestPath,
+        Guid sessionId,
+        Guid turnId,
+        AgentPermissionRequestInfo info,
+        CancellationToken ct)
+    {
+        string normalized = NormalizeManifestPath(manifestPath);
+        var key = new SessionKey(normalized, sessionId);
+        ActiveSessionState state = _sessions.GetOrAdd(key, _ => new ActiveSessionState(sessionId, normalized));
+        state.RecordAndCollectEvent(new AgentStreamEvent(
+            0, sessionId, turnId, AgentEventKind.PermissionRequest, DateTimeOffset.UtcNow, Permission: info), force: true);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
+        AcpPermissionReply reply = await state.HandleMcpPermissionRequestAsync(info, timeoutCts.Token).ConfigureAwait(false);
+        if (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested && reply.Decision == AgentPermissionDecision.Deny)
+        {
+            state.RecordAndCollectEvent(new AgentStreamEvent(
+                0, sessionId, turnId, AgentEventKind.Status, DateTimeOffset.UtcNow,
+                DeltaText: "permission_timeout",
+                Permission: info,
+                StopReason: "timeout"), force: true);
+        }
+        return reply;
+    }
+
+    public static (string? ExecutablePath, string[] PrefixArgs) ResolveMcpServerBinary()
+    {
+        string baseDir = AppContext.BaseDirectory;
+        string exeCandidate = Path.Combine(baseDir, "Apeiform.Mcp.exe");
+        if (File.Exists(exeCandidate))
+            return (exeCandidate, []);
+        string dllCandidate = Path.Combine(baseDir, "Apeiform.Mcp.dll");
+        if (File.Exists(dllCandidate))
+            return ("dotnet", [dllCandidate]);
+        // Dev fallback: check sibling src/Apeiform.Mcp/bin/{Debug|Release}/net10.0/
+        try
+        {
+            DirectoryInfo? dir = new DirectoryInfo(baseDir);
+            for (int depth = 0; depth < 6 && dir is not null; depth++, dir = dir.Parent)
+            {
+                string srcMcp = Path.Combine(dir.FullName, "src", "Apeiform.Mcp", "bin");
+                if (!Directory.Exists(srcMcp)) continue;
+                foreach (string cfg in new[] { "Debug", "Release" })
+                {
+                    string devExe = Path.Combine(srcMcp, cfg, "net10.0", "Apeiform.Mcp.exe");
+                    if (File.Exists(devExe)) return (devExe, []);
+                    string devDll = Path.Combine(srcMcp, cfg, "net10.0", "Apeiform.Mcp.dll");
+                    if (File.Exists(devDll)) return ("dotnet", [devDll]);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return (null, []);
+    }
+
+    public static McpChannelSupportInfo[] BuildChannelMcpSupportMatrix() =>
+    [
+        new("codex", "ChatGPT / Codex", Supported: true, Transport: "stdio (app-server)", StatusLabel: "已实测支持",
+            Note: "通过官方 codex app-server 原生注入本机 stdio MCP，令牌仅经内存环境变量传递（零命令行/磁盘明文），完整支持 Plan/Ask/Auto-Safe 与实时工具卡。"),
+        new("opencode", "OpenCode", Supported: false, Transport: "ACP v1 (协议层预留)", StatusLabel: "协议层/待登录验证",
+            Note: "OpenCode ACP v1 握手仅广告 HTTP/SSE MCP 能力且本机尚未登录凭证（opencode auth login），当前仅协议层预留。"),
+        new("t3-code", "T3 Code", Supported: false, Transport: "官方 t3 CLI v0.1.18", StatusLabel: "暂不支持会话注入",
+            Note: "T3 Code 官方 CLI 未提供每会话 stdio MCP 注入参数，且无远端回合中断接口。"),
+        new("antigravity", "Antigravity", Supported: false, Transport: "经 T3 Code 官方 provider", StatusLabel: "暂不支持会话注入",
+            Note: "经 T3 Code 官方 provider 触达，继承 T3 CLI 限制（无每会话 stdio MCP 注入、无远端中断）。"),
+        new("dsh", "DSH (DeepSeek Harness)", Supported: false, Transport: "headless CLI (私有沙箱)", StatusLabel: "不支持（私有沙箱）",
+            Note: "DSH headless 运行于私有沙箱，不提供 Apeiform 权限回调与每会话 Apeiform MCP 注入。"),
+        new("claude", "Claude Code", Supported: false, Transport: "未接入", StatusLabel: "未订阅 / 未实现",
+            Note: "本机未订阅 Claude Code，适配器未实现。"),
+    ];
+
+    private async Task<McpLaunchBinding?> TryBuildMcpBindingAsync(
+        IAgentAdapter adapter,
+        string manifestPath,
+        Guid sessionId,
+        string permissionMode,
+        CancellationToken ct)
+    {
+        if (_mcpAuth is null || !_mcpAuth.Enabled || string.IsNullOrWhiteSpace(_dataDirectory))
+            return null;
+        if (adapter.Kind != AgentProviderKind.CodexAppServer)
+            return null;
+
+        (string? exe, string[] prefixArgs) = ResolveMcpServerBinary();
+        if (string.IsNullOrWhiteSpace(exe))
+            return null;
+
+        (string projectName, Guid? canvasId) = await WithProjectAsync(manifestPath, project =>
+        {
+            ProjectSnapshot snap = project.GetSnapshot();
+            AgentSession? sess = project.GetAgentSession(sessionId);
+            return (snap.Name, sess?.CanvasId ?? snap.Canvases.FirstOrDefault()?.CanvasId);
+        }, ct).ConfigureAwait(false);
+
+        _mcpAuth.RevokeSessionGrants(sessionId);
+        (_, string compositeToken) = _mcpAuth.IssueGrant(manifestPath, projectName, sessionId, adapter.ProviderId, canvasId, permissionMode);
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["APEIFORM_MCP_TOKEN"] = compositeToken,
+            ["APEIFORM_MCP_DATA_DIR"] = _dataDirectory,
+        };
+        return new McpLaunchBinding("apeiform", exe, prefixArgs, env);
+    }
+
     private CancellationTokenSource CreateTurnCancellation(CancellationToken lifetimeToken)
     {
         lock (_disposeLock)
@@ -1614,12 +1805,14 @@ public sealed class AgentSessionManager : IAsyncDisposable
                     if (state.Runtime is null || !state.Runtime.IsRunning || modelMismatch)
                     {
                         await state.ResetRuntimeAsync().ConfigureAwait(false);
+                        McpLaunchBinding? mcpBinding = await TryBuildMcpBindingAsync(
+                            adapter, manifestPath, sessionId, permissionMode, turnCts.Token).ConfigureAwait(false);
                         IAgentRuntimeSession runtime = await adapter.OpenSessionAsync(
                             projectRoot,
                             modelId,
                             state.HandleStreamEventAsync,
                             state.HandlePermissionRequestAsync,
-                            new AgentSessionOpenOptions(externalSessionId, permissionMode, accountId, GetConfirmedModels(adapter.ProviderId)),
+                            new AgentSessionOpenOptions(externalSessionId, permissionMode, accountId, GetConfirmedModels(adapter.ProviderId), mcpBinding),
                             turnCts.Token).ConfigureAwait(false);
 
                         // Guard against DisposeAsync racing with handshake: never orphan a newly spawned subprocess.
@@ -2235,6 +2428,34 @@ public sealed class AgentSessionManager : IAsyncDisposable
             lock (_sync)
             {
                 if (_disposed || !_acceptingRuntimeEvents || _activeTurnId is null)
+                    return new AcpPermissionReply(AgentPermissionDecision.Deny);
+                _pendingPermissions[info.RequestId] = pending;
+            }
+
+            try
+            {
+                using CancellationTokenRegistration reg = ct.Register(() => tcs.TrySetResult(new AcpPermissionReply(AgentPermissionDecision.Deny)));
+                return await tcs.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_sync)
+                {
+                    if (_pendingPermissions.TryGetValue(info.RequestId, out PendingPermission? current) && ReferenceEquals(current, pending))
+                        _pendingPermissions.Remove(info.RequestId);
+                }
+            }
+        }
+
+        internal async Task<AcpPermissionReply> HandleMcpPermissionRequestAsync(AgentPermissionRequestInfo info, CancellationToken ct)
+        {
+            Guid ownerSessionId = info.SessionId != Guid.Empty ? info.SessionId : sessionId;
+            var tcs = new TaskCompletionSource<AcpPermissionReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = new PendingPermission(manifestPath, ownerSessionId, info.ArgumentsSha256, info.Options ?? [], tcs);
+
+            lock (_sync)
+            {
+                if (_disposed)
                     return new AcpPermissionReply(AgentPermissionDecision.Deny);
                 _pendingPermissions[info.RequestId] = pending;
             }

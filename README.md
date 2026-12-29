@@ -1,6 +1,6 @@
 # Apeiform
 
-Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流、内嵌式本机 Agent 会话窗口，以及模块化建模资产清单（Manifest）与生产阶段工作流节点。`v0.6.6` 在 `v0.6.5` 之上交付 **设置中心分类重构、统一 SQLite Agent 渠道注册表、四渠道向导接入与对话框底部切换器**：将设置重构为左栏五分类设置中心（通用、本地 Agent 渠道、生成渠道/API、存储与路径、关于与更新），主操作界面与会话面板保持极简（渠道增删启停更新统一收拢至设置页）；新增应用级 SQLite WAL 渠道注册表（`agent-registry.sqlite` Schema v4，无损迁移既有 Codex 为 `ChatGPT / Codex`，仅持久化不可变账号 ID 不落盘邮箱/显示名，支持经 Desktop 原生票据确认的账号绑定冷启动目录模型，保留 `OpenCode`/`Claude Code` 诚实状态标注，项目库无损升级 Schema v9 记录逐条消息的渠道/模型归属及按 `(session_id, channel_id)` 保存外部续接锚点）；新增五步渠道添加向导并接入 **T3 Code**（官方 `t3` CLI 与本地 3773 桌面服务、真实验证 `usage limits` 与已观测模型、无远端中断时诚实禁用停止并单独呈现等待交互状态）、**Antigravity**（独立渠道呈现与 SamediH/21 账号选择，底层严格经 T3 Code 官方 provider 触达，不碰私有协议、不读凭证文件）、**DSH (DeepSeek Harness)**（headless CLI 零额度发现 12 模型与 `--patch` overlay 切换、Plan 走真只读、Ask 诚实标注私有策略、非零退出标 partial/error 并容错内部 `pwsh` 异常）及 **ChatGPT / Codex**（官方 `codex app-server` + 三态权限门控）；新增白名单化官方组件版本检测与 Desktop 原生一次性确认票据安装/更新流程（支持干跑演练）；会话输入框下方新增紧凑渠道/模型/权限模式切换栏（严格 fail-closed 校验），仅列设置中已启用渠道，切换立即生效于新回合且历史保留渠道标注。
+Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布、节点编排、分画布任务队列、图片工具、三维资产检视转换、基于 LGPL FFmpeg 的音视频处理工作流、内嵌式本机 Agent 会话窗口，以及模块化建模资产清单（Manifest）与生产阶段工作流节点。`v0.6.7` 在 `v0.6.6` 之上交付 **Apeiform 本机 MCP 服务器与画布操控**：新增独立本机 stdio MCP 服务 `Apeiform.Mcp`（标准 MCP JSON-RPC 2.0，仅本机 stdio 传输、0 开放网络端口），暴露 14 个 `apeiform_*` 工具覆盖画布与节点读写/增删改、连线增删、Manifest 读写、生产阶段与确认门只读查询、工作流模板实例化及任务队列查询，含严格 Schema 校验、参数注入防护、存储层统一路径穿越/NTFS ADS/`.apeiform/*`/`outputs/*` 防护与会话+画布级累计删除预算防护（撤销不重置）；建立正式 Agent 四元组授权（`project + session + channel + canvas`，内存短期令牌、恒定时间 HMAC-SHA256 与 256 槽滑窗防重放、令牌绝不入日志/命令行/磁盘明文，跨项目/跨渠道/跨画布冒用一律拒绝；确认门审批仅限桌面 UI，Agent 修改已确认 Manifest 条目强制转待确认）；实现与 `Plan / Ask / Auto-Safe` 对齐的画布操控权限分级（Auto-Safe 默认放行画布内建/改节点、连线、填参、模板实例化并单事务原子留痕、支持一键撤销本回合画布改动并仅还原本回合涉及的 Manifest 清单（作用域恢复，不触碰其他清单；更早回合被强制撤销后，后续回合快照标记失效并禁止链式回滚）且追加式保留审计历史，删除已有用户节点与改已确认条目仍走权限卡并在提交事务内重校验；Plan 只读不落画布；Ask 严格逐批确认不提供跨批放行）；会话面板联动展示 MCP 工具卡与改动摘要、实时刷新并高亮画布新/改节点及一键撤销入口，主界面保持极简，MCP 开关与授权管理收纳于「设置 → 本地 Agent 渠道」；以 `ChatGPT / Codex`（`codex app-server`）完成端到端真实工作流搭建与撤销验证，其余渠道按实际能力诚实标注。
 
 ## 安装和使用
 
@@ -26,9 +26,9 @@ Apeiform 是面向本地项目的 Windows 独立创作工作站，提供画布�
 
 自定义 JSON API 支持请求模板、模型查询、异步任务和结果字段映射。渠道服务负责计费。统计只汇总服务明确报告或配置定价可计算的金额，未知项单独显示。OpenAI 图片预设和 Comfy API v2 尚待实际远端账户验收。
 
-## 本机 Agent 会话与设置中心
+## 本机 Agent 会话、MCP 画布操控与设置中心
 
-点击顶栏「设置」进入五分类设置中心，在「本地 Agent 渠道」通过五步向导（检测 → 组件 → 登录引导 → 验证 → 完成）添加、启停、设默认或更新本机渠道：`T3 Code`（官方 `t3` CLI / 桌面版 3773 端口）、`Antigravity`（独立渠道呈现与 SamediH/21 账号选择，底层经 T3 Code 官方 provider 触达）、`DSH (DeepSeek Harness)`（headless CLI，零额度读取 12 模型并以 `--patch` overlay 切换）、`ChatGPT / Codex`（官方 `codex app-server`，支持 Plan / Ask / Auto-Safe 权限门控），并保留 `OpenCode`（待 `opencode auth login`）与 `Claude Code`（未订阅/未接入）的诚实状态标注。点击顶栏「Agent 会话」或按 `Ctrl+Shift+A` 打开极简侧栏，在输入框下方直接切换已启用渠道、模型与权限模式（即时生效于新回合，历史保留逐条渠道标注）；未启用任何渠道时提供一键跳转设置页入口。Apeiform 绝不存储、不读取任何 Agent 凭证文件，组件安装/更新严格走官方白名单命令与执行前确认弹窗。
+点击顶栏「设置」进入五分类设置中心，在「本地 Agent 渠道」通过五步向导（检测 → 组件 → 登录引导 → 验证 → 完成）管理本机渠道并在同页控制「Apeiform 本机 MCP 服务器与项目授权」（总开关、仅本机 stdio / 0 网络端口状态、各渠道 MCP 支持矩阵及活跃短期令牌撤销）：`ChatGPT / Codex`（官方 `codex app-server`，已端到端验证通过本机 stdio MCP 搭建画布工作流、三态权限门控与一键撤销）、`T3 Code`（官方 `t3` CLI / 桌面版 3773 端口，无远端中断，MCP 注入待后续接入）、`Antigravity`（底层经 T3 Code 官方 provider 触达，能力边界与 T3 一致）、`DSH (DeepSeek Harness)`（headless CLI 私有沙箱，不接入 Apeiform MCP），并保留 `OpenCode`（待 `opencode auth login`）与 `Claude Code`（未订阅/未接入）的诚实状态标注。点击顶栏「Agent 会话」或按 `Ctrl+Shift+A` 打开极简侧栏，Agent 通过 MCP 操控画布时实时显示工具卡、改动摘要并高亮新节点，回合结束后支持节点定位与一键撤销本回合全部画布改动；确认门审批仅允许用户在桌面端操作。Apeiform 绝不存储、不读取任何 Agent 凭证文件，组件安装/更新严格走官方白名单命令与执行前确认弹窗。
 
 ## 运行环境
 
