@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.6.3
+
+- 新增 **Agent 会话面板 UI（独立可展开/收起侧栏窗口）**：
+  - **面板开关、让位布局与宽度记忆**：在顶栏与画布右侧工具条新增 Agent 会话入口按钮（支持 `Ctrl+Shift+A` 快捷键与运行脉冲点/待审批角标）；展开时主工作区自动让位（不遮挡画布工具栏、节点编辑与资产/任务面板），支持左边缘拖拽调节宽度（`340px–720px`）并持久化到 `Preferences`（[Preferences.cs](src/Apeiform.Desktop/Preferences.cs)）；全部样式严格使用 `v0.6.2` 设计系统令牌（含 `--agent-*` 语义令牌，零硬编码色值/阴影/圆角）。
+  - **本机 Agent 渠道探测与诚实状态呈现**：对接 `agents.providers` 与 `agents.models`（[MainWindow.Bridge.cs](src/Apeiform.Desktop/MainWindow.Bridge.cs)、[agent-pane.mjs](src/Apeiform.Desktop/Web/agent-pane.mjs)），如实呈现本机 `opencode` / `codex` / `claude` 的零额度探测结果（未安装 / 未登录 / 待确认登录 / 可用 / 执行未实现）；对 `opencode` 未登录/未知态提供终端 `opencode auth login` 一键复制引导，对 `codex` / `claude` 明确标注「执行适配器未实现，下一阶段接入」并禁止发起回合；模型列表支持超时降级提示；权限模式如实呈现当前后台唯一支持的「每次询问 · 默认拒绝」（不伪造未生效的 `Plan` / `Auto-Safe` 选项）。
+  - **项目级多会话管理（SQLite 恢复）**：支持新建、切换、内联重命名（新增最小后端接口 `agents.sessions.rename`：[Agents.cs](src/Apeiform.Contracts/Agents.cs)、[ProjectAgents.cs](src/Apeiform.Storage/ProjectAgents.cs)、[AgentSessionManager.cs](src/Apeiform.Backend/Agents/AgentSessionManager.cs)、[ServiceState.cs](src/Apeiform.Backend/ServiceState.cs)）与带二次确认弹窗的删除会话，历史消息持久化至项目 SQLite 并在重启后自动恢复。
+  - **安全消息流、思考/计划/工具调用卡片与停止回合**：新增纯 DOM 零 `innerHTML` Markdown 渲染器（[markdown-safe.mjs](src/Apeiform.Desktop/Web/markdown-safe.mjs)），支持代码块（含一键复制）、标题、列表、引用、加粗/斜体/行内代码，所有原始 HTML 标签按纯文本转义并拦截 `javascript:`/`data:` 等非 HTTP(S) 链接；支持轮询 `agents.sessions.events` 流式输出、可折叠思考过程块、执行计划卡片（扩展 ACP `session/update` `plan` 事件解析：[AcpClient.cs](src/Apeiform.Backend/Agents/AcpClient.cs)）、可折叠工具调用卡片、错误/超时提示与一键重试，以及停止回合按钮（`agents.sessions.cancel`）。
+  - **权限审批卡（防重放与超时默认拒绝）**：工具执行前在输入区上方置顶弹出权限请求卡，展示工具名、风险徽标、参数摘要、请求号与 `ArgumentsSha256` 摘要及倒计时；批准/拒绝通过 `agents.sessions.permission` 回传请求号与参数哈希，前端与后端双重防重复提交；超时（后端 `permission_timeout` 事件或本地倒计时到期）自动锁定为「已超时 · 默认拒绝」。
+  - **画布选中节点上下文附带**：支持一键附带当前画布选中节点摘要（节点类型/标题/关键参数截断至安全上限，脱敏且不包含凭证），发送前可逐条移除，发送后在用户消息气泡中持久展示并注入本轮 Agent 提示词上下文。
+- **本阶段遗留与未验证项（如实记录）**：
+  - 本机 `opencode` 处于零凭证未登录状态，**尚未完成真实模型对话的端到端（E2E）回合验证**（已验证 UI 渲染、桥接编译、零额度探测、错误/超时降级、安全 Markdown XSS 防护及合成流/工具卡/权限卡渲染）。
+  - `codex`（`codex app-server`）与 `claude`（`stream-json`）执行适配器、`Apeiform.Mcp` 工具桥、真正生效的 `Plan` / `Auto-Safe` 权限策略及 Blender 5.2 拼装工作流顺延至后续小阶段。
+  - 连线悬停高亮与独立 `.ico` 图标为既有已知遗留，不在本阶段范围内。
+
 ## v0.6.2
 
 - 完成 **UI 设计系统与全局视觉重构（深色唯一主题「静默精密的暗房工作台」）**：

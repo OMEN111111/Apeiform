@@ -626,7 +626,8 @@ public sealed class AcpClient : IAsyncDisposable
         }
 
         (Guid sessionId, Guid turnId) = GetTurnContext();
-        var permInfo = new AgentPermissionRequestInfo(requestId, sessionId, toolName, title, argsJson, argumentsSha256, [.. options]);
+        DateTimeOffset expiresAt = DateTimeOffset.UtcNow + _options.EffectivePermissionTimeout;
+        var permInfo = new AgentPermissionRequestInfo(requestId, sessionId, toolName, title, argsJson, argumentsSha256, [.. options], expiresAt);
         await EmitEventAsync(new AgentStreamEvent(
             Interlocked.Increment(ref _nextEventSeq),
             sessionId,
@@ -635,24 +636,42 @@ public sealed class AcpClient : IAsyncDisposable
             DateTimeOffset.UtcNow,
             Permission: permInfo)).ConfigureAwait(false);
 
-        // Default-deny policy: deny if no handler is registered, hash mismatches, or on timeout/error.
+        // Default-deny policy: deny if no handler is registered, invalid enum, hash mismatches, or on timeout/error.
         AcpPermissionReply reply = new(AgentPermissionDecision.Deny);
+        bool timedOut = false;
         if (_onPermission is not null)
         {
             using var permCts = new CancellationTokenSource(_options.EffectivePermissionTimeout);
             try
             {
                 AcpPermissionReply candidate = await _onPermission(permInfo, permCts.Token).ConfigureAwait(false);
-                if (candidate.Decision == AgentPermissionDecision.Deny ||
-                    string.Equals(candidate.ArgumentsSha256, argumentsSha256, StringComparison.OrdinalIgnoreCase))
+                if (permCts.IsCancellationRequested && candidate.Decision == AgentPermissionDecision.Deny)
+                    timedOut = true;
+                if (Enum.IsDefined(candidate.Decision) &&
+                    (candidate.Decision == AgentPermissionDecision.Deny ||
+                     string.Equals(candidate.ArgumentsSha256, argumentsSha256, StringComparison.OrdinalIgnoreCase)))
                 {
                     reply = candidate;
                 }
             }
             catch (Exception)
             {
+                timedOut = permCts.IsCancellationRequested;
                 reply = new(AgentPermissionDecision.Deny);
             }
+        }
+
+        if (timedOut)
+        {
+            await EmitEventAsync(new AgentStreamEvent(
+                Interlocked.Increment(ref _nextEventSeq),
+                sessionId,
+                turnId,
+                AgentEventKind.Status,
+                DateTimeOffset.UtcNow,
+                DeltaText: "permission_timeout",
+                Permission: permInfo,
+                StopReason: "timeout")).ConfigureAwait(false);
         }
 
         object outcome = BuildPermissionOutcome(reply, options);
@@ -663,10 +682,20 @@ public sealed class AcpClient : IAsyncDisposable
         catch (Exception) { }
     }
 
-    private static object BuildPermissionOutcome(AcpPermissionReply reply, List<AgentPermissionOption> options)
+    internal static object BuildPermissionOutcome(AcpPermissionReply reply, IReadOnlyList<AgentPermissionOption> options)
     {
         if (reply.Decision == AgentPermissionDecision.Deny)
         {
+            if (!string.IsNullOrWhiteSpace(reply.OptionId))
+            {
+                AgentPermissionOption? explicitReject = options.FirstOrDefault(o =>
+                    string.Equals(o.OptionId, reply.OptionId, StringComparison.Ordinal) &&
+                    (string.Equals(o.Kind, "reject_once", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(o.Kind, "reject_always", StringComparison.OrdinalIgnoreCase)));
+                if (explicitReject is not null)
+                    return new { outcome = "selected", optionId = explicitReject.OptionId };
+            }
+
             string? rejectId = options.FirstOrDefault(o =>
                     string.Equals(o.Kind, "reject_once", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(o.Kind, "reject_always", StringComparison.OrdinalIgnoreCase))
@@ -676,20 +705,33 @@ public sealed class AcpClient : IAsyncDisposable
                 : new { outcome = "cancelled" };
         }
 
-        if (!string.IsNullOrWhiteSpace(reply.OptionId) &&
-            options.Any(o => string.Equals(o.OptionId, reply.OptionId, StringComparison.Ordinal)))
+        // Strict duration binding: AllowOnce MUST only match kind == "allow_once",
+        // AllowForSession MUST only match kind == "allow_always". Unknown enum values ALWAYS cancel.
+        string? requiredKind = reply.Decision switch
         {
-            return new { outcome = "selected", optionId = reply.OptionId };
+            AgentPermissionDecision.AllowOnce => "allow_once",
+            AgentPermissionDecision.AllowForSession => "allow_always",
+            _ => null,
+        };
+        if (requiredKind is null)
+            return new { outcome = "cancelled" };
+
+        if (!string.IsNullOrWhiteSpace(reply.OptionId))
+        {
+            AgentPermissionOption? explicitMatch = options.FirstOrDefault(o =>
+                string.Equals(o.OptionId, reply.OptionId, StringComparison.Ordinal) &&
+                string.Equals(o.Kind, requiredKind, StringComparison.OrdinalIgnoreCase));
+            return explicitMatch is not null
+                ? new { outcome = "selected", optionId = explicitMatch.OptionId }
+                : new { outcome = "cancelled" };
         }
 
-        string preferredKind = reply.Decision == AgentPermissionDecision.AllowForSession ? "allow_always" : "allow_once";
-        string? allowId = options.FirstOrDefault(o => string.Equals(o.Kind, preferredKind, StringComparison.OrdinalIgnoreCase))?.OptionId
-            ?? options.FirstOrDefault(o =>
-                string.Equals(o.Kind, "allow_once", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(o.Kind, "allow_always", StringComparison.OrdinalIgnoreCase))?.OptionId;
+        string? matchedId = options
+            .FirstOrDefault(o => string.Equals(o.Kind, requiredKind, StringComparison.OrdinalIgnoreCase))
+            ?.OptionId;
 
-        return allowId is not null
-            ? new { outcome = "selected", optionId = allowId }
+        return matchedId is not null
+            ? new { outcome = "selected", optionId = matchedId }
             : new { outcome = "cancelled" };
     }
 
@@ -721,6 +763,7 @@ public sealed class AcpClient : IAsyncDisposable
                 now,
                 ToolCall: ParseToolCall(update)),
             "tool_call_update" => CreateToolUpdateEvent(sessionId, turnId, now, update),
+            "plan" => CreatePlanEvent(sessionId, turnId, now, update),
             _ => new AgentStreamEvent(
                 Interlocked.Increment(ref _nextEventSeq),
                 sessionId,
@@ -748,6 +791,34 @@ public sealed class AcpClient : IAsyncDisposable
             ? AgentEventKind.ToolCallResult
             : AgentEventKind.ToolCallUpdate;
         return new AgentStreamEvent(Interlocked.Increment(ref _nextEventSeq), sessionId, turnId, kind, now, ToolCall: info);
+    }
+
+    private AgentStreamEvent? CreatePlanEvent(Guid sessionId, Guid turnId, DateTimeOffset now, JsonElement update)
+    {
+        if (!update.TryGetProperty("entries", out JsonElement entriesEl) || entriesEl.ValueKind != JsonValueKind.Array)
+            return null;
+        var entries = new List<AgentPlanEntry>();
+        foreach (JsonElement item in entriesEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+            string? content = TryGetString(item, "content") ?? TryGetString(item, "title");
+            if (string.IsNullOrWhiteSpace(content))
+                continue;
+            string cleanContent = AgentProcessLauncher.RedactSecrets(content.Trim());
+            string? status = TryGetString(item, "status");
+            string? priority = TryGetString(item, "priority");
+            entries.Add(new AgentPlanEntry(cleanContent, status, priority));
+        }
+        if (entries.Count == 0)
+            return null;
+        return new AgentStreamEvent(
+            Interlocked.Increment(ref _nextEventSeq),
+            sessionId,
+            turnId,
+            AgentEventKind.Plan,
+            now,
+            Plan: [.. entries]);
     }
 
     private static AgentToolCallInfo ParseToolCall(JsonElement update)

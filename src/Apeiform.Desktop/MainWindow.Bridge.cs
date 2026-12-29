@@ -242,6 +242,28 @@ internal sealed partial class MainWindow
                 return await CanvasCommand<CanvasPauseRequest, CanvasTaskQueue>(call, request => request.ManifestPath);
             case "tasks.costSummary":
                 return await CanvasCommand<OpenProjectRequest, TaskCostSummary[]>(call, request => request.ManifestPath);
+            case "agents.providers":
+                return await BackendCall<AgentProviderInfo[]>(call.Method);
+            case "agents.models":
+                return await BackendCall<AgentModelListResult>(call.Method, Payload<AgentListModelsRequest>(call));
+            case "agents.sessions.list":
+                return await CanvasCommand<AgentListSessionsRequest, AgentSession[]>(call, request => request.ManifestPath);
+            case "agents.sessions.create":
+                return await CanvasCommand<AgentCreateSessionRequest, AgentSession>(call, request => request.ManifestPath);
+            case "agents.sessions.rename":
+                return await CanvasCommand<AgentRenameSessionRequest, AgentSession>(call, request => request.ManifestPath);
+            case "agents.sessions.history":
+                return await CanvasCommand<AgentSessionHistoryRequest, AgentSessionHistory>(call, request => request.ManifestPath);
+            case "agents.sessions.delete":
+                return await CanvasCommand<AgentDeleteSessionRequest, bool>(call, request => request.ManifestPath);
+            case "agents.sessions.send":
+                return await CanvasCommand<AgentSendPromptRequest, AgentSendPromptResult>(call, request => request.ManifestPath);
+            case "agents.sessions.cancel":
+                return await CanvasCommand<AgentCancelTurnRequest, bool>(call, request => request.ManifestPath);
+            case "agents.sessions.events":
+                return await CanvasCommand<AgentPollEventsRequest, AgentEventBatch>(call, request => request.ManifestPath);
+            case "agents.sessions.permission":
+                return await CanvasCommand<AgentPermissionDecisionRequest, bool>(call, request => request.ManifestPath);
             case "service.status":
                 return await BackendCall<ServiceStatus>(call.Method);
             default:

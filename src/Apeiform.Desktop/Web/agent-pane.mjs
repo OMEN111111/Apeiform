@@ -1,0 +1,1797 @@
+import { renderSafeMarkdown } from './markdown-safe.mjs';
+
+const MIN_PANEL_WIDTH = 340;
+const MAX_PANEL_WIDTH = 720;
+const DEFAULT_PANEL_WIDTH = 420;
+const POLL_INTERVAL_MS = 150;
+const MAX_ATTACHED_NODES = 12;
+const MAX_KIND_CHARS = 40;
+const MAX_TITLE_CHARS = 80;
+const MAX_SUMMARY_CHARS = 300;
+const MAX_CONTEXT_JSON_BYTES = 8000;
+const MAX_TOOL_PREVIEW_CHARS = 1200;
+const DEFAULT_PERMISSION_TIMEOUT_MS = 120000;
+const HISTORY_RECONCILE_RETRIES = 3;
+const HISTORY_RECONCILE_DELAY_MS = 120;
+const utf8Encoder = new TextEncoder();
+
+const CONFIRMED_PERMISSION_REJECT_CODES = new Set([
+  'permission-hash-mismatch',
+  'permission-session-mismatch',
+  'permission-project-mismatch',
+  'permission-option-mismatch',
+  'invalid-permission-decision',
+  'invalid-payload',
+  'access_denied',
+]);
+
+const UNKNOWN_PERMISSION_OUTCOME_CODES = new Set([
+  'outcome-unknown',
+  'service-disconnected',
+  'service-unavailable',
+  'service-start-failed',
+  'local_io',
+]);
+
+const HIGH_RISK_PATTERN = /(?:^|[\W_])(exec|execute|eval|python|shell|bash|powershell|cmd|run_script|delete|remove|rm|unlink|write_file)(?:$|[\W_])/i;
+const WRITE_RISK_PATTERN = /(?:^|[\W_])(write|create|update|edit|modify|patch|place|bind|import|export|save)(?:$|[\W_])/i;
+
+function truncateText(value, maxChars) {
+  const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+
+function redactLocalText(value) {
+  return String(value ?? '')
+    .replace(/Bearer\s+[A-Za-z0-9._\-~+/=]+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9_\-]{12,}|AIza[0-9A-Za-z_\-]{20,})\b/g, '[redacted]')
+    .replace(/(api[_-]?key|token|secret|authorization)\s*[:=]\s*[^\s,;"']+/gi, '$1=[redacted]');
+}
+
+function formatJsonPreview(raw) {
+  if (raw == null || raw === '') return '';
+  let text = typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2);
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    text = JSON.stringify(parsed, null, 2);
+  } catch {
+    // Keep raw text if not valid JSON
+  }
+  text = redactLocalText(text);
+  if (text.length > MAX_TOOL_PREVIEW_CHARS) {
+    return `${text.slice(0, MAX_TOOL_PREVIEW_CHARS)}\n… (+${text.length - MAX_TOOL_PREVIEW_CHARS} chars)`;
+  }
+  return text;
+}
+
+function inferToolRisk(toolName, title) {
+  const combined = `${toolName ?? ''} ${title ?? ''}`;
+  if (HIGH_RISK_PATTERN.test(combined)) return 'L3';
+  if (WRITE_RISK_PATTERN.test(combined)) return 'L1';
+  return 'L0';
+}
+
+function formatCountdown(msRemaining) {
+  const secs = Math.max(0, Math.ceil(msRemaining / 1000));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
+}
+
+export function extractNodeContext(node, assetsById, text) {
+  if (!node || !node.id) return null;
+  const kind = node.kind || 'node';
+  const asset = node.assetId ? assetsById?.get(node.assetId) : null;
+  let title = truncateText(node.title || '', MAX_TITLE_CHARS);
+  let summary = '';
+
+  if (kind === 'text') {
+    const role = node.textRole || 'normal';
+    if (!title) title = text('node-text');
+    const rolePrefix = role !== 'normal' ? `[${role}] ` : '';
+    summary = truncateText(`${rolePrefix}${node.text || ''}`, MAX_SUMMARY_CHARS);
+  } else if (kind === 'asset' || kind === 'task-output') {
+    const assetName = asset?.name || '';
+    if (!title) title = truncateText(assetName || text(`node-${kind}`), MAX_TITLE_CHARS);
+    const parts = [];
+    if (asset?.kind) parts.push(`type=${asset.kind}`);
+    if (assetName) parts.push(`file=${truncateText(assetName, 60)}`);
+    if (asset?.relativePath) parts.push(`path=${truncateText(asset.relativePath, 100)}`);
+    if (node.outputStatus) parts.push(`status=${node.outputStatus}`);
+    summary = truncateText(parts.join(', '), MAX_SUMMARY_CHARS);
+  } else if (kind === 'generator') {
+    const g = node.generator || {};
+    const cat = g.category || 'image';
+    if (!title) title = text(`generator-${cat}`);
+    const parts = [`category=${cat}`];
+    if (g.channel) parts.push(`channel=${g.channel}`);
+    if (g.model) parts.push(`model=${truncateText(g.model, 60)}`);
+    if (g.count != null) parts.push(`count=${g.count}`);
+    if (g.parameters) parts.push(`params=${truncateText(g.parameters, 140)}`);
+    summary = truncateText(parts.join(', '), MAX_SUMMARY_CHARS);
+  } else if (kind === 'multiview') {
+    if (!title) title = text('node-multiview');
+    const filled = (node.multiView?.slots ?? []).filter((s) => s?.assetId).map((s) => s.view);
+    summary = truncateText(`slots=${filled.length}/10 (${filled.join(', ')})`, MAX_SUMMARY_CHARS);
+  } else if (kind === 'keyframe-pair') {
+    if (!title) title = text('node-keyframe-pair');
+    const kf = node.keyframes || {};
+    const filled = [kf.firstAssetId ? 'first' : null, kf.lastAssetId ? 'last' : null].filter(Boolean);
+    summary = `keyframes=${filled.join(', ') || 'empty'}`;
+  } else if (kind === 'group') {
+    if (!title) title = text('node-group');
+    summary = `group (collapsed=${Boolean(node.collapsed)})`;
+  } else {
+    if (!title) title = kind;
+    summary = truncateText(node.text || '', MAX_SUMMARY_CHARS);
+  }
+
+  return {
+    nodeId: String(node.id),
+    kind: truncateText(redactLocalText(String(kind)).replace(/[\[\]]/g, ' '), MAX_KIND_CHARS) || 'node',
+    title: redactLocalText(title),
+    summary: redactLocalText(summary),
+  };
+}
+
+export function serializeAttachedContext(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const trimmed = [];
+  for (const raw of items.slice(0, MAX_ATTACHED_NODES)) {
+    const entry = {
+      nodeId: String(raw.nodeId ?? '').slice(0, 128),
+      kind: truncateText(redactLocalText(String(raw.kind ?? 'node')).replace(/[\[\]]/g, ' '), MAX_KIND_CHARS) || 'node',
+      title: truncateText(redactLocalText(raw.title ?? ''), MAX_TITLE_CHARS),
+      summary: truncateText(redactLocalText(raw.summary ?? ''), MAX_SUMMARY_CHARS),
+    };
+    const candidate = JSON.stringify([...trimmed, entry]);
+    if (utf8Encoder.encode(candidate).length > MAX_CONTEXT_JSON_BYTES) break;
+    trimmed.push(entry);
+  }
+  return trimmed.length ? JSON.stringify(trimmed) : null;
+}
+
+export function classifyProviderStatus(provider) {
+  if (!provider) return 'unknown';
+  if (!provider.installed) return 'not-installed';
+  if (!provider.implemented) return 'not-implemented';
+  const auth = String(provider.authState || 'Unknown');
+  if (auth === 'LoggedIn') return 'ready';
+  if (auth === 'LoggedOut') return 'logged-out';
+  return 'auth-unknown';
+}
+
+export function createAgentPane({
+  byId,
+  text,
+  element,
+  call,
+  getProject,
+  getCanvasId,
+  getAssets,
+  getSelectedNodes,
+  getPanelWidth,
+  savePanelWidth,
+  openDialog,
+  showNotice,
+}) {
+  const panel = byId('agent-panel');
+  const resizeHandle = byId('agent-resize-handle');
+  const topbarBtn = byId('topbar-agent-button');
+  const floatingBtn = byId('agent-button');
+  const closeBtn = byId('agent-close-btn');
+  const sessionSelect = byId('agent-session-select');
+  const sessionNewBtn = byId('agent-session-new');
+  const sessionRenameBtn = byId('agent-session-rename');
+  const sessionDeleteBtn = byId('agent-session-delete');
+  const renameRow = byId('agent-rename-row');
+  const renameInput = byId('agent-rename-input');
+  const renameSaveBtn = byId('agent-rename-save');
+  const renameCancelBtn = byId('agent-rename-cancel');
+  const channelSelect = byId('agent-channel-select');
+  const channelRefreshBtn = byId('agent-channel-refresh');
+  const channelStatusToggle = byId('agent-channel-details-toggle');
+  const channelDetails = byId('agent-channel-details');
+  const channelBanner = byId('agent-channel-banner');
+  const modelWrap = byId('agent-model-wrap');
+  const modelSelect = byId('agent-model-select');
+  const modelRefreshBtn = byId('agent-model-refresh');
+  const modelNote = byId('agent-model-note');
+  const permModeBadge = byId('agent-perm-mode-badge');
+  const messagesEl = byId('agent-messages');
+  const permSlot = byId('agent-perm-slot');
+  const contextBar = byId('agent-context-bar');
+  const attachBtn = byId('agent-attach-btn');
+  const chipsEl = byId('agent-context-chips');
+  const promptInput = byId('agent-prompt-input');
+  const sendBtn = byId('agent-send-btn');
+  const stopBtn = byId('agent-stop-btn');
+  const composerNote = byId('agent-composer-note');
+  const deleteDialog = byId('agent-delete-dialog');
+  const deleteTitleEl = byId('agent-delete-session-title');
+  const deleteConfirmBtn = byId('agent-delete-confirm');
+
+  let open = false;
+  let panelWidth = clampWidth(getPanelWidth?.() ?? DEFAULT_PANEL_WIDTH);
+  let providers = [];
+  let providersLoading = false;
+  let providersLoaded = false;
+  let selectedProviderId = 'opencode';
+  let modelsByProvider = new Map();
+  let modelsLoading = false;
+  let sessions = [];
+  let activeSessionId = null;
+  let messages = [];
+  let attachedNodes = [];
+  let selectedCanvasNodes = [];
+
+  // Runtime turn & event state isolated per sessionId -> turnState
+  const activeTurnsBySession = new Map(); // sessionId -> { sessionId, turnId, assistantMessageId, content, thinking, toolCalls: Map, plan: [], status, errorCode, errorMessage }
+  const completedTurnArtifacts = new Map(); // `${sessionId}:${turnId}` -> { toolCalls: Array, plan: Array }
+  const pendingPermissions = new Map(); // requestId -> { info, state, expiresAtMs, errorText, decision }
+  const submittedPermissionIds = new Set();
+  let lastSequenceBySession = new Map();
+  let pollTimer = null;
+  let polling = false;
+  let countdownTimer = null;
+  let sending = false;
+  let lastUserPromptBySession = new Map();
+  let lastOpener = null;
+
+  function getActiveTurn(sessionId = activeSessionId) {
+    if (!sessionId) return null;
+    return activeTurnsBySession.get(sessionId) ?? null;
+  }
+
+  function artifactKey(sessionId, turnId) {
+    return `${sessionId || ''}:${turnId || ''}`;
+  }
+
+  function clampWidth(w) {
+    const num = Number(w);
+    if (!Number.isFinite(num) || num <= 0) return DEFAULT_PANEL_WIDTH;
+    return Math.round(Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, num)));
+  }
+
+  function applyWidth(w) {
+    panelWidth = clampWidth(w);
+    panel.style.setProperty('--agent-panel-width', `${panelWidth}px`);
+  }
+
+  function getSelectedProvider() {
+    return providers.find((p) => p.id === selectedProviderId) ?? providers[0] ?? null;
+  }
+
+  function getActiveSession() {
+    return sessions.find((s) => s.sessionId === activeSessionId) ?? null;
+  }
+
+  function copyToClipboard(str) {
+    if (!str) return;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(str).then(() => {
+        showNotice?.(text('agentCopied'), 'info');
+      }).catch(() => {});
+    }
+  }
+
+  function isCurrentSessionStreaming() {
+    const turn = getActiveTurn(activeSessionId);
+    return Boolean(turn && turn.status === 'streaming');
+  }
+
+  function updateEntryBadges() {
+    let anyRunning = false;
+    for (const turn of activeTurnsBySession.values()) {
+      if (turn.status === 'streaming') {
+        anyRunning = true;
+        break;
+      }
+    }
+    let pendingCount = 0;
+    for (const entry of pendingPermissions.values()) {
+      if (entry.state === 'pending') pendingCount++;
+    }
+    for (const btn of [topbarBtn, floatingBtn]) {
+      if (!btn) continue;
+      btn.setAttribute('aria-expanded', String(open));
+      btn.dataset.running = String(anyRunning);
+      const badge = btn.querySelector('.agent-badge-count');
+      if (badge) {
+        badge.hidden = pendingCount === 0;
+        badge.textContent = pendingCount > 0 ? String(pendingCount) : '';
+      }
+      const dot = btn.querySelector('.agent-running-dot');
+      if (dot) dot.hidden = !anyRunning;
+    }
+  }
+
+  function setOpen(nextOpen, { returnFocus = false, opener = null } = {}) {
+    open = Boolean(nextOpen);
+    if (open && opener) lastOpener = opener;
+    panel.dataset.open = String(open);
+    panel.setAttribute('aria-hidden', String(!open));
+    panel.inert = !open;
+    updateEntryBadges();
+    if (open) {
+      applyWidth(panelWidth);
+      if (!providersLoaded && !providersLoading) {
+        void refreshProviders();
+      }
+      if (getProject() && sessions.length === 0) {
+        void refreshSessions();
+      }
+    } else if (returnFocus) {
+      const target = (lastOpener && !lastOpener.hidden && !lastOpener.disabled) ? lastOpener : topbarBtn;
+      target?.focus({ preventScroll: true });
+    }
+  }
+
+  function toggle(opener = null) {
+    setOpen(!open, { returnFocus: open, opener });
+  }
+
+  // ---- Provider & Model Discovery (Zero-Quota) ----
+
+  async function refreshProviders() {
+    if (providersLoading) return;
+    providersLoading = true;
+    renderChannelControls();
+    try {
+      const list = await call('agents.providers');
+      providers = Array.isArray(list) ? list : [];
+      providersLoaded = true;
+      if (!providers.some((p) => p.id === selectedProviderId)) {
+        const preferred = providers.find((p) => p.implemented && p.installed)
+          ?? providers.find((p) => p.implemented)
+          ?? providers[0];
+        if (preferred) selectedProviderId = preferred.id;
+      }
+      const active = getSelectedProvider();
+      if (active?.implemented && active?.installed) {
+        void refreshModels(active.id);
+      }
+    } catch (err) {
+      providers = [];
+      renderChannelBannerError(redactLocalText(err?.message || text('agentProbeFailed')));
+    } finally {
+      providersLoading = false;
+      renderChannelControls();
+      renderComposerState();
+    }
+  }
+
+  async function refreshModels(providerId) {
+    const provider = providers.find((p) => p.id === providerId);
+    if (!provider || !provider.implemented || !provider.installed) {
+      renderModelControls();
+      return;
+    }
+    modelsLoading = true;
+    renderModelControls();
+    try {
+      const result = await call('agents.models', { providerId });
+      modelsByProvider.set(providerId, result ?? { providerId, models: [], warning: null });
+    } catch (err) {
+      modelsByProvider.set(providerId, {
+        providerId,
+        models: [],
+        warning: redactLocalText(err?.message || text('agentModelsFailed')),
+      });
+    } finally {
+      modelsLoading = false;
+      renderModelControls();
+    }
+  }
+
+  function providerStatusLabel(status) {
+    switch (status) {
+      case 'ready': return text('agentStatusReady');
+      case 'logged-out': return text('agentStatusLoggedOut');
+      case 'auth-unknown': return text('agentStatusAuthUnknown');
+      case 'not-implemented': return text('agentStatusNotImplemented');
+      case 'not-installed': return text('agentStatusNotInstalled');
+      default: return text('agentStatusUnknown');
+    }
+  }
+
+  function renderChannelBannerError(msg) {
+    channelBanner.replaceChildren();
+    channelBanner.dataset.tone = 'error';
+    channelBanner.hidden = false;
+    channelBanner.append(element('span', 'agent-banner-text', msg));
+  }
+
+  function renderChannelControls() {
+    channelRefreshBtn.disabled = providersLoading;
+    channelSelect.replaceChildren();
+
+    if (providersLoading && providers.length === 0) {
+      const opt = new Option(text('agentProbing'), '');
+      channelSelect.append(opt);
+      channelSelect.disabled = true;
+      channelBanner.hidden = true;
+      renderModelControls();
+      return;
+    }
+
+    if (providers.length === 0) {
+      const opt = new Option(text('agentNoProviders'), '');
+      channelSelect.append(opt);
+      channelSelect.disabled = true;
+      renderModelControls();
+      return;
+    }
+
+    channelSelect.disabled = false;
+    for (const p of providers) {
+      const status = classifyProviderStatus(p);
+      const label = `${p.name}${p.version ? ` (${p.version})` : ''} — ${providerStatusLabel(status)}`;
+      const opt = new Option(label, p.id);
+      if (p.id === selectedProviderId) opt.selected = true;
+      channelSelect.append(opt);
+    }
+
+    // Channel details list (zero-quota detection matrix)
+    channelDetails.replaceChildren();
+    for (const p of providers) {
+      const status = classifyProviderStatus(p);
+      const card = element('div', 'agent-provider-card');
+      card.dataset.status = status;
+      card.dataset.selected = String(p.id === selectedProviderId);
+      const head = element('div', 'agent-provider-card-head');
+      const nameWrap = element('div', 'agent-provider-name-wrap');
+      const dot = element('span', 'agent-status-dot');
+      dot.dataset.status = status;
+      nameWrap.append(dot, element('strong', '', p.name));
+      if (p.version) nameWrap.append(element('span', 'agent-provider-ver', p.version));
+
+      const badges = element('div', 'agent-provider-badges');
+      const statusBadge = element('span', 'agent-status-pill', providerStatusLabel(status));
+      statusBadge.dataset.status = status;
+      badges.append(statusBadge);
+      if (p.installed && !p.implemented && p.authState === 'LoggedIn') {
+        const authPill = element('span', 'agent-status-pill', text('agentCliLoggedIn'));
+        authPill.dataset.status = 'ready';
+        badges.append(authPill);
+      }
+      head.append(nameWrap, badges);
+      card.append(head);
+
+      if (p.warnings?.length) {
+        const warn = element('p', 'agent-provider-note', p.warnings[0]);
+        card.append(warn);
+      }
+
+      const cmdHint = !p.installed ? p.installCommandHint : (status === 'logged-out' || status === 'auth-unknown') ? p.loginCommandHint : null;
+      if (cmdHint) {
+        const cmdRow = element('div', 'agent-cmd-hint');
+        cmdRow.append(element('code', '', cmdHint));
+        const copyBtn = element('button', 'quiet agent-mini-btn', text('agentCopyCmd'));
+        copyBtn.type = 'button';
+        copyBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          copyToClipboard(cmdHint);
+        });
+        cmdRow.append(copyBtn);
+        card.append(cmdRow);
+      }
+
+      card.addEventListener('click', () => {
+        selectedProviderId = p.id;
+        channelSelect.value = p.id;
+        renderChannelControls();
+        renderSessionControls();
+        renderComposerState();
+        if (p.implemented && p.installed && !modelsByProvider.has(p.id)) {
+          void refreshModels(p.id);
+        }
+      });
+      channelDetails.append(card);
+    }
+
+    // Active provider honest banner
+    const active = getSelectedProvider();
+    channelBanner.replaceChildren();
+    if (!active) {
+      channelBanner.hidden = true;
+    } else {
+      const status = classifyProviderStatus(active);
+      if (status === 'not-implemented') {
+        channelBanner.hidden = false;
+        channelBanner.dataset.tone = 'warning';
+        const authExtra = active.authState === 'LoggedIn' ? `（${text('agentCliLoggedIn')}）` : '';
+        channelBanner.append(
+          element('span', 'agent-banner-text', `${active.name}${authExtra}：${text('agentNotImplementedHint')}`),
+        );
+      } else if (status === 'not-installed') {
+        channelBanner.hidden = false;
+        channelBanner.dataset.tone = 'error';
+        channelBanner.append(
+          element('span', 'agent-banner-text', `${active.name} ${text('agentNotInstalledHint')}`),
+        );
+        if (active.installCommandHint) {
+          const code = element('code', 'agent-inline-cmd', active.installCommandHint);
+          const copyBtn = element('button', 'quiet agent-mini-btn', text('agentCopyCmd'));
+          copyBtn.type = 'button';
+          copyBtn.addEventListener('click', () => copyToClipboard(active.installCommandHint));
+          channelBanner.append(code, copyBtn);
+        }
+      } else if (status === 'logged-out' || status === 'auth-unknown') {
+        channelBanner.hidden = false;
+        channelBanner.dataset.tone = 'warning';
+        const guideKey = status === 'logged-out' ? 'agentLoginRequiredHint' : 'agentAuthUnknownHint';
+        channelBanner.append(element('span', 'agent-banner-text', text(guideKey)));
+        if (active.loginCommandHint) {
+          const cmdWrap = element('div', 'agent-banner-cmd');
+          cmdWrap.append(element('code', 'agent-inline-cmd', active.loginCommandHint));
+          const copyBtn = element('button', 'quiet agent-mini-btn', text('agentCopyCmd'));
+          copyBtn.type = 'button';
+          copyBtn.addEventListener('click', () => copyToClipboard(active.loginCommandHint));
+          cmdWrap.append(copyBtn);
+          channelBanner.append(cmdWrap);
+        }
+      } else {
+        channelBanner.hidden = true;
+      }
+    }
+
+    renderModelControls();
+  }
+
+  function renderModelControls() {
+    const active = getSelectedProvider();
+    if (!active || !active.implemented || !active.installed) {
+      modelWrap.hidden = false;
+      modelSelect.replaceChildren(new Option(text('agentModelsUnsupported'), ''));
+      modelSelect.disabled = true;
+      modelRefreshBtn.disabled = true;
+      // Avoid duplicating the channelBanner message right below it
+      modelNote.hidden = true;
+      modelNote.textContent = '';
+      return;
+    }
+
+    modelWrap.hidden = false;
+    modelRefreshBtn.disabled = modelsLoading;
+    const cached = modelsByProvider.get(active.id);
+    if (modelsLoading) {
+      modelSelect.replaceChildren(new Option(text('agentModelsLoading'), ''));
+      modelSelect.disabled = true;
+      modelNote.hidden = true;
+      return;
+    }
+
+    const list = cached?.models ?? [];
+    if (list.length > 0) {
+      const prevValue = modelSelect.value;
+      modelSelect.replaceChildren(new Option(text('agentModelDefault'), ''));
+      for (const m of list) {
+        const label = m.providerLabel && !m.displayName.startsWith(m.providerLabel)
+          ? `${m.providerLabel} / ${m.displayName}`
+          : m.displayName;
+        modelSelect.append(new Option(label, m.modelId));
+      }
+      if (list.some((m) => m.modelId === prevValue)) modelSelect.value = prevValue;
+      modelSelect.disabled = false;
+      modelNote.hidden = !cached?.warning;
+      modelNote.textContent = cached?.warning || '';
+    } else {
+      modelSelect.replaceChildren(new Option(text('agentModelsUnavailable'), ''));
+      modelSelect.disabled = true;
+      modelNote.hidden = !cached?.warning;
+      modelNote.textContent = cached?.warning || '';
+    }
+  }
+
+  // ---- Sessions (SQLite Project-Bound) ----
+
+  async function refreshSessions(preferredSessionId = null) {
+    const project = getProject();
+    if (!project?.manifestPath) {
+      sessions = [];
+      activeSessionId = null;
+      messages = [];
+      stopPolling();
+      renderSessionControls();
+      renderMessages();
+      renderComposerState();
+      return;
+    }
+
+    try {
+      const list = await call('agents.sessions.list', { manifestPath: project.manifestPath });
+      sessions = Array.isArray(list) ? list : [];
+      const targetId = preferredSessionId && sessions.some((s) => s.sessionId === preferredSessionId)
+        ? preferredSessionId
+        : (activeSessionId && sessions.some((s) => s.sessionId === activeSessionId)
+          ? activeSessionId
+          : sessions[0]?.sessionId ?? null);
+      renderSessionControls();
+      if (targetId) {
+        await selectSession(targetId);
+      } else {
+        activeSessionId = null;
+        messages = [];
+        stopPolling();
+        renderMessages();
+        renderPermissions();
+        renderComposerState();
+      }
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+    }
+  }
+
+  async function selectSession(sessionId) {
+    const project = getProject();
+    if (!project?.manifestPath || !sessionId) return;
+    stopPolling();
+    activeSessionId = sessionId;
+    renameRow.hidden = true;
+    renderSessionControls();
+    try {
+      const history = await call('agents.sessions.history', {
+        manifestPath: project.manifestPath,
+        sessionId,
+      });
+      if (activeSessionId !== sessionId) return;
+      messages = Array.isArray(history?.messages) ? history.messages : [];
+      if (history?.session) {
+        const idx = sessions.findIndex((s) => s.sessionId === sessionId);
+        if (idx >= 0) sessions[idx] = history.session;
+        if (history.session.channelId && providers.some((p) => p.id === history.session.channelId)) {
+          selectedProviderId = history.session.channelId;
+          renderChannelControls();
+        }
+      }
+      // Check if this session has live events / active turn
+      const batch = await call('agents.sessions.events', {
+        manifestPath: project.manifestPath,
+        sessionId,
+        afterSequence: lastSequenceBySession.get(sessionId) ?? 0,
+      });
+      if (activeSessionId !== sessionId) return;
+      if (batch) {
+        ingestEventBatch(batch, sessionId);
+        if (batch.active) startPolling(sessionId);
+      }
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+    }
+    renderMessages();
+    renderPermissions();
+    renderComposerState();
+    updateEntryBadges();
+  }
+
+  async function createNewSession() {
+    const project = getProject();
+    if (!project?.manifestPath) return null;
+    const provider = getSelectedProvider();
+    if (!provider || !provider.implemented || !provider.installed) {
+      showNotice?.(text('agentCannotCreateSession'), 'warning');
+      return null;
+    }
+    const modelId = modelSelect.disabled ? '' : (modelSelect.value || '');
+    const count = sessions.length + 1;
+    const title = `${provider.name} ${text('agentSessionDefaultTitle')} #${count}`;
+    try {
+      const created = await call('agents.sessions.create', {
+        manifestPath: project.manifestPath,
+        channelId: provider.id,
+        title,
+        canvasId: getCanvasId?.() || null,
+        modelId,
+        permissionMode: 'ask',
+      });
+      sessions = [created, ...sessions];
+      activeSessionId = created.sessionId;
+      messages = [];
+      lastSequenceBySession.set(created.sessionId, 0);
+      renderSessionControls();
+      renderMessages();
+      renderPermissions();
+      renderComposerState();
+      promptInput.focus();
+      return created;
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+      return null;
+    }
+  }
+
+  function openRenameInline() {
+    const session = getActiveSession();
+    if (!session) return;
+    renameInput.value = session.title || '';
+    renameRow.hidden = false;
+    renameInput.focus();
+    renameInput.select();
+  }
+
+  async function commitRename() {
+    const project = getProject();
+    const session = getActiveSession();
+    const nextTitle = renameInput.value.trim();
+    if (!project?.manifestPath || !session || !nextTitle) {
+      renameRow.hidden = true;
+      return;
+    }
+    try {
+      const updated = await call('agents.sessions.rename', {
+        manifestPath: project.manifestPath,
+        sessionId: session.sessionId,
+        title: nextTitle,
+      });
+      const idx = sessions.findIndex((s) => s.sessionId === updated.sessionId);
+      if (idx >= 0) sessions[idx] = updated;
+      renameRow.hidden = true;
+      renderSessionControls();
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+    }
+  }
+
+  function requestDeleteSession() {
+    const session = getActiveSession();
+    if (!session) return;
+    deleteTitleEl.textContent = session.title || session.sessionId;
+    openDialog(deleteDialog);
+  }
+
+  async function confirmDeleteSession() {
+    const project = getProject();
+    const session = getActiveSession();
+    if (!project?.manifestPath || !session) return;
+    const targetId = session.sessionId;
+    try {
+      await call('agents.sessions.delete', {
+        manifestPath: project.manifestPath,
+        sessionId: targetId,
+      });
+      deleteDialog.close();
+      activeTurnsBySession.delete(targetId);
+      for (const [reqId, item] of pendingPermissions) {
+        if (item.info.sessionId === targetId) pendingPermissions.delete(reqId);
+      }
+      lastSequenceBySession.delete(targetId);
+      sessions = sessions.filter((s) => s.sessionId !== targetId);
+      activeSessionId = null;
+      await refreshSessions(sessions[0]?.sessionId ?? null);
+      showNotice?.(text('agentSessionDeleted'), 'info');
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+    }
+  }
+
+  function renderSessionControls() {
+    const project = getProject();
+    const provider = getSelectedProvider();
+    const canCreate = Boolean(project && provider?.installed && provider?.implemented);
+    sessionNewBtn.disabled = !canCreate;
+    sessionSelect.replaceChildren();
+
+    if (!project) {
+      sessionSelect.append(new Option(text('agentNeedProjectShort'), ''));
+      sessionSelect.disabled = true;
+      sessionRenameBtn.disabled = true;
+      sessionDeleteBtn.disabled = true;
+      return;
+    }
+
+    if (sessions.length === 0) {
+      sessionSelect.append(new Option(text('agentNoSessions'), ''));
+      sessionSelect.disabled = true;
+      sessionRenameBtn.disabled = true;
+      sessionDeleteBtn.disabled = true;
+      return;
+    }
+
+    sessionSelect.disabled = false;
+    for (const s of sessions) {
+      const opt = new Option(s.title, s.sessionId);
+      if (s.sessionId === activeSessionId) opt.selected = true;
+      sessionSelect.append(opt);
+    }
+    const hasActive = Boolean(getActiveSession());
+    sessionRenameBtn.disabled = !hasActive;
+    sessionDeleteBtn.disabled = !hasActive;
+  }
+
+  // ---- Turn Execution, Event Polling & Cancellation ----
+
+  async function sendPrompt(overridePrompt = null) {
+    const project = getProject();
+    if (!project?.manifestPath || sending) return;
+
+    const provider = getSelectedProvider();
+    if (!provider || !provider.installed || !provider.implemented) {
+      showNotice?.(text('agentCannotRunChannel'), 'warning');
+      return;
+    }
+
+    const promptText = (overridePrompt !== null ? overridePrompt : promptInput.value).trim();
+    if (!promptText) return;
+
+    let session = getActiveSession();
+    if (!session) {
+      session = await createNewSession();
+      if (!session) return;
+    }
+
+    const attachedContextJson = overridePrompt === null ? serializeAttachedContext(attachedNodes) : null;
+    const modelOverride = modelSelect.disabled ? null : (modelSelect.value || null);
+
+    sending = true;
+    renderComposerState();
+    try {
+      const res = await call('agents.sessions.send', {
+        manifestPath: project.manifestPath,
+        sessionId: session.sessionId,
+        prompt: promptText,
+        modelOverride,
+        attachedContextJson,
+        waitForCompletion: false,
+      });
+
+      lastUserPromptBySession.set(session.sessionId, promptText);
+      if (overridePrompt === null) {
+        promptInput.value = '';
+        autoSizeTextarea();
+        attachedNodes = [];
+        renderContextChips();
+      }
+
+      const nowIso = new Date().toISOString();
+      messages = [
+        ...messages,
+        {
+          messageId: res.userMessageId,
+          sessionId: session.sessionId,
+          turnId: res.turnId,
+          sequence: messages.length + 1,
+          role: 'user',
+          contentMarkdown: promptText,
+          attachedContextJson,
+          status: 'completed',
+          createdAt: nowIso,
+        },
+        {
+          messageId: res.assistantMessageId,
+          sessionId: session.sessionId,
+          turnId: res.turnId,
+          sequence: messages.length + 2,
+          role: 'assistant',
+          contentMarkdown: res.contentMarkdown || '',
+          thinkingText: res.thinkingText || null,
+          status: res.status || 'streaming',
+          errorCode: res.errorCode || null,
+          errorMessage: res.errorMessage || null,
+          createdAt: nowIso,
+        },
+      ];
+
+      const newTurn = {
+        sessionId: session.sessionId,
+        turnId: res.turnId,
+        assistantMessageId: res.assistantMessageId,
+        content: res.contentMarkdown || '',
+        thinking: res.thinkingText || '',
+        toolCalls: new Map(),
+        plan: [],
+        status: res.status || 'streaming',
+        errorCode: res.errorCode || null,
+        errorMessage: res.errorMessage || null,
+      };
+      activeTurnsBySession.set(session.sessionId, newTurn);
+
+      if (Array.isArray(res.events) && res.events.length) {
+        for (const evt of res.events) applyStreamEvent(evt, session.sessionId);
+      }
+
+      renderMessages(true);
+      renderPermissions();
+      updateEntryBadges();
+      startPolling(session.sessionId);
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+    } finally {
+      sending = false;
+      renderComposerState();
+    }
+  }
+
+  async function cancelActiveTurn() {
+    const project = getProject();
+    const turn = getActiveTurn(activeSessionId);
+    if (!project?.manifestPath || !turn) return;
+    stopBtn.disabled = true;
+    try {
+      await call('agents.sessions.cancel', {
+        manifestPath: project.manifestPath,
+        sessionId: turn.sessionId,
+        turnId: turn.turnId,
+      });
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+    } finally {
+      stopBtn.disabled = false;
+    }
+  }
+
+  function startPolling(sessionId) {
+    stopPolling();
+    const tick = async () => {
+      if (polling || activeSessionId !== sessionId) return;
+      const project = getProject();
+      if (!project?.manifestPath) {
+        stopPolling();
+        return;
+      }
+      polling = true;
+      try {
+        const afterSeq = lastSequenceBySession.get(sessionId) ?? 0;
+        const batch = await call('agents.sessions.events', {
+          manifestPath: project.manifestPath,
+          sessionId,
+          afterSequence: afterSeq,
+        });
+        if (activeSessionId !== sessionId) return;
+        const hadEvents = Boolean(batch?.events?.length);
+        if (batch) ingestEventBatch(batch, sessionId);
+
+        if (batch && !batch.active) {
+          stopPolling();
+          const finishedTurnId = getActiveTurn(sessionId)?.turnId ?? null;
+          await reconcileHistoryAfterTurn(sessionId, finishedTurnId);
+          return;
+        }
+        if (hadEvents) {
+          renderMessages(true);
+          renderPermissions();
+          updateEntryBadges();
+        }
+      } catch {
+        // Transient poll error: stop only if session gone
+      } finally {
+        polling = false;
+      }
+      if (activeSessionId === sessionId && pollTimer !== null) {
+        pollTimer = setTimeout(tick, POLL_INTERVAL_MS);
+      }
+    };
+    pollTimer = setTimeout(tick, POLL_INTERVAL_MS);
+    ensureCountdownTimer();
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function ensureCountdownTimer() {
+    if (countdownTimer !== null) return;
+    countdownTimer = setInterval(() => {
+      let hasPending = false;
+      let changed = false;
+      const now = Date.now();
+      for (const entry of pendingPermissions.values()) {
+        if (entry.state === 'pending') {
+          if (now >= entry.expiresAtMs) {
+            entry.state = 'timeout';
+            submittedPermissionIds.add(entry.info.requestId);
+            changed = true;
+          } else {
+            hasPending = true;
+          }
+        }
+      }
+      if (changed || hasPending) {
+        renderPermissions();
+        updateEntryBadges();
+      }
+      if (!hasPending) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+    }, 1000);
+  }
+
+  function ingestEventBatch(batch, expectedSessionId = null) {
+    if (!batch) return;
+    const sid = batch.sessionId;
+    if (expectedSessionId && sid && sid !== expectedSessionId) return;
+    if (typeof batch.lastSequence === 'number') {
+      const prev = lastSequenceBySession.get(sid) ?? 0;
+      lastSequenceBySession.set(sid, Math.max(prev, batch.lastSequence));
+    }
+    if (Array.isArray(batch.events)) {
+      for (const evt of batch.events) applyStreamEvent(evt, expectedSessionId || sid);
+    }
+  }
+
+  function ensureTurnState(evt, targetSessionId) {
+    const sid = evt.sessionId || targetSessionId;
+    if (!sid) return null;
+    let turn = activeTurnsBySession.get(sid) ?? null;
+    if (!turn || (evt.turnId && turn.turnId && turn.turnId !== evt.turnId)) {
+      const msg = sid === activeSessionId
+        ? (messages.findLast?.((m) => m.role === 'assistant' && (!evt.turnId || m.turnId === evt.turnId)) ?? null)
+        : null;
+      turn = {
+        sessionId: sid,
+        turnId: evt.turnId,
+        assistantMessageId: msg?.messageId ?? null,
+        content: msg?.contentMarkdown || '',
+        thinking: msg?.thinkingText || '',
+        toolCalls: new Map(),
+        plan: [],
+        status: 'streaming',
+        errorCode: null,
+        errorMessage: null,
+      };
+      activeTurnsBySession.set(sid, turn);
+    }
+    return turn;
+  }
+
+  function matchesTargetTurn(turn, evt) {
+    if (!turn) return false;
+    if (evt.sessionId && turn.sessionId && evt.sessionId !== turn.sessionId) return false;
+    if (evt.turnId && turn.turnId && evt.turnId !== turn.turnId) return false;
+    return true;
+  }
+
+  function applyStreamEvent(evt, expectedSessionId = null) {
+    if (!evt) return;
+    const sid = evt.sessionId || expectedSessionId;
+    if (expectedSessionId && evt.sessionId && evt.sessionId !== expectedSessionId) return;
+    if (!sid) return;
+
+    const kind = evt.kind;
+    if (kind === 'TextDelta' && evt.deltaText) {
+      const turn = ensureTurnState(evt, sid);
+      if (!turn) return;
+      turn.content += evt.deltaText;
+      syncStreamingMessage(turn);
+    } else if (kind === 'ThinkingDelta' && evt.deltaText) {
+      const turn = ensureTurnState(evt, sid);
+      if (!turn) return;
+      turn.thinking += evt.deltaText;
+      syncStreamingMessage(turn);
+    } else if (kind === 'ToolCallStart' || kind === 'ToolCallUpdate' || kind === 'ToolCallResult') {
+      if (evt.toolCall) {
+        const turn = ensureTurnState(evt, sid);
+        if (!turn) return;
+        const prev = turn.toolCalls.get(evt.toolCall.callId) || {};
+        turn.toolCalls.set(evt.toolCall.callId, {
+          callId: evt.toolCall.callId,
+          toolName: evt.toolCall.toolName || prev.toolName || 'tool',
+          kind: evt.toolCall.kind || prev.kind || null,
+          title: evt.toolCall.title || prev.title || null,
+          status: evt.toolCall.status || (kind === 'ToolCallStart' ? 'running' : prev.status || 'running'),
+          argumentsJson: evt.toolCall.argumentsJson ?? prev.argumentsJson ?? null,
+          resultJson: evt.toolCall.resultJson ?? prev.resultJson ?? null,
+        });
+      }
+    } else if (kind === 'Plan' && Array.isArray(evt.plan)) {
+      const turn = ensureTurnState(evt, sid);
+      if (!turn) return;
+      turn.plan = evt.plan;
+    } else if (kind === 'PermissionRequest' && evt.permission) {
+      const p = evt.permission;
+      if (p.sessionId && p.sessionId !== sid) return;
+      if (!pendingPermissions.has(p.requestId)) {
+        const expiresAtMs = p.expiresAt ? Date.parse(p.expiresAt) : (Date.now() + DEFAULT_PERMISSION_TIMEOUT_MS);
+        pendingPermissions.set(p.requestId, {
+          info: { ...p, sessionId: p.sessionId || sid },
+          state: 'pending',
+          expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : (Date.now() + DEFAULT_PERMISSION_TIMEOUT_MS),
+          errorText: null,
+          decision: null,
+        });
+        ensureCountdownTimer();
+      }
+    } else if (kind === 'Status') {
+      if ((evt.stopReason === 'timeout' || evt.deltaText === 'permission_timeout') && evt.permission?.requestId) {
+        const existing = pendingPermissions.get(evt.permission.requestId);
+        if (existing && existing.info.sessionId === sid && existing.state === 'pending') {
+          existing.state = 'timeout';
+          submittedPermissionIds.add(evt.permission.requestId);
+        }
+      } else if (evt.deltaText === 'cancelled') {
+        const turn = activeTurnsBySession.get(sid);
+        if (matchesTargetTurn(turn, evt)) {
+          turn.status = 'cancelled';
+          syncStreamingMessage(turn);
+          snapshotTurnArtifacts(turn);
+        }
+      }
+    } else if (kind === 'Completed') {
+      const turn = activeTurnsBySession.get(sid);
+      if (matchesTargetTurn(turn, evt)) {
+        turn.status = evt.stopReason === 'cancelled' ? 'cancelled' : 'completed';
+        syncStreamingMessage(turn);
+        snapshotTurnArtifacts(turn);
+      }
+    } else if (kind === 'Error') {
+      const existing = activeTurnsBySession.get(sid);
+      if (existing && evt.turnId && existing.turnId && existing.turnId !== evt.turnId) return;
+      const turn = ensureTurnState(evt, sid);
+      if (!turn) return;
+      turn.status = 'error';
+      turn.errorCode = evt.errorCode || 'agent-error';
+      turn.errorMessage = redactLocalText(evt.errorMessage || text('genericError'));
+      syncStreamingMessage(turn);
+      snapshotTurnArtifacts(turn);
+    }
+  }
+
+  function snapshotTurnArtifacts(turn) {
+    if (!turn?.turnId) return;
+    const tools = [...turn.toolCalls.values()];
+    const plan = [...(turn.plan || [])];
+    if (tools.length || plan.length) {
+      completedTurnArtifacts.set(artifactKey(turn.sessionId, turn.turnId), { toolCalls: tools, plan });
+    }
+  }
+
+  function syncStreamingMessage(turn) {
+    if (!turn || turn.sessionId !== activeSessionId) return;
+    const idx = messages.findIndex((m) =>
+      (turn.assistantMessageId && m.messageId === turn.assistantMessageId) ||
+      (m.role === 'assistant' && m.turnId === turn.turnId));
+    if (idx >= 0) {
+      messages[idx] = {
+        ...messages[idx],
+        contentMarkdown: turn.content,
+        thinkingText: turn.thinking || null,
+        status: turn.status,
+        errorCode: turn.errorCode,
+        errorMessage: turn.errorMessage,
+      };
+    }
+  }
+
+  async function reconcileHistoryAfterTurn(sessionId, completedTurnId = null) {
+    const turn = activeTurnsBySession.get(sessionId);
+    if (turn) {
+      snapshotTurnArtifacts(turn);
+      activeTurnsBySession.delete(sessionId);
+    }
+    const project = getProject();
+    if (project?.manifestPath && activeSessionId === sessionId) {
+      for (let attempt = 0; attempt <= HISTORY_RECONCILE_RETRIES; attempt++) {
+        try {
+          const history = await call('agents.sessions.history', {
+            manifestPath: project.manifestPath,
+            sessionId,
+          });
+          if (activeSessionId !== sessionId) return;
+          if (Array.isArray(history?.messages)) {
+            messages = history.messages;
+            const stillStreaming = completedTurnId
+              ? messages.some((m) => m.role === 'assistant' && m.turnId === completedTurnId && m.status === 'streaming')
+              : false;
+            if (!stillStreaming || attempt === HISTORY_RECONCILE_RETRIES) break;
+          } else {
+            break;
+          }
+        } catch {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, HISTORY_RECONCILE_DELAY_MS));
+      }
+    }
+    renderMessages(true);
+    renderPermissions();
+    renderComposerState();
+    updateEntryBadges();
+  }
+
+  // ---- Permission Request Approval (GUID + ArgumentsSha256, Anti-Duplicate) ----
+
+  async function respondPermission(requestId, decision, optionId = null) {
+    const project = getProject();
+    const entry = pendingPermissions.get(requestId);
+    if (!project?.manifestPath || !entry || entry.state !== 'pending') return;
+    if (submittedPermissionIds.has(requestId)) return; // Hard anti-duplicate guard
+    if (Date.now() >= entry.expiresAtMs) {
+      entry.state = 'timeout';
+      submittedPermissionIds.add(requestId);
+      renderPermissions();
+      updateEntryBadges();
+      return;
+    }
+
+    submittedPermissionIds.add(requestId);
+    entry.state = 'submitting';
+    entry.decision = decision;
+    renderPermissions();
+
+    try {
+      const ok = await call('agents.sessions.permission', {
+        manifestPath: project.manifestPath,
+        sessionId: entry.info.sessionId,
+        requestId: entry.info.requestId,
+        decision,
+        argumentsSha256: entry.info.argumentsSha256 || '',
+        optionId,
+      });
+      if (ok) {
+        entry.state = decision === 'Deny' ? 'denied' : 'approved';
+      } else {
+        entry.state = 'timeout';
+      }
+    } catch (err) {
+      const code = String(err?.code || '');
+      if (CONFIRMED_PERMISSION_REJECT_CODES.has(code)) {
+        entry.state = 'error';
+        entry.errorText = redactLocalText(err?.message || text('agentPermVerifyFailed'));
+      } else if (UNKNOWN_PERMISSION_OUTCOME_CODES.has(code) || !code) {
+        entry.state = 'unknown';
+        entry.errorText = text('agentPermOutcomeUnknownHint');
+      } else {
+        entry.state = 'unknown';
+        entry.errorText = `${text('agentPermOutcomeUnknownHint')} (${redactLocalText(err?.message || code)})`;
+      }
+    }
+    renderPermissions();
+    updateEntryBadges();
+  }
+
+  function renderPermissions() {
+    permSlot.replaceChildren();
+    const visible = [...pendingPermissions.values()].filter((e) => e.info.sessionId === activeSessionId);
+    permSlot.hidden = visible.length === 0;
+    if (!visible.length) return;
+
+    for (const entry of visible) {
+      const { info, state, expiresAtMs, errorText } = entry;
+      const risk = inferToolRisk(info.toolName, info.title);
+      const card = element('section', 'agent-perm-card');
+      card.dataset.risk = risk;
+      card.dataset.state = state;
+
+      const head = element('div', 'agent-perm-head');
+      const titleGroup = element('div', 'agent-perm-title-group');
+      const riskPill = element('span', 'agent-risk-pill', risk);
+      riskPill.dataset.risk = risk;
+      titleGroup.append(
+        riskPill,
+        element('span', 'agent-perm-tool', info.toolName || 'tool'),
+      );
+      if (info.title && info.title !== info.toolName) {
+        titleGroup.append(element('span', 'agent-perm-subtitle', truncateText(info.title, 60)));
+      }
+
+      const meta = element('div', 'agent-perm-meta');
+      if (state === 'pending') {
+        const timerBadge = element('span', 'agent-perm-timer', `${text('agentPermCountdown')} ${formatCountdown(expiresAtMs - Date.now())}`);
+        meta.append(timerBadge);
+      } else {
+        const statusText = state === 'approved' ? text('agentPermApproved')
+          : state === 'denied' ? text('agentPermDenied')
+          : state === 'timeout' ? text('agentPermTimedOut')
+          : state === 'submitting' ? text('agentPermSubmitting')
+          : state === 'unknown' ? text('agentPermOutcomeUnknown')
+          : text('agentPermRejectedError');
+        const pill = element('span', 'agent-status-pill', statusText);
+        pill.dataset.status = state === 'approved' ? 'ready'
+          : state === 'unknown' ? 'auth-unknown'
+          : 'error';
+        meta.append(pill);
+      }
+      head.append(titleGroup, meta);
+      card.append(head);
+
+      // Hash binding display
+      const hashLine = element('div', 'agent-perm-hash');
+      const shortReq = String(info.requestId || '').slice(0, 8);
+      const shortHash = String(info.argumentsSha256 || '').slice(0, 12);
+      hashLine.append(
+        element('span', '', `REQ ${shortReq}`),
+        element('span', '', `SHA256 ${shortHash || '—'}`),
+      );
+      card.append(hashLine);
+
+      // Arguments summary
+      if (info.argumentsJson) {
+        const pre = element('pre', 'agent-perm-args', formatJsonPreview(info.argumentsJson));
+        card.append(pre);
+      }
+
+      if (errorText) {
+        card.append(element('p', state === 'unknown' ? 'agent-perm-warn' : 'agent-perm-error', errorText));
+      }
+
+      // Action buttons (strictly only when pending, and strictly matched to ACP option kinds)
+      if (state === 'pending') {
+        const options = Array.isArray(info.options) ? info.options : [];
+        const allowAlwaysOpt = options.find((o) => String(o.kind || '').toLowerCase() === 'allow_always');
+        const allowOnceOpt = options.find((o) => String(o.kind || '').toLowerCase() === 'allow_once');
+        const rejectOpt = options.find((o) => {
+          const k = String(o.kind || '').toLowerCase();
+          return k === 'reject_once' || k === 'reject_always';
+        });
+
+        if (!allowOnceOpt) {
+          card.append(element('p', 'agent-perm-warn', text('agentPermNoAllowOnceHint')));
+        }
+
+        const actions = element('div', 'agent-perm-actions');
+        const denyBtn = element('button', 'quiet', text('agentPermDeny'));
+        denyBtn.type = 'button';
+        denyBtn.addEventListener('click', () => void respondPermission(info.requestId, 'Deny', rejectOpt?.optionId ?? null));
+        actions.append(denyBtn);
+
+        if (allowAlwaysOpt && risk !== 'L3') {
+          const sessionBtn = element('button', 'secondary', text('agentPermAllowSession'));
+          sessionBtn.type = 'button';
+          sessionBtn.addEventListener('click', () => void respondPermission(info.requestId, 'AllowForSession', allowAlwaysOpt.optionId));
+          actions.append(sessionBtn);
+        }
+
+        if (allowOnceOpt) {
+          const approveBtn = element('button', risk === 'L3' ? 'danger' : 'primary', text('agentPermAllowOnce'));
+          approveBtn.type = 'button';
+          approveBtn.addEventListener('click', () => void respondPermission(info.requestId, 'AllowOnce', allowOnceOpt.optionId));
+          actions.append(approveBtn);
+        }
+
+        card.append(actions);
+      } else if (state !== 'submitting') {
+        const dismissRow = element('div', 'agent-perm-actions');
+        const dismissBtn = element('button', 'quiet agent-mini-btn', text('close'));
+        dismissBtn.type = 'button';
+        dismissBtn.addEventListener('click', () => {
+          pendingPermissions.delete(info.requestId);
+          renderPermissions();
+          updateEntryBadges();
+        });
+        dismissRow.append(dismissBtn);
+        card.append(dismissRow);
+      }
+
+      permSlot.append(card);
+    }
+  }
+
+  // ---- Message Stream Rendering ----
+
+  function buildToolCallCard(tc) {
+    const details = document.createElement('details');
+    details.className = 'agent-tool-card';
+    details.dataset.status = tc.status || 'running';
+
+    const summary = document.createElement('summary');
+    summary.className = 'agent-tool-summary';
+
+    const statusDot = element('span', 'agent-tool-status-dot');
+    statusDot.dataset.status = tc.status || 'running';
+
+    const nameEl = element('span', 'agent-tool-name', tc.toolName || 'tool');
+    const risk = inferToolRisk(tc.toolName, tc.title);
+    const riskBadge = element('span', 'agent-risk-pill', risk);
+    riskBadge.dataset.risk = risk;
+
+    const stateLabel = tc.status === 'completed' ? text('agentToolDone')
+      : tc.status === 'failed' || tc.status === 'error' ? text('agentToolFailed')
+      : tc.status === 'denied' ? text('agentToolDenied')
+      : text('agentToolRunning');
+    const stateBadge = element('span', 'agent-tool-state', stateLabel);
+    stateBadge.dataset.status = tc.status || 'running';
+
+    summary.append(statusDot, nameEl, riskBadge, stateBadge);
+    details.append(summary);
+
+    const body = element('div', 'agent-tool-body');
+    if (tc.title && tc.title !== tc.toolName) {
+      body.append(element('p', 'agent-tool-title-line', tc.title));
+    }
+    if (tc.argumentsJson) {
+      body.append(
+        element('div', 'agent-tool-sec-label', text('agentToolArgs')),
+        element('pre', 'agent-tool-code', formatJsonPreview(tc.argumentsJson)),
+      );
+    }
+    if (tc.resultJson) {
+      body.append(
+        element('div', 'agent-tool-sec-label', text('agentToolResult')),
+        element('pre', 'agent-tool-code', formatJsonPreview(tc.resultJson)),
+      );
+    }
+    if (!tc.argumentsJson && !tc.resultJson) {
+      body.append(element('p', 'subtle', text('agentToolNoPayload')));
+    }
+    details.append(body);
+    return details;
+  }
+
+  function buildPlanCard(entries) {
+    const card = element('section', 'agent-plan-card');
+    const head = element('div', 'agent-plan-head');
+    head.append(element('strong', '', text('agentPlanTitle')), element('span', 'subtle', `${entries.length}`));
+    const list = element('ul', 'agent-plan-list');
+    for (const item of entries) {
+      const li = element('li', 'agent-plan-item');
+      const status = String(item.status || 'pending').toLowerCase();
+      li.dataset.status = status;
+      const mark = status === 'completed' ? '✓' : status === 'in_progress' ? '●' : '○';
+      li.append(
+        element('span', 'agent-plan-mark', mark),
+        element('span', 'agent-plan-text', item.content || ''),
+      );
+      if (item.priority) {
+        li.append(element('span', 'agent-plan-priority', item.priority));
+      }
+      list.append(li);
+    }
+    card.append(head, list);
+    return card;
+  }
+
+  function renderMessages(scrollToBottom = false) {
+    const project = getProject();
+    messagesEl.replaceChildren();
+
+    if (!project) {
+      const empty = element('div', 'agent-empty-state');
+      empty.append(
+        element('strong', '', text('agentEmptyNoProjectTitle')),
+        element('p', 'subtle', text('agentEmptyNoProjectHint')),
+      );
+      messagesEl.append(empty);
+      return;
+    }
+
+    if (!activeSessionId || messages.length === 0) {
+      const empty = element('div', 'agent-empty-state');
+      empty.append(
+        element('strong', '', text('agentEmptyTitle')),
+        element('p', 'subtle', text('agentEmptyHint')),
+      );
+      messagesEl.append(empty);
+      return;
+    }
+
+    for (const msg of messages) {
+      const article = element('article', `agent-msg agent-msg-${msg.role}`);
+      article.dataset.status = msg.status || 'completed';
+
+      if (msg.role === 'user') {
+        if (msg.attachedContextJson) {
+          try {
+            const ctxItems = JSON.parse(msg.attachedContextJson);
+            if (Array.isArray(ctxItems) && ctxItems.length) {
+              const chipList = element('div', 'agent-msg-context-chips');
+              for (const item of ctxItems) {
+                const chip = element('span', 'agent-chip agent-chip-readonly');
+                const dot = element('span', 'agent-chip-dot');
+                dot.dataset.kind = item.kind || 'text';
+                chip.append(dot, element('span', 'agent-chip-label', item.title || item.kind || 'node'));
+                if (item.summary) chip.title = item.summary;
+                chipList.append(chip);
+              }
+              article.append(chipList);
+            }
+          } catch {
+            // Ignore malformed legacy context JSON
+          }
+        }
+        const body = element('div', 'agent-user-text', msg.contentMarkdown || '');
+        article.append(body);
+      } else {
+        // Assistant / System message
+        const liveTurn = getActiveTurn(msg.sessionId);
+        const isLiveTurn = Boolean(liveTurn && liveTurn.turnId === msg.turnId);
+        const artifacts = isLiveTurn
+          ? { toolCalls: [...liveTurn.toolCalls.values()], plan: liveTurn.plan || [] }
+          : completedTurnArtifacts.get(artifactKey(msg.sessionId, msg.turnId));
+
+        // Collapsible thinking block
+        if (msg.thinkingText) {
+          const thought = document.createElement('details');
+          thought.className = 'agent-thought';
+          if (msg.status === 'streaming') thought.open = true;
+          const summary = document.createElement('summary');
+          summary.textContent = msg.status === 'streaming' ? text('agentThinkingLive') : text('agentThinkingDone');
+          const pre = element('div', 'agent-thought-body', msg.thinkingText);
+          thought.append(summary, pre);
+          article.append(thought);
+        }
+
+        // Plan card
+        if (artifacts?.plan?.length) {
+          article.append(buildPlanCard(artifacts.plan));
+        }
+
+        // Tool call cards
+        if (artifacts?.toolCalls?.length) {
+          const toolsWrap = element('div', 'agent-tools-wrap');
+          for (const tc of artifacts.toolCalls) {
+            toolsWrap.append(buildToolCallCard(tc));
+          }
+          article.append(toolsWrap);
+        }
+
+        // Markdown content (pure-DOM, zero innerHTML, XSS safe)
+        if (msg.contentMarkdown) {
+          const mdWrap = element('div', 'agent-md-content');
+          mdWrap.append(renderSafeMarkdown(msg.contentMarkdown, {
+            copyLabel: text('agentCopyCode'),
+            copiedLabel: text('agentCopied'),
+            onCopy: copyToClipboard,
+          }));
+          article.append(mdWrap);
+        } else if (msg.status === 'streaming') {
+          const pulse = element('div', 'agent-streaming-indicator', text('agentStreamingWait'));
+          article.append(pulse);
+        }
+
+        // Cancelled state
+        if (msg.status === 'cancelled') {
+          const tag = element('div', 'agent-turn-notice', text('agentTurnCancelled'));
+          tag.dataset.tone = 'muted';
+          article.append(tag);
+        }
+
+        // Error / Timeout state with Retry + Auth Guide
+        if (msg.status === 'error') {
+          const errBox = element('div', 'agent-error-banner');
+          const isTimeout = msg.errorCode === 'agent-handshake-timeout' || msg.errorCode === 'agent-prompt-timeout';
+          errBox.append(
+            element('strong', 'agent-error-title', isTimeout ? text('agentTimeoutTitle') : text('agentErrorTitle')),
+            element('p', 'agent-error-msg', redactLocalText(msg.errorMessage || text('genericError'))),
+          );
+          const errActions = element('div', 'agent-error-actions');
+          const retryPrompt = lastUserPromptBySession.get(msg.sessionId)
+            || messages.findLast?.((m) => m.role === 'user' && m.turnId === msg.turnId)?.contentMarkdown
+            || null;
+          if (retryPrompt && !isCurrentSessionStreaming()) {
+            const retryBtn = element('button', 'secondary agent-mini-btn', text('agentRetry'));
+            retryBtn.type = 'button';
+            retryBtn.addEventListener('click', () => void sendPrompt(retryPrompt));
+            errActions.append(retryBtn);
+          }
+          const provider = getSelectedProvider();
+          if ((isTimeout || String(msg.errorMessage || '').includes('auth login')) && provider?.loginCommandHint) {
+            const copyLoginBtn = element('button', 'quiet agent-mini-btn', `${text('agentCopyCmd')}: ${provider.loginCommandHint}`);
+            copyLoginBtn.type = 'button';
+            copyLoginBtn.addEventListener('click', () => copyToClipboard(provider.loginCommandHint));
+            errActions.append(copyLoginBtn);
+          }
+          if (errActions.childElementCount > 0) errBox.append(errActions);
+          article.append(errBox);
+        }
+      }
+
+      messagesEl.append(article);
+    }
+
+    if (scrollToBottom) {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+  }
+
+  // ---- Canvas Context Attachment ----
+
+  function attachSelectedCanvasNodes() {
+    const project = getProject();
+    if (!project) return;
+    const nodes = getSelectedNodes?.() ?? selectedCanvasNodes;
+    if (!nodes?.length) return;
+    const assetsById = getAssets?.();
+    const existingIds = new Set(attachedNodes.map((n) => n.nodeId));
+    let added = 0;
+    for (const node of nodes) {
+      if (attachedNodes.length >= MAX_ATTACHED_NODES) break;
+      if (existingIds.has(node.id)) continue;
+      const item = extractNodeContext(node, assetsById, text);
+      if (item) {
+        attachedNodes.push(item);
+        existingIds.add(item.nodeId);
+        added++;
+      }
+    }
+    if (added > 0) renderContextChips();
+  }
+
+  function renderContextChips() {
+    const count = selectedCanvasNodes.length;
+    const hasProject = Boolean(getProject());
+    attachBtn.disabled = !hasProject || count === 0;
+    attachBtn.textContent = count > 0
+      ? `${text('agentAttachSelected')} (${count})`
+      : text('agentAttachSelected');
+
+    chipsEl.replaceChildren();
+    chipsEl.hidden = attachedNodes.length === 0;
+    for (const item of attachedNodes) {
+      const chip = element('span', 'agent-chip');
+      const dot = element('span', 'agent-chip-dot');
+      dot.dataset.kind = item.kind || 'text';
+      const label = element('span', 'agent-chip-label', item.title || item.kind);
+      if (item.summary) chip.title = item.summary;
+      const removeBtn = element('button', 'quiet agent-chip-remove', '×');
+      removeBtn.type = 'button';
+      removeBtn.setAttribute('aria-label', `${text('remove')} ${item.title}`);
+      removeBtn.addEventListener('click', () => {
+        attachedNodes = attachedNodes.filter((n) => n.nodeId !== item.nodeId);
+        renderContextChips();
+      });
+      chip.append(dot, label, removeBtn);
+      chipsEl.append(chip);
+    }
+  }
+
+  function autoSizeTextarea() {
+    promptInput.style.height = 'auto';
+    promptInput.style.height = `${Math.min(160, Math.max(44, promptInput.scrollHeight))}px`;
+  }
+
+  function renderComposerState() {
+    const project = getProject();
+    const provider = getSelectedProvider();
+    const isRunning = isCurrentSessionStreaming();
+    const channelRunnable = Boolean(provider && provider.installed && provider.implemented);
+    const canSend = Boolean(project && channelRunnable && !isRunning && !sending);
+
+    promptInput.disabled = !project || !channelRunnable || sending;
+    sendBtn.hidden = isRunning;
+    sendBtn.disabled = !canSend || !promptInput.value.trim();
+    stopBtn.hidden = !isRunning;
+    stopBtn.disabled = !isRunning;
+
+    if (!project) {
+      composerNote.textContent = text('agentNeedProjectShort');
+    } else if (provider && !provider.installed) {
+      composerNote.textContent = text('agentNotInstalledHint');
+    } else if (provider && !provider.implemented) {
+      composerNote.textContent = text('agentNotImplementedHint');
+    } else {
+      composerNote.textContent = text('agentComposerHint');
+    }
+
+    permModeBadge.textContent = text('agentPermModeAskOnly');
+    permModeBadge.title = text('agentPermModeTooltip');
+    renderContextChips();
+  }
+
+  // ---- Drag-to-Resize Panel Width ----
+
+  let dragState = null;
+  resizeHandle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !open) return;
+    e.preventDefault();
+    resizeHandle.setPointerCapture(e.pointerId);
+    dragState = { pointerId: e.pointerId, startX: e.clientX, startWidth: panelWidth };
+    panel.dataset.resizing = 'true';
+  });
+  resizeHandle.addEventListener('pointermove', (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const isNarrow = window.innerWidth <= 760;
+    const reserve = isNarrow ? 48 : 320;
+    const minForViewport = Math.min(MIN_PANEL_WIDTH, Math.max(260, window.innerWidth - reserve));
+    const maxForViewport = Math.max(minForViewport, window.innerWidth - reserve);
+    const next = Math.min(Math.min(MAX_PANEL_WIDTH, maxForViewport), Math.max(minForViewport, dragState.startWidth + (dragState.startX - e.clientX)));
+    applyWidth(next);
+  });
+  const finishResize = (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    dragState = null;
+    delete panel.dataset.resizing;
+    void savePanelWidth?.(panelWidth);
+  };
+  resizeHandle.addEventListener('pointerup', finishResize);
+  resizeHandle.addEventListener('pointercancel', finishResize);
+
+  // ---- Event Listeners ----
+
+  topbarBtn?.addEventListener('click', () => toggle(topbarBtn));
+  floatingBtn?.addEventListener('click', () => toggle(floatingBtn));
+  closeBtn?.addEventListener('click', () => setOpen(false, { returnFocus: true }));
+  channelRefreshBtn.addEventListener('click', () => void refreshProviders());
+  channelStatusToggle.addEventListener('click', () => {
+    const next = channelDetails.hidden;
+    channelDetails.hidden = !next;
+    channelStatusToggle.setAttribute('aria-expanded', String(next));
+  });
+  channelSelect.addEventListener('change', () => {
+    selectedProviderId = channelSelect.value;
+    renderChannelControls();
+    renderSessionControls();
+    renderComposerState();
+    const p = getSelectedProvider();
+    if (p?.implemented && p?.installed && !modelsByProvider.has(p.id)) {
+      void refreshModels(p.id);
+    }
+  });
+  modelRefreshBtn.addEventListener('click', () => {
+    const p = getSelectedProvider();
+    if (p) void refreshModels(p.id);
+  });
+  sessionSelect.addEventListener('change', () => {
+    if (sessionSelect.value) void selectSession(sessionSelect.value);
+  });
+  sessionNewBtn.addEventListener('click', () => void createNewSession());
+  sessionRenameBtn.addEventListener('click', openRenameInline);
+  renameSaveBtn.addEventListener('click', () => void commitRename());
+  renameCancelBtn.addEventListener('click', () => { renameRow.hidden = true; });
+  renameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); void commitRename(); }
+    else if (e.key === 'Escape') { e.preventDefault(); renameRow.hidden = true; }
+  });
+  sessionDeleteBtn.addEventListener('click', requestDeleteSession);
+  deleteConfirmBtn.addEventListener('click', () => void confirmDeleteSession());
+  attachBtn.addEventListener('click', attachSelectedCanvasNodes);
+  promptInput.addEventListener('input', () => {
+    autoSizeTextarea();
+    renderComposerState();
+  });
+  promptInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (!sendBtn.disabled && !sendBtn.hidden) void sendPrompt();
+    }
+  });
+  sendBtn.addEventListener('click', () => void sendPrompt());
+  stopBtn.addEventListener('click', () => void cancelActiveTurn());
+
+  // Initialize default width & inert closed state
+  panel.inert = true;
+  applyWidth(panelWidth);
+  renderComposerState();
+
+  return {
+    isOpen: () => open,
+    setOpen,
+    toggle,
+    applyWidth,
+    refreshProviders,
+    onProjectChanged: () => {
+      attachedNodes = [];
+      activeTurnsBySession.clear();
+      pendingPermissions.clear();
+      submittedPermissionIds.clear();
+      completedTurnArtifacts.clear();
+      lastSequenceBySession.clear();
+      stopPolling();
+      renderSessionControls();
+      renderContextChips();
+      renderPermissions();
+      renderComposerState();
+      updateEntryBadges();
+      if (getProject()) {
+        void refreshSessions();
+      } else {
+        sessions = [];
+        activeSessionId = null;
+        messages = [];
+        renderMessages();
+      }
+    },
+    onSelectionChanged: (nodes) => {
+      selectedCanvasNodes = Array.isArray(nodes) ? nodes : [];
+      renderContextChips();
+    },
+    onLanguageChanged: () => {
+      renderChannelControls();
+      renderSessionControls();
+      renderMessages();
+      renderPermissions();
+      renderComposerState();
+    },
+    closeIfOpen: (returnFocus = false) => {
+      if (open) {
+        setOpen(false, { returnFocus });
+        return true;
+      }
+      return false;
+    },
+  };
+}

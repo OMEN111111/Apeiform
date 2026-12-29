@@ -15,12 +15,13 @@ import { createModelTools } from './model-tools.mjs';
 import { createVideoTools } from './video-tools.mjs';
 import { resolveWorkflowSlots } from './workflow-utils.mjs';
 import { initDialogWindows, prepareDialogWindow } from './dialog-window.mjs';
+import { createAgentPane } from './agent-pane.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
   settings: {
     language: 'zh-CN', theme: 'dark', autoSaveSeconds: 30, createEditAuxNodes: false,
-    modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null,
+    modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
   connected: null, working: false, conflict: false, timer: null,
@@ -71,6 +72,7 @@ const editor = createCanvasEditor({
     canUndo = undo;
     canRedo = redo;
     renderSelection();
+    agentPane?.onSelectionChanged(nodes);
     if ([...editor.nodes().values()].some((n) => n.kind === 'generator' && n.generator?.channel === 'provider')) {
       refreshNodes();
     }
@@ -127,6 +129,38 @@ const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: p
     void run(() => handleDropFilesToKeyframeSlot(kfNodeId, slotKey, files));
   },
   onClearKeyframeSlot: clearKeyframeSlot });
+
+const agentPane = createAgentPane({
+  byId,
+  text: t,
+  element,
+  call,
+  getProject: () => state.project,
+  getCanvasId: () => state.selectedCanvas,
+  getAssets: () => state.assetsById,
+  getSelectedNodes: () => chosenNodes,
+  getPanelWidth: () => state.settings.agentPanelWidth,
+  savePanelWidth: async (width) => {
+    state.settings = { ...state.settings, agentPanelWidth: width };
+    try {
+      const saved = await request('desktop.savePreferences', {
+        ...state.settings,
+        theme: 'dark',
+        agentPanelWidth: width,
+      });
+      state.settings = { ...saved, theme: 'dark' };
+    } catch {
+      // Non-fatal if preference save fails during resize
+    }
+  },
+  openDialog,
+  showNotice: (msg, kind = 'info') => {
+    if (kind === 'error') delete byId('notice').dataset.kind;
+    else byId('notice').dataset.kind = kind;
+    byId('notice-message').textContent = msg;
+    byId('notice').hidden = false;
+  },
+});
 
 function handleImageToolAction(action, node) {
   if (!node) return;
@@ -463,11 +497,15 @@ function selectCanvas(id) {
 }
 
 function loadProject(project, preferredCanvas) {
+  const prevManifest = state.project?.manifestPath ?? null;
   state.project = project;
   state.assetsById = new Map((project?.assets ?? []).map((asset) => [asset.assetId, asset]));
   state.conflict = false;
   const exists = project?.canvases.some(({ canvasId }) => canvasId === preferredCanvas);
   selectCanvas(exists ? preferredCanvas : project?.canvases[0]?.canvasId ?? null);
+  if ((project?.manifestPath ?? null) !== prevManifest) {
+    agentPane.onProjectChanged();
+  }
 }
 
 function renderProject() {
@@ -746,9 +784,11 @@ function renderRecents() {
 }
 
 function setSettings(settings) {
-  state.settings = { ...settings, theme: 'dark' };
+  state.settings = { agentPanelWidth: 420, ...settings, theme: 'dark' };
   applyLanguage(state.settings.language);
   document.documentElement.dataset.theme = 'dark';
+  agentPane.applyWidth(state.settings.agentPanelWidth);
+  agentPane.onLanguageChanged();
   renderProject();
   renderRecents();
   refreshNodes();
@@ -1823,6 +1863,7 @@ document.addEventListener('keydown', (event) => {
   else if (!projectMenu.hidden) setProjectMenu(false, true);
   else if (!panel.hidden) toggleAssets(false);
   else if (!byId('task-panel').hidden) { tasks.show(false); byId('queue-button').focus(); }
+  else if (agentPane.closeIfOpen(true)) { event.preventDefault(); }
 });
 byId('notice-close').addEventListener('click', clearError);
 byId('asset-search').addEventListener('input', renderLibrary);
@@ -1928,6 +1969,7 @@ byId('settings-form').addEventListener('submit', (event) => {
       modelKeymap: byId('setting-model-keymap').value,
       videoPlayback: byId('setting-video-playback').value,
       ffmpegPath: byId('setting-ffmpeg-path').value.trim() || null,
+      agentPanelWidth: state.settings.agentPanelWidth || 420,
     }));
     void refreshFfmpegStatus();
     byId('settings-dialog').close();
@@ -1940,6 +1982,12 @@ for (const dismiss of document.querySelectorAll('[data-dismiss]')) {
 document.addEventListener('keydown', (event) => {
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing || document.querySelector('dialog[open]')) return;
   const key = event.key.toLowerCase();
+  if (event.shiftKey && key === 'a') {
+    event.preventDefault();
+    agentPane.toggle();
+    return;
+  }
+  if (event.shiftKey) return;
   if (!['s', 'n', 'o'].includes(key)) return;
   event.preventDefault();
   if (key === 's') run(save);

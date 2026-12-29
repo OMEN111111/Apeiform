@@ -10,7 +10,8 @@ internal sealed record Settings(
     bool CreateEditAuxNodes = false,
     string ModelKeymap = "maya",
     string VideoPlayback = "manual",
-    string? FfmpegPath = null);
+    string? FfmpegPath = null,
+    int AgentPanelWidth = 420);
 
 internal sealed class Preferences(string dataDirectory)
 {
@@ -70,7 +71,10 @@ internal sealed class Preferences(string dataDirectory)
             : settings.FfmpegPath.Trim();
         if (ffmpegPath is not null && !ffmpegPath.Any(char.IsControl) && Path.IsPathFullyQualified(ffmpegPath))
             ffmpegPath = Path.GetFullPath(ffmpegPath);
-        return settings with { VideoPlayback = videoPlayback, FfmpegPath = ffmpegPath };
+        var agentPanelWidth = settings.AgentPanelWidth <= 0
+            ? 420
+            : Math.Clamp(settings.AgentPanelWidth, 340, 720);
+        return settings with { VideoPlayback = videoPlayback, FfmpegPath = ffmpegPath, AgentPanelWidth = agentPanelWidth };
     }
 
     private static bool IsValid(Settings settings) =>
@@ -78,6 +82,7 @@ internal sealed class Preferences(string dataDirectory)
         (settings.AutoSaveSeconds == 0 || settings.AutoSaveSeconds is >= 5 and <= 3600) &&
         settings.ModelKeymap is "maya" or "max" or "blender" &&
         settings.VideoPlayback is "manual" or "hover" &&
+        settings.AgentPanelWidth is >= 340 and <= 720 &&
         (settings.FfmpegPath is null || (!settings.FfmpegPath.Any(char.IsControl) &&
             Path.IsPathFullyQualified(settings.FfmpegPath) &&
             string.Equals(Path.GetFileName(settings.FfmpegPath), "ffmpeg.exe", StringComparison.OrdinalIgnoreCase)));

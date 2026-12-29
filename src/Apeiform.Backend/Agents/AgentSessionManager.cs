@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Apeiform.Contracts;
 using Apeiform.Storage;
 
@@ -9,11 +10,19 @@ namespace Apeiform.Backend.Agents;
 public sealed class AgentSessionManager : IAsyncDisposable
 {
     private const int EventBufferLimit = 512;
+    private const int MaxAttachedContextUtf8Bytes = 16 * 1024;
+    private const int MaxAttachedContextItems = 12;
+    private const int MaxAttachedNodeIdChars = 128;
+    private const int MaxAttachedKindChars = 40;
+    private const int MaxAttachedTitleChars = 80;
+    private const int MaxAttachedSummaryChars = 300;
     private const int ProjectBusyMaxRetries = 3;
     private static readonly TimeSpan ProjectBusyRetryDelay = TimeSpan.FromMilliseconds(200);
+    private static readonly JsonSerializerOptions ContextJsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly Dictionary<string, IAgentAdapter> _adapters;
-    private readonly ConcurrentDictionary<Guid, ActiveSessionState> _sessions = new();
+    private readonly ConcurrentDictionary<SessionKey, ActiveSessionState> _sessions = new();
+    private readonly ConcurrentDictionary<SessionKey, byte> _verifiedSessions = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _projectGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly object _disposeLock = new();
@@ -39,13 +48,17 @@ public sealed class AgentSessionManager : IAsyncDisposable
         return adapter.ListModelsAsync(ct);
     }
 
-    public Task<AgentSession[]> ListSessionsAsync(string manifestPath, CancellationToken ct = default)
+    public async Task<AgentSession[]> ListSessionsAsync(string manifestPath, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return WithProjectAsync(RequireText(manifestPath), project => project.ListAgentSessions(), ct);
+        string normalized = NormalizeManifestPath(manifestPath);
+        AgentSession[] sessions = await WithProjectAsync(normalized, project => project.ListAgentSessions(), ct).ConfigureAwait(false);
+        foreach (AgentSession s in sessions)
+            _verifiedSessions[new SessionKey(normalized, s.SessionId)] = 0;
+        return sessions;
     }
 
-    public Task<AgentSession> CreateSessionAsync(AgentCreateSessionRequest request, CancellationToken ct = default)
+    public async Task<AgentSession> CreateSessionAsync(AgentCreateSessionRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         IAgentAdapter adapter = RequireAdapter(request.ChannelId);
@@ -67,8 +80,9 @@ public sealed class AgentSessionManager : IAsyncDisposable
             _ => adapter.Kind.ToString(),
         };
 
-        return WithProjectAsync(
-            RequireText(request.ManifestPath),
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        AgentSession created = await WithProjectAsync(
+            normalized,
             project => project.CreateAgentSession(
                 title,
                 request.CanvasId,
@@ -77,23 +91,59 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 adapter.DisplayName,
                 request.ModelId ?? string.Empty,
                 request.PermissionMode),
-            ct);
+            ct).ConfigureAwait(false);
+        _verifiedSessions[new SessionKey(normalized, created.SessionId)] = 0;
+        return created;
     }
 
-    public Task<AgentSessionHistory> GetSessionHistoryAsync(AgentSessionHistoryRequest request, CancellationToken ct = default)
+    public async Task<AgentSessionHistory> GetSessionHistoryAsync(AgentSessionHistoryRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return WithProjectAsync(RequireText(request.ManifestPath), project => project.GetAgentSessionHistory(request.SessionId), ct);
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        AgentSessionHistory history = await WithProjectAsync(normalized, project => project.GetAgentSessionHistory(request.SessionId), ct).ConfigureAwait(false);
+        _verifiedSessions[new SessionKey(normalized, history.Session.SessionId)] = 0;
+        return history;
     }
 
     public async Task<bool> DeleteSessionAsync(AgentDeleteSessionRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_sessions.TryRemove(request.SessionId, out ActiveSessionState? active))
-            await active.DisposeAsync().ConfigureAwait(false);
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        if (request.SessionId == Guid.Empty)
+            return false;
 
-        return await WithProjectAsync(RequireText(request.ManifestPath), project => project.DeleteAgentSession(request.SessionId), ct)
+        var key = new SessionKey(normalized, request.SessionId);
+        // Verify ownership in the caller's project BEFORE touching runtime or DB.
+        bool existsInProject = await VerifySessionInProjectAsync(key, "session-project-mismatch", "无权删除其他项目的会话。", ct).ConfigureAwait(false);
+        if (!existsInProject)
+            return false;
+
+        // First seal, deny pending permissions, and cancel any active turn BEFORE SQLite deletion,
+        // so a project_busy/IO failure never leaves a runaway turn or approvable permission alive.
+        if (_sessions.TryGetValue(key, out ActiveSessionState? active))
+            await active.SealAndCancelForDeleteAsync(ct).ConfigureAwait(false);
+
+        bool deleted = await WithProjectAsync(normalized, project => project.DeleteAgentSession(request.SessionId), ct)
             .ConfigureAwait(false);
+        if (deleted)
+        {
+            _verifiedSessions.TryRemove(key, out _);
+            if (_sessions.TryRemove(key, out ActiveSessionState? removed))
+                await removed.DisposeAsync().ConfigureAwait(false);
+        }
+        return deleted;
+    }
+
+    public async Task<AgentSession> RenameSessionAsync(AgentRenameSessionRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (request.SessionId == Guid.Empty)
+            throw new BackendException("invalid-payload", "A valid agent session ID is required.");
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        string title = RequireText(request.Title);
+        AgentSession renamed = await WithProjectAsync(normalized, project => project.RenameAgentSession(request.SessionId, title), ct).ConfigureAwait(false);
+        _verifiedSessions[new SessionKey(normalized, renamed.SessionId)] = 0;
+        return renamed;
     }
 
     public async Task<AgentSendPromptResult> SendPromptAsync(
@@ -102,16 +152,19 @@ public sealed class AgentSessionManager : IAsyncDisposable
         CancellationToken lifetimeToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        string manifestPath = RequireText(request.ManifestPath);
+        string manifestPath = NormalizeManifestPath(request.ManifestPath);
         string prompt = RequireText(request.Prompt);
         if (request.SessionId == Guid.Empty)
             throw new BackendException("invalid-payload", "A valid agent session ID is required.");
+        (string? attachedContextJson, NormalizedContextItem[] contextItems) = NormalizeAndValidateAttachedContext(request.AttachedContextJson);
 
         AgentSession session = await WithProjectAsync(
             manifestPath,
             project => project.GetAgentSession(request.SessionId)
                 ?? throw new ProjectException("agent_session_missing", "The selected agent session does not exist."),
             lifetimeToken).ConfigureAwait(false);
+        var key = new SessionKey(manifestPath, session.SessionId);
+        _verifiedSessions[key] = 0;
 
         IAgentAdapter adapter = RequireAdapter(session.ChannelId);
         if (!adapter.IsImplemented)
@@ -121,10 +174,10 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 $"{adapter.DisplayName} 适配器尚未实现（v0.6.1 仅支持 opencode acp 会话执行）。");
         }
 
-        string projectRoot = Path.GetDirectoryName(Path.GetFullPath(manifestPath))
+        string projectRoot = Path.GetDirectoryName(manifestPath)
             ?? throw new BackendException("invalid-payload", "Could not resolve project root directory.");
 
-        ActiveSessionState state = _sessions.GetOrAdd(session.SessionId, _ => new ActiveSessionState(session.SessionId));
+        ActiveSessionState state = _sessions.GetOrAdd(key, _ => new ActiveSessionState(session.SessionId, manifestPath));
 
         // Reject concurrent turns on the same session immediately before persisting any messages.
         if (!state.TryAcquireTurnSlot())
@@ -151,7 +204,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
                         "user",
                         prompt,
                         status: "completed",
-                        attachedContextJson: request.AttachedContextJson);
+                        attachedContextJson: attachedContextJson);
                     AgentMessage assistant = project.AppendAgentMessage(
                         session.SessionId,
                         turnId,
@@ -181,7 +234,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 userMessage.MessageId,
                 assistantMessage.MessageId,
                 effectiveModel,
-                prompt,
+                BuildEffectivePrompt(prompt, contextItems),
                 ownedCts,
                 onProjectEvent);
 
@@ -210,44 +263,79 @@ public sealed class AgentSessionManager : IAsyncDisposable
     public async Task<bool> CancelTurnAsync(AgentCancelTurnRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_sessions.TryGetValue(request.SessionId, out ActiveSessionState? state))
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        if (request.SessionId == Guid.Empty)
+            return false;
+        var key = new SessionKey(normalized, request.SessionId);
+        bool existsInProject = await VerifySessionInProjectAsync(key, "session-project-mismatch", "无权取消其他项目的会话回合。", ct).ConfigureAwait(false);
+        if (!existsInProject)
+            return false;
+        if (!_sessions.TryGetValue(key, out ActiveSessionState? state))
             return false;
         return await state.CancelActiveTurnAsync(request.TurnId, ct).ConfigureAwait(false);
     }
 
-    public AgentEventBatch PollEvents(AgentPollEventsRequest request)
+    public async Task<AgentEventBatch> PollEventsAsync(AgentPollEventsRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_sessions.TryGetValue(request.SessionId, out ActiveSessionState? state))
+        string normalized = NormalizeManifestPath(request.ManifestPath);
+        if (request.SessionId == Guid.Empty)
+            throw new BackendException("invalid-payload", "A valid agent session ID is required.");
+        var key = new SessionKey(normalized, request.SessionId);
+        if (_sessions.TryGetValue(key, out ActiveSessionState? active))
+            return active.ReadEvents(request.AfterSequence);
+
+        bool existsInProject = await VerifySessionInProjectAsync(key, "session-project-mismatch", "无权读取其他项目的会话事件。", ct).ConfigureAwait(false);
+        if (!existsInProject)
             return new AgentEventBatch(request.SessionId, 0, Active: false, []);
-        return state.ReadEvents(request.AfterSequence);
+
+        return _sessions.TryGetValue(key, out ActiveSessionState? state)
+            ? state.ReadEvents(request.AfterSequence)
+            : new AgentEventBatch(request.SessionId, 0, Active: false, []);
     }
 
     public bool RespondPermission(AgentPermissionDecisionRequest request)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        string normalized = NormalizeManifestPath(request.ManifestPath);
         if (request.SessionId == Guid.Empty)
             throw new BackendException("invalid-payload", "A valid agent session ID is required.");
         if (string.IsNullOrWhiteSpace(request.RequestId))
             throw new BackendException("invalid-payload", "A permission request ID is required.");
         if (string.IsNullOrWhiteSpace(request.ArgumentsSha256))
             throw new BackendException("invalid-payload", "Permission payload hash (ArgumentsSha256) is required.");
+        if (!Enum.IsDefined(request.Decision))
+            throw new BackendException("invalid-permission-decision", "不支持的权限决策类型，已拒绝。");
 
-        if (!_sessions.TryGetValue(request.SessionId, out ActiveSessionState? state))
+        var key = new SessionKey(normalized, request.SessionId);
+        if (!_sessions.TryGetValue(key, out ActiveSessionState? state))
         {
-            if (_sessions.Values.Any(s => s.HasPendingPermission(request.RequestId)))
+            ActiveSessionState? owner = _sessions.Values.FirstOrDefault(s => s.HasPendingPermission(request.RequestId));
+            if (owner is not null)
+            {
+                if (!string.Equals(owner.ManifestPath, normalized, StringComparison.OrdinalIgnoreCase))
+                    throw new BackendException("permission-project-mismatch", "权限请求不属于当前项目，已拒绝。");
                 throw new BackendException("permission-session-mismatch", "权限请求不属于指定会话，已拒绝。");
+            }
+            if (HasSessionInOtherProject(key))
+                throw new BackendException("permission-project-mismatch", "权限请求不属于当前项目，已拒绝。");
             return false;
         }
 
         if (!state.HasPendingPermission(request.RequestId))
         {
-            if (_sessions.Values.Any(s => s.SessionId != request.SessionId && s.HasPendingPermission(request.RequestId)))
+            ActiveSessionState? owner = _sessions.Values.FirstOrDefault(s => !ReferenceEquals(s, state) && s.HasPendingPermission(request.RequestId));
+            if (owner is not null)
+            {
+                if (!string.Equals(owner.ManifestPath, normalized, StringComparison.OrdinalIgnoreCase))
+                    throw new BackendException("permission-project-mismatch", "权限请求不属于当前项目，已拒绝。");
                 throw new BackendException("permission-session-mismatch", "权限请求不属于指定会话，已拒绝。");
+            }
             return false;
         }
 
         return state.ResolvePermission(
+            normalized,
             request.SessionId,
             request.RequestId,
             request.Decision,
@@ -340,141 +428,148 @@ public sealed class AgentSessionManager : IAsyncDisposable
         state.BeginTurn(turnId, turnCts, collector);
         try
         {
-            using (turnCts)
+            try
             {
-                if (state.Runtime is null || !state.Runtime.IsRunning)
+                using (turnCts)
                 {
-                    await state.ResetRuntimeAsync().ConfigureAwait(false);
-                    IAgentRuntimeSession runtime = await adapter.OpenSessionAsync(
-                        projectRoot,
-                        modelId,
-                        state.HandleStreamEventAsync,
-                        state.HandlePermissionRequestAsync,
-                        turnCts.Token).ConfigureAwait(false);
-
-                    // Guard against DisposeAsync racing with handshake: never orphan a newly spawned subprocess.
-                    await state.SetRuntimeOrDisposeAsync(runtime, () => _disposed).ConfigureAwait(false);
-
-                    if (!string.IsNullOrWhiteSpace(runtime.ExternalSessionId))
+                    if (state.Runtime is null || !state.Runtime.IsRunning)
                     {
-                        try
+                        await state.ResetRuntimeAsync().ConfigureAwait(false);
+                        IAgentRuntimeSession runtime = await adapter.OpenSessionAsync(
+                            projectRoot,
+                            modelId,
+                            state.HandleStreamEventAsync,
+                            state.HandlePermissionRequestAsync,
+                            turnCts.Token).ConfigureAwait(false);
+
+                        // Guard against DisposeAsync racing with handshake: never orphan a newly spawned subprocess.
+                        await state.SetRuntimeOrDisposeAsync(runtime, () => _disposed).ConfigureAwait(false);
+
+                        if (!string.IsNullOrWhiteSpace(runtime.ExternalSessionId))
                         {
-                            await WithProjectAsync(
-                                manifestPath,
-                                project =>
-                                {
-                                    project.UpdateAgentSessionExternalId(sessionId, runtime.ExternalSessionId);
-                                    return true;
-                                },
-                                turnCts.Token).ConfigureAwait(false);
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            Trace.WriteLine($"Failed to persist external_session_id for session {sessionId}: {ex.GetType().Name} - {ex.Message}");
+                            try
+                            {
+                                await WithProjectAsync(
+                                    manifestPath,
+                                    project =>
+                                    {
+                                        project.UpdateAgentSessionExternalId(sessionId, runtime.ExternalSessionId);
+                                        return true;
+                                    },
+                                    turnCts.Token).ConfigureAwait(false);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                Trace.WriteLine($"Failed to persist external_session_id for session {sessionId}: {ex.GetType().Name} - {ex.Message}");
+                            }
                         }
                     }
-                }
 
-                string stopReason = await state.Runtime!.SendPromptAsync(sessionId, turnId, prompt, turnCts.Token)
-                    .ConfigureAwait(false);
-                if (string.Equals(stopReason, "cancelled", StringComparison.OrdinalIgnoreCase))
-                    finalStatus = "cancelled";
+                    string stopReason = await state.Runtime!.SendPromptAsync(sessionId, turnId, prompt, turnCts.Token)
+                        .ConfigureAwait(false);
+                    if (string.Equals(stopReason, "cancelled", StringComparison.OrdinalIgnoreCase))
+                        finalStatus = "cancelled";
+                }
             }
-        }
-        catch (ObjectDisposedException) when (_disposed || state.IsDisposed)
-        {
-            finalStatus = "cancelled";
-            errorCode = "agent-service-disposed";
-            errorMessage = "后台服务已停止，当前 Agent 回合已中止。";
-            await state.ResetRuntimeAsync().ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
-        {
-            finalStatus = "cancelled";
-            errorCode = "agent-cancelled";
-            errorMessage = "当前 Agent 回合已取消。";
-            state.RecordAndCollectEvent(new AgentStreamEvent(
-                0, sessionId, turnId, AgentEventKind.Status, DateTimeOffset.UtcNow, DeltaText: "cancelled"));
-        }
-        catch (BackendException ex)
-        {
-            finalStatus = "error";
-            errorCode = ex.Code;
-            errorMessage = ex.Message;
-            await state.ResetRuntimeAsync().ConfigureAwait(false);
-            if (!collector.ErrorEventEmitted)
+            catch (ObjectDisposedException) when (_disposed || state.IsDisposed)
             {
+                finalStatus = "cancelled";
+                errorCode = "agent-service-disposed";
+                errorMessage = "后台服务已停止，当前 Agent 回合已中止。";
+                await state.ResetRuntimeAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
+            {
+                finalStatus = "cancelled";
+                errorCode = "agent-cancelled";
+                errorMessage = "当前 Agent 回合已取消。";
+                state.RecordAndCollectEvent(new AgentStreamEvent(
+                    0, sessionId, turnId, AgentEventKind.Status, DateTimeOffset.UtcNow, DeltaText: "cancelled"), force: true);
+            }
+            catch (BackendException ex)
+            {
+                finalStatus = "error";
+                errorCode = ex.Code;
+                errorMessage = ex.Message;
+                await state.ResetRuntimeAsync().ConfigureAwait(false);
+                if (!collector.ErrorEventEmitted)
+                {
+                    state.RecordAndCollectEvent(new AgentStreamEvent(
+                        0, sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
+                        ErrorCode: ex.Code, ErrorMessage: ex.Message), force: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                finalStatus = "error";
+                errorCode = "agent-internal-error";
+                errorMessage = AgentProcessLauncher.RedactSecrets(ex.Message);
+                await state.ResetRuntimeAsync().ConfigureAwait(false);
+                if (!collector.ErrorEventEmitted)
+                {
+                    state.RecordAndCollectEvent(new AgentStreamEvent(
+                        0, sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
+                        ErrorCode: errorCode, ErrorMessage: errorMessage), force: true);
+                }
+            }
+
+            // Seal runtime events and deny lingering permissions BEFORE DB writeback,
+            // while keeping Active=true until final SQLite persistence finishes (prevents read-before-write race).
+            state.SealTurnEvents(turnId);
+
+            (string finalContent, string? finalThinking, _) = collector.Snapshot();
+
+            // Persist final message with bounded project_busy retries; report failures instead of swallowing silently.
+            try
+            {
+                await WithProjectAsync(
+                    manifestPath,
+                    project =>
+                    {
+                        project.UpdateAgentMessage(assistantMessageId, finalContent, finalStatus, finalThinking, errorCode, errorMessage);
+                        return true;
+                    },
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                string persistError = $"回合结果写入项目数据库失败：{AgentProcessLauncher.RedactSecrets(ex.Message)}";
+                Trace.WriteLine($"AgentSessionManager writeback failure for session {sessionId}: {ex.GetType().Name} - {ex.Message}");
                 state.RecordAndCollectEvent(new AgentStreamEvent(
                     0, sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
-                    ErrorCode: ex.Code, ErrorMessage: ex.Message));
+                    ErrorCode: "agent-persist-failed", ErrorMessage: persistError), force: true);
+                if (finalStatus == "completed")
+                {
+                    finalStatus = "error";
+                    errorCode = "agent-persist-failed";
+                    errorMessage = persistError;
+                }
+                else if (string.IsNullOrWhiteSpace(errorMessage))
+                {
+                    errorMessage = persistError;
+                }
             }
-        }
-        catch (Exception ex)
-        {
-            finalStatus = "error";
-            errorCode = "agent-internal-error";
-            errorMessage = AgentProcessLauncher.RedactSecrets(ex.Message);
-            await state.ResetRuntimeAsync().ConfigureAwait(false);
-            if (!collector.ErrorEventEmitted)
-            {
-                state.RecordAndCollectEvent(new AgentStreamEvent(
-                    0, sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
-                    ErrorCode: errorCode, ErrorMessage: errorMessage));
-            }
+
+            onProjectEvent?.Invoke("agent.updated", manifestPath);
+
+            (_, _, AgentStreamEvent[] eventSnapshot) = collector.Snapshot();
+            return new AgentSendPromptResult(
+                sessionId,
+                turnId,
+                userMessageId,
+                assistantMessageId,
+                finalStatus,
+                finalContent,
+                finalThinking,
+                eventSnapshot,
+                errorCode,
+                errorMessage);
         }
         finally
         {
             state.EndTurn(turnId);
             state.ReleaseTurnSlot();
         }
-
-        (string finalContent, string? finalThinking, _) = collector.Snapshot();
-
-        // Persist final message with bounded project_busy retries; report failures instead of swallowing silently.
-        try
-        {
-            await WithProjectAsync(
-                manifestPath,
-                project =>
-                {
-                    project.UpdateAgentMessage(assistantMessageId, finalContent, finalStatus, finalThinking, errorCode, errorMessage);
-                    return true;
-                },
-                CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            string persistError = $"回合结果写入项目数据库失败：{AgentProcessLauncher.RedactSecrets(ex.Message)}";
-            Trace.WriteLine($"AgentSessionManager writeback failure for session {sessionId}: {ex.GetType().Name} - {ex.Message}");
-            state.RecordAndCollectEvent(new AgentStreamEvent(
-                0, sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
-                ErrorCode: "agent-persist-failed", ErrorMessage: persistError));
-            if (finalStatus == "completed")
-            {
-                finalStatus = "error";
-                errorCode = "agent-persist-failed";
-                errorMessage = persistError;
-            }
-            else if (string.IsNullOrWhiteSpace(errorMessage))
-            {
-                errorMessage = persistError;
-            }
-        }
-
-        onProjectEvent?.Invoke("agent.updated", manifestPath);
-
-        (_, _, AgentStreamEvent[] eventSnapshot) = collector.Snapshot();
-        return new AgentSendPromptResult(
-            sessionId,
-            turnId,
-            userMessageId,
-            assistantMessageId,
-            finalStatus,
-            finalContent,
-            finalThinking,
-            eventSnapshot,
-            errorCode,
-            errorMessage);
     }
 
     private static async Task ObserveBackgroundTurnAsync(Task<AgentSendPromptResult> turnTask)
@@ -502,9 +597,199 @@ public sealed class AgentSessionManager : IAsyncDisposable
             ? value
             : throw new BackendException("invalid-payload", "A required text parameter is empty.");
 
+    private static string NormalizeManifestPath(string manifestPath)
+    {
+        string raw = RequireText(manifestPath).Trim();
+        try
+        {
+            return Path.GetFullPath(raw);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new BackendException("invalid-payload", "The project manifest path is invalid.");
+        }
+    }
+
+    private async Task<bool> VerifySessionInProjectAsync(SessionKey key, string mismatchCode, string mismatchMessage, CancellationToken ct)
+    {
+        if (_sessions.ContainsKey(key) || _verifiedSessions.ContainsKey(key))
+            return true;
+
+        bool foundInCallerProject = await WithProjectAsync(
+            key.ManifestPath,
+            project => project.GetAgentSession(key.SessionId) is not null,
+            ct).ConfigureAwait(false);
+        if (foundInCallerProject)
+        {
+            _verifiedSessions[key] = 0;
+            return true;
+        }
+
+        if (HasSessionInOtherProject(key))
+            throw new BackendException(mismatchCode, mismatchMessage);
+
+        return false;
+    }
+
+    private bool HasSessionInOtherProject(SessionKey callerKey)
+    {
+        foreach (SessionKey k in _sessions.Keys)
+        {
+            if (k.SessionId == callerKey.SessionId && !string.Equals(k.ManifestPath, callerKey.ManifestPath, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        foreach (SessionKey k in _verifiedSessions.Keys)
+        {
+            if (k.SessionId == callerKey.SessionId && !string.Equals(k.ManifestPath, callerKey.ManifestPath, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private readonly struct SessionKey(string manifestPath, Guid sessionId) : IEquatable<SessionKey>
+    {
+        public string ManifestPath { get; } = manifestPath;
+        public Guid SessionId { get; } = sessionId;
+
+        public bool Equals(SessionKey other) =>
+            SessionId == other.SessionId &&
+            string.Equals(ManifestPath, other.ManifestPath, StringComparison.OrdinalIgnoreCase);
+
+        public override bool Equals(object? obj) => obj is SessionKey other && Equals(other);
+
+        public override int GetHashCode() =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(ManifestPath), SessionId);
+    }
+
+    internal sealed record NormalizedContextItem(string NodeId, string Kind, string Title, string Summary);
+
+    internal static (string? NormalizedJson, NormalizedContextItem[] Items) NormalizeAndValidateAttachedContext(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+            return (null, []);
+
+        string trimmed = rawJson.Trim();
+        if (Encoding.UTF8.GetByteCount(trimmed) > MaxAttachedContextUtf8Bytes)
+            throw new BackendException("invalid-payload", "附带画布上下文超出 16 KB（UTF-8）大小限制。");
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(trimmed, new JsonDocumentOptions { MaxDepth = 8 });
+        }
+        catch (JsonException)
+        {
+            throw new BackendException("invalid-payload", "附带画布上下文必须是合法的 JSON 数组。");
+        }
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+                throw new BackendException("invalid-payload", "附带画布上下文必须是 JSON 数组。");
+
+            int count = doc.RootElement.GetArrayLength();
+            if (count == 0)
+                return (null, []);
+            if (count > MaxAttachedContextItems)
+                throw new BackendException("invalid-payload", $"单次最多附带 {MaxAttachedContextItems} 个画布节点上下文。");
+
+            var items = new List<NormalizedContextItem>(count);
+            foreach (JsonElement elem in doc.RootElement.EnumerateArray())
+            {
+                if (elem.ValueKind != JsonValueKind.Object)
+                    throw new BackendException("invalid-payload", "附带画布上下文中的每一项必须是对象。");
+
+                string nodeId = ReadOptionalStringField(elem, "nodeId", MaxAttachedNodeIdChars, stripControls: true);
+                string rawKind = ReadOptionalStringField(elem, "kind", MaxAttachedKindChars * 2, stripControls: true);
+                string cleanKind = TruncateAndClean(
+                    AgentProcessLauncher.RedactSecrets(rawKind).Replace('[', ' ').Replace(']', ' '),
+                    MaxAttachedKindChars);
+                if (string.IsNullOrWhiteSpace(cleanKind))
+                    cleanKind = "node";
+
+                string rawTitle = ReadOptionalStringField(elem, "title", MaxAttachedTitleChars * 4, stripControls: false);
+                string cleanTitle = TruncateAndClean(AgentProcessLauncher.RedactSecrets(rawTitle), MaxAttachedTitleChars);
+
+                string rawSummary = ReadOptionalStringField(elem, "summary", MaxAttachedSummaryChars * 4, stripControls: false);
+                string cleanSummary = TruncateAndClean(AgentProcessLauncher.RedactSecrets(rawSummary), MaxAttachedSummaryChars);
+
+                items.Add(new NormalizedContextItem(nodeId, cleanKind, cleanTitle, cleanSummary));
+            }
+
+            string normalizedJson = JsonSerializer.Serialize(items, ContextJsonOptions);
+            if (Encoding.UTF8.GetByteCount(normalizedJson) > MaxAttachedContextUtf8Bytes)
+                throw new BackendException("invalid-payload", "规范化后的画布上下文超出 16 KB（UTF-8）大小限制。");
+
+            return (normalizedJson, [.. items]);
+        }
+    }
+
+    private static string ReadOptionalStringField(JsonElement obj, string propName, int hardInputCap, bool stripControls)
+    {
+        if (!obj.TryGetProperty(propName, out JsonElement val) || val.ValueKind == JsonValueKind.Null)
+            return string.Empty;
+        if (val.ValueKind != JsonValueKind.String)
+            throw new BackendException("invalid-payload", $"附带上下文的字段 '{propName}' 必须是字符串。");
+        string s = val.GetString() ?? string.Empty;
+        if (s.Length > hardInputCap)
+            s = s[..hardInputCap];
+        if (stripControls)
+            s = new string(s.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return s;
+    }
+
+    private static string TruncateAndClean(string value, int maxChars)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return string.Empty;
+        var sb = new StringBuilder(Math.Min(value.Length, maxChars + 4));
+        bool prevWs = false;
+        foreach (char ch in value)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            {
+                if (!prevWs && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    prevWs = true;
+                }
+                continue;
+            }
+            sb.Append(ch);
+            prevWs = false;
+        }
+        string cleaned = sb.ToString().Trim();
+        if (cleaned.Length <= maxChars)
+            return cleaned;
+        return maxChars > 1 ? cleaned[..(maxChars - 1)] + "…" : cleaned[..maxChars];
+    }
+
+    private static string BuildEffectivePrompt(string prompt, NormalizedContextItem[] items)
+    {
+        if (items.Length == 0)
+            return prompt;
+        var sb = new StringBuilder();
+        sb.AppendLine("[Attached Canvas Nodes]");
+        for (int i = 0; i < items.Length; i++)
+        {
+            NormalizedContextItem item = items[i];
+            sb.Append(i + 1).Append(". [").Append(item.Kind).Append(']');
+            if (!string.IsNullOrWhiteSpace(item.Title))
+                sb.Append(' ').Append(item.Title);
+            if (!string.IsNullOrWhiteSpace(item.Summary))
+                sb.Append(": ").Append(item.Summary);
+            sb.AppendLine();
+        }
+        sb.AppendLine();
+        sb.Append(prompt);
+        return sb.ToString();
+    }
+
     private sealed record PendingPermission(
+        string ManifestPath,
         Guid SessionId,
         string ArgumentsSha256,
+        AgentPermissionOption[] Options,
         TaskCompletionSource<AcpPermissionReply> Tcs);
 
     private sealed class TurnCollector(Guid turnId)
@@ -545,19 +830,22 @@ public sealed class AgentSessionManager : IAsyncDisposable
         }
     }
 
-    private sealed class ActiveSessionState(Guid sessionId) : IAsyncDisposable
+    private sealed class ActiveSessionState(Guid sessionId, string manifestPath) : IAsyncDisposable
     {
         private readonly object _sync = new();
         private readonly Queue<AgentStreamEvent> _events = new(EventBufferLimit);
-        private readonly ConcurrentDictionary<string, PendingPermission> _pendingPermissions = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, PendingPermission> _pendingPermissions = new(StringComparer.Ordinal);
         private readonly SemaphoreSlim _turnLock = new(1, 1);
         private long _sequence;
         private Guid? _activeTurnId;
+        private bool _acceptingRuntimeEvents;
         private CancellationTokenSource? _activeTurnCts;
         private TurnCollector? _activeCollector;
         private volatile bool _disposed;
 
         internal Guid SessionId => sessionId;
+
+        internal string ManifestPath => manifestPath;
 
         internal bool IsDisposed => _disposed;
 
@@ -601,37 +889,65 @@ public sealed class AgentSessionManager : IAsyncDisposable
             lock (_sync)
             {
                 _activeTurnId = turnId;
+                _acceptingRuntimeEvents = true;
                 _activeTurnCts = cts;
                 _activeCollector = collector;
             }
         }
 
+        internal void SealTurnEvents(Guid turnId)
+        {
+            List<PendingPermission> toDeny;
+            lock (_sync)
+            {
+                if (_activeTurnId == turnId)
+                    _acceptingRuntimeEvents = false;
+                toDeny = DrainPendingPermissionsLocked();
+            }
+            DenyPermissions(toDeny);
+        }
+
         internal void EndTurn(Guid turnId)
         {
+            List<PendingPermission> toDeny;
             lock (_sync)
             {
                 if (_activeTurnId == turnId)
                 {
                     _activeTurnId = null;
+                    _acceptingRuntimeEvents = false;
                     _activeTurnCts = null;
                     _activeCollector = null;
                 }
+                toDeny = DrainPendingPermissionsLocked();
             }
-            DenyAllPendingPermissions();
+            DenyPermissions(toDeny);
         }
 
         internal Task HandleStreamEventAsync(AgentStreamEvent raw)
         {
-            RecordAndCollectEvent(raw);
+            bool isPermissionTimeout = raw.Kind == AgentEventKind.Status &&
+                raw.Permission is not null &&
+                (string.Equals(raw.StopReason, "timeout", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(raw.DeltaText, "permission_timeout", StringComparison.OrdinalIgnoreCase));
+            RecordAndCollectEvent(raw, force: isPermissionTimeout);
             return Task.CompletedTask;
         }
 
-        internal AgentStreamEvent RecordAndCollectEvent(AgentStreamEvent raw)
+        internal AgentStreamEvent? RecordAndCollectEvent(AgentStreamEvent raw, bool force = false)
         {
             TurnCollector? collector;
             AgentStreamEvent stamped;
             lock (_sync)
             {
+                if (!force)
+                {
+                    if (!_acceptingRuntimeEvents || _activeTurnId is null)
+                        return null;
+                    if (raw.TurnId != Guid.Empty && raw.TurnId != _activeTurnId.Value)
+                        return null;
+                }
+
                 long seq = ++_sequence;
                 Guid effectiveTurn = raw.TurnId != Guid.Empty ? raw.TurnId : (_activeTurnId ?? Guid.Empty);
                 stamped = raw with { Sequence = seq, SessionId = sessionId, TurnId = effectiveTurn };
@@ -653,14 +969,27 @@ public sealed class AgentSessionManager : IAsyncDisposable
             }
         }
 
-        internal bool HasPendingPermission(string requestId) => _pendingPermissions.ContainsKey(requestId);
+        internal bool HasPendingPermission(string requestId)
+        {
+            lock (_sync)
+                return _pendingPermissions.ContainsKey(requestId);
+        }
 
         internal async Task<AcpPermissionReply> HandlePermissionRequestAsync(AgentPermissionRequestInfo info, CancellationToken ct)
         {
             Guid ownerSessionId = info.SessionId != Guid.Empty ? info.SessionId : sessionId;
             var tcs = new TaskCompletionSource<AcpPermissionReply>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var pending = new PendingPermission(ownerSessionId, info.ArgumentsSha256, tcs);
-            _pendingPermissions[info.RequestId] = pending;
+            var pending = new PendingPermission(manifestPath, ownerSessionId, info.ArgumentsSha256, info.Options ?? [], tcs);
+
+            // Atomically check active turn & accepting state under _sync before registering,
+            // closing the Seal/Cancel registration race completely.
+            lock (_sync)
+            {
+                if (_disposed || !_acceptingRuntimeEvents || _activeTurnId is null)
+                    return new AcpPermissionReply(AgentPermissionDecision.Deny);
+                _pendingPermissions[info.RequestId] = pending;
+            }
+
             try
             {
                 using CancellationTokenRegistration reg = ct.Register(() => tcs.TrySetResult(new AcpPermissionReply(AgentPermissionDecision.Deny)));
@@ -668,14 +997,31 @@ public sealed class AgentSessionManager : IAsyncDisposable
             }
             finally
             {
-                _pendingPermissions.TryRemove(info.RequestId, out _);
+                lock (_sync)
+                {
+                    if (_pendingPermissions.TryGetValue(info.RequestId, out PendingPermission? current) && ReferenceEquals(current, pending))
+                        _pendingPermissions.Remove(info.RequestId);
+                }
             }
         }
 
-        internal bool ResolvePermission(Guid callerSessionId, string requestId, AgentPermissionDecision decision, string providedSha256, string? optionId)
+        internal bool ResolvePermission(string callerManifestPath, Guid callerSessionId, string requestId, AgentPermissionDecision decision, string providedSha256, string? optionId)
         {
-            if (!_pendingPermissions.TryRemove(requestId, out PendingPermission? pending))
-                return false;
+            if (!Enum.IsDefined(decision))
+                throw new BackendException("invalid-permission-decision", "不支持的权限决策类型，已拒绝。");
+
+            PendingPermission? pending;
+            lock (_sync)
+            {
+                if (!_pendingPermissions.TryGetValue(requestId, out PendingPermission? peek))
+                    return false;
+
+                if (!string.Equals(peek.ManifestPath, callerManifestPath, StringComparison.OrdinalIgnoreCase))
+                    throw new BackendException("permission-project-mismatch", "权限请求不属于当前项目，已拒绝。");
+
+                _pendingPermissions.Remove(requestId);
+                pending = peek;
+            }
 
             if (pending.SessionId != callerSessionId)
             {
@@ -689,6 +1035,23 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 throw new BackendException("permission-hash-mismatch", "权限参数摘要不匹配，已拒绝本次授权。");
             }
 
+            if (decision is AgentPermissionDecision.AllowOnce or AgentPermissionDecision.AllowForSession)
+            {
+                string requiredKind = decision == AgentPermissionDecision.AllowForSession ? "allow_always" : "allow_once";
+                bool validOption = !string.IsNullOrWhiteSpace(optionId)
+                    ? pending.Options.Any(o =>
+                        string.Equals(o.OptionId, optionId, StringComparison.Ordinal) &&
+                        string.Equals(o.Kind, requiredKind, StringComparison.OrdinalIgnoreCase))
+                    : pending.Options.Any(o =>
+                        string.Equals(o.Kind, requiredKind, StringComparison.OrdinalIgnoreCase));
+
+                if (!validOption)
+                {
+                    pending.Tcs.TrySetResult(new AcpPermissionReply(AgentPermissionDecision.Deny));
+                    throw new BackendException("permission-option-mismatch", "权限决策与 Agent 提供的选项类型不匹配（禁止权限持续时间升级），已拒绝。");
+                }
+            }
+
             return pending.Tcs.TrySetResult(new AcpPermissionReply(decision, providedSha256, optionId));
         }
 
@@ -696,15 +1059,18 @@ public sealed class AgentSessionManager : IAsyncDisposable
         {
             CancellationTokenSource? cts;
             IAgentRuntimeSession? runtime;
+            List<PendingPermission> toDeny;
             lock (_sync)
             {
                 if (_activeTurnId is null || (expectedTurnId is Guid tid && tid != Guid.Empty && _activeTurnId != tid))
                     return false;
+                _acceptingRuntimeEvents = false;
                 cts = _activeTurnCts;
                 runtime = Runtime;
+                toDeny = DrainPendingPermissionsLocked();
             }
 
-            DenyAllPendingPermissions();
+            DenyPermissions(toDeny);
             if (runtime is not null)
             {
                 try { await runtime.CancelTurnAsync(ct).ConfigureAwait(false); }
@@ -716,6 +1082,33 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 catch (ObjectDisposedException) { }
             }
             return true;
+        }
+
+        internal async Task SealAndCancelForDeleteAsync(CancellationToken ct)
+        {
+            CancellationTokenSource? cts;
+            IAgentRuntimeSession? runtime;
+            List<PendingPermission> toDeny;
+            lock (_sync)
+            {
+                _acceptingRuntimeEvents = false;
+                cts = _activeTurnCts;
+                runtime = Runtime;
+                toDeny = DrainPendingPermissionsLocked();
+            }
+
+            DenyPermissions(toDeny);
+            if (runtime is not null)
+            {
+                try { await runtime.CancelTurnAsync(ct).ConfigureAwait(false); }
+                catch (Exception) { }
+            }
+            if (cts is not null)
+            {
+                try { await cts.CancelAsync().ConfigureAwait(false); }
+                catch (ObjectDisposedException) { }
+            }
+            await ResetRuntimeAsync().ConfigureAwait(false);
         }
 
         internal async Task ResetRuntimeAsync()
@@ -736,24 +1129,34 @@ public sealed class AgentSessionManager : IAsyncDisposable
             }
         }
 
-        private void DenyAllPendingPermissions()
+        private List<PendingPermission> DrainPendingPermissionsLocked()
         {
-            foreach (var pair in _pendingPermissions)
-            {
-                if (_pendingPermissions.TryRemove(pair.Key, out PendingPermission? pending))
-                    pending.Tcs.TrySetResult(new AcpPermissionReply(AgentPermissionDecision.Deny));
-            }
+            if (_pendingPermissions.Count == 0)
+                return [];
+            var drained = new List<PendingPermission>(_pendingPermissions.Values);
+            _pendingPermissions.Clear();
+            return drained;
+        }
+
+        private static void DenyPermissions(List<PendingPermission> items)
+        {
+            foreach (PendingPermission pending in items)
+                pending.Tcs.TrySetResult(new AcpPermissionReply(AgentPermissionDecision.Deny));
         }
 
         public async ValueTask DisposeAsync()
         {
+            List<PendingPermission> toDeny;
             lock (_sync)
             {
                 if (_disposed)
                     return;
                 _disposed = true;
+                _acceptingRuntimeEvents = false;
+                toDeny = DrainPendingPermissionsLocked();
             }
 
+            DenyPermissions(toDeny);
             await CancelActiveTurnAsync(null, CancellationToken.None).ConfigureAwait(false);
             await ResetRuntimeAsync().ConfigureAwait(false);
         }

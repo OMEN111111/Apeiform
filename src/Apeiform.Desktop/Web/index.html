@@ -24,6 +24,12 @@
       </div>
     </div>
     <button id="preferences-button" type="button" class="quiet" data-i18n="preferences"></button>
+    <button id="topbar-agent-button" type="button" class="quiet topbar-agent-btn" aria-controls="agent-panel" aria-expanded="false" data-title="agentPanelToggle">
+      <svg class="topbar-agent-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
+      <span data-i18n="agentPanelTitle"></span>
+      <span class="agent-running-dot" aria-hidden="true" hidden></span>
+      <span class="agent-badge-count" hidden></span>
+    </button>
     <div class="grow"></div>
     <div class="caption-buttons">
       <button id="window-minimize" type="button" data-label="minimizeWindow" data-title="minimizeWindow"><span aria-hidden="true"></span></button>
@@ -34,7 +40,8 @@
   <nav class="tabbar" id="tabs" data-label="canvasTabs" hidden></nav>
 
   <main class="workspace">
-    <section id="welcome" class="welcome" aria-labelledby="welcome-title">
+    <div class="workspace-main">
+      <section id="welcome" class="welcome" aria-labelledby="welcome-title">
       <div class="welcome-copy">
         <span class="welcome-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
         <h1 id="welcome-title" data-i18n="welcomeTitle"></h1>
@@ -412,6 +419,11 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
         </button>
         <button id="queue-button" type="button" class="floating-action" aria-controls="task-panel" aria-expanded="false" data-label="queue" data-title="queue"><span class="queue-icon" aria-hidden="true"></span><span id="task-count" class="task-count" hidden></span></button>
+        <button id="agent-button" type="button" class="floating-action" aria-controls="agent-panel" aria-expanded="false" data-label="agentPanelToggle" data-title="agentPanelToggle">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
+          <span class="agent-running-dot" aria-hidden="true" hidden></span>
+          <span class="agent-badge-count" hidden></span>
+        </button>
         <button id="generate" type="button" class="floating-action primary" data-label="generate" data-title="generate"><span class="generate-icon" aria-hidden="true"></span></button>
       </div>
       <div id="canvas-empty" class="canvas-empty">
@@ -471,10 +483,72 @@
       <ul id="task-list" class="task-list"></ul>
     </aside>
 
-    <div id="notice" class="notice" role="alert" hidden>
-      <span id="notice-message"></span>
-      <button id="notice-close" type="button" class="icon-button" data-label="close">×</button>
+      <div id="notice" class="notice" role="alert" hidden>
+        <span id="notice-message"></span>
+        <button id="notice-close" type="button" class="icon-button" data-label="close">×</button>
+      </div>
     </div>
+
+    <aside id="agent-panel" class="agent-panel" data-open="false" aria-hidden="true" inert data-label="agentPanelTitle">
+      <div id="agent-resize-handle" class="agent-resize-handle" role="separator" aria-orientation="vertical" data-label="agentResizePanel"></div>
+      <div class="agent-panel-inner">
+        <header class="agent-panel-header">
+          <div class="agent-header-row">
+            <h2 class="agent-panel-heading" data-i18n="agentPanelTitle"></h2>
+            <div class="agent-session-bar">
+              <select id="agent-session-select" class="agent-session-select" data-label="agentSessionSelect"></select>
+              <button id="agent-session-new" type="button" class="icon-button agent-ctrl-btn" data-label="agentNewSession" data-title="agentNewSession">+</button>
+              <button id="agent-session-rename" type="button" class="icon-button agent-ctrl-btn" data-label="agentRenameSession" data-title="agentRenameSession">✎</button>
+              <button id="agent-session-delete" type="button" class="icon-button agent-ctrl-btn agent-ctrl-danger" data-label="agentDeleteSession" data-title="agentDeleteSession">⌫</button>
+            </div>
+            <button id="agent-close-btn" type="button" class="icon-button agent-ctrl-btn" data-label="close" data-title="close">×</button>
+          </div>
+          <div id="agent-rename-row" class="agent-rename-row" hidden>
+            <input id="agent-rename-input" type="text" maxlength="100" data-placeholder="agentRenamePlaceholder" autocomplete="off">
+            <button id="agent-rename-save" type="button" class="primary agent-mini-btn" data-i18n="save"></button>
+            <button id="agent-rename-cancel" type="button" class="quiet agent-mini-btn" data-i18n="cancel"></button>
+          </div>
+          <div class="agent-controls-row">
+            <div class="agent-channel-picker">
+              <select id="agent-channel-select" class="agent-channel-select" data-label="agentChannelLabel"></select>
+              <button id="agent-channel-refresh" type="button" class="icon-button agent-ctrl-btn" data-label="agentRefreshProviders" data-title="agentRefreshProviders">↻</button>
+              <button id="agent-channel-details-toggle" type="button" class="quiet agent-mini-btn" aria-expanded="false" aria-controls="agent-channel-details" data-i18n="agentChannelStatusBtn"></button>
+            </div>
+            <div class="agent-subcontrols-row">
+              <div id="agent-model-wrap" class="agent-model-wrap">
+                <select id="agent-model-select" class="agent-model-select" data-label="model"></select>
+                <button id="agent-model-refresh" type="button" class="icon-button agent-ctrl-btn" data-label="agentRefreshModels" data-title="agentRefreshModels">↻</button>
+              </div>
+              <span id="agent-perm-mode-badge" class="agent-perm-mode-badge"></span>
+            </div>
+            <p id="agent-model-note" class="agent-model-note" hidden></p>
+          </div>
+          <div id="agent-channel-details" class="agent-channel-details" hidden></div>
+          <div id="agent-channel-banner" class="agent-channel-banner" hidden></div>
+        </header>
+
+        <div id="agent-messages" class="agent-messages" role="log" aria-live="polite"></div>
+
+        <div id="agent-perm-slot" class="agent-perm-slot" hidden></div>
+
+        <footer class="agent-composer-wrap">
+          <div class="agent-composer">
+            <div id="agent-context-bar" class="agent-context-bar">
+              <button id="agent-attach-btn" type="button" class="quiet agent-attach-btn" data-i18n="agentAttachSelected"></button>
+              <div id="agent-context-chips" class="agent-context-chips" hidden></div>
+            </div>
+            <textarea id="agent-prompt-input" class="agent-prompt-input" rows="2" maxlength="16000" data-placeholder="agentPromptPlaceholder"></textarea>
+            <div class="agent-composer-footer">
+              <span id="agent-composer-note" class="agent-composer-note"></span>
+              <div class="agent-composer-actions">
+                <button id="agent-stop-btn" type="button" class="danger agent-mini-btn" hidden data-i18n="agentStopTurn"></button>
+                <button id="agent-send-btn" type="button" class="primary agent-mini-btn" disabled data-i18n="agentSend"></button>
+              </div>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </aside>
   </main>
 
   <footer class="statusbar">
@@ -1457,6 +1531,16 @@
       <button id="ad-cancel" type="button" class="quiet" data-dismiss="asset-delete-dialog" data-i18n="cancel"></button>
       <button id="ad-confirm-permanent" type="button" class="danger" hidden data-i18n="confirmPermanentDelete"></button>
       <button id="ad-confirm" type="button" class="danger" data-i18n="deleteAssetConfirm"></button>
+    </div>
+  </dialog>
+
+  <dialog id="agent-delete-dialog">
+    <h2 data-i18n="agentDeleteSessionTitle"></h2>
+    <p><strong id="agent-delete-session-title"></strong></p>
+    <p class="subtle" data-i18n="agentDeleteSessionHint"></p>
+    <div class="dialog-actions">
+      <button type="button" class="quiet" data-dismiss="agent-delete-dialog" data-i18n="cancel"></button>
+      <button id="agent-delete-confirm" type="button" class="danger" data-i18n="agentDeleteSessionConfirm"></button>
     </div>
   </dialog>
 </body>

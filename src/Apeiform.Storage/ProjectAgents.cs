@@ -217,6 +217,24 @@ public sealed partial class ProjectStore
         return existed;
     });
 
+    public AgentSession RenameAgentSession(Guid sessionId, string title) => InProject(() =>
+    {
+        string cleanTitle = NormalizeName(title);
+        string nowText = FormatTimestamp(DateTimeOffset.UtcNow);
+        AgentSession? updated = null;
+        database.Transaction(() =>
+        {
+            RequireAgentSessionExists(sessionId);
+            database.Execute(
+                "UPDATE agent_session SET title=?, updated_at=? WHERE id=?",
+                cleanTitle, nowText, Id(sessionId));
+            updated = database.Query(
+                ReadAgentSessionSql + " WHERE id=?",
+                ReadAgentSessionRow, Id(sessionId)).Single();
+        });
+        return updated!;
+    });
+
     private void RequireAgentSessionExists(Guid sessionId)
     {
         if (sessionId == Guid.Empty ||

@@ -283,6 +283,7 @@ internal sealed class ServiceState : IAsyncDisposable
                 "agents.models" => await _agents.ListModelsAsync(RequirePayload<AgentListModelsRequest>(request).ProviderId, token).ConfigureAwait(false),
                 "agents.sessions.list" => await _agents.ListSessionsAsync(RequirePayload<AgentListSessionsRequest>(request).ManifestPath, token).ConfigureAwait(false),
                 "agents.sessions.create" => await CreateAgentSessionAsync(RequirePayload<AgentCreateSessionRequest>(request), token).ConfigureAwait(false),
+                "agents.sessions.rename" => await RenameAgentSessionAsync(RequirePayload<AgentRenameSessionRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.history" => await _agents.GetSessionHistoryAsync(RequirePayload<AgentSessionHistoryRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.delete" => await DeleteAgentSessionAsync(RequirePayload<AgentDeleteSessionRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.send" => await _agents.SendPromptAsync(
@@ -290,7 +291,7 @@ internal sealed class ServiceState : IAsyncDisposable
                     (eventType, manifestPath) => AppendEvent(eventType, manifestPath),
                     _lifetime).ConfigureAwait(false),
                 "agents.sessions.cancel" => await _agents.CancelTurnAsync(RequirePayload<AgentCancelTurnRequest>(request), token).ConfigureAwait(false),
-                "agents.sessions.events" => _agents.PollEvents(RequirePayload<AgentPollEventsRequest>(request)),
+                "agents.sessions.events" => await _agents.PollEventsAsync(RequirePayload<AgentPollEventsRequest>(request), token).ConfigureAwait(false),
                 "agents.sessions.permission" => _agents.RespondPermission(RequirePayload<AgentPermissionDecisionRequest>(request)),
                 _ => throw new BackendException("unknown-method", "Unknown agent service method."),
             };
@@ -328,6 +329,13 @@ internal sealed class ServiceState : IAsyncDisposable
         AgentSession created = await _agents.CreateSessionAsync(request, token).ConfigureAwait(false);
         AppendEvent("agent.updated", request.ManifestPath);
         return created;
+    }
+
+    private async Task<AgentSession> RenameAgentSessionAsync(AgentRenameSessionRequest request, CancellationToken token)
+    {
+        AgentSession renamed = await _agents.RenameSessionAsync(request, token).ConfigureAwait(false);
+        AppendEvent("agent.updated", request.ManifestPath);
+        return renamed;
     }
 
     private async Task<bool> DeleteAgentSessionAsync(AgentDeleteSessionRequest request, CancellationToken token)

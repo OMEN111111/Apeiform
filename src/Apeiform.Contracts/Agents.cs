@@ -26,6 +26,7 @@ public enum AgentEventKind
     ToolCallStart,
     ToolCallUpdate,
     ToolCallResult,
+    Plan,
     PermissionRequest,
     Status,
     Completed,
@@ -118,6 +119,11 @@ public sealed record AgentPermissionOption(
     string Name,
     string? Kind = null);
 
+public sealed record AgentPlanEntry(
+    string Content,
+    string? Status = null,
+    string? Priority = null);
+
 public sealed record AgentPermissionRequestInfo(
     string RequestId,
     Guid SessionId,
@@ -125,7 +131,8 @@ public sealed record AgentPermissionRequestInfo(
     string? Title = null,
     string? ArgumentsJson = null,
     string ArgumentsSha256 = "",
-    AgentPermissionOption[]? Options = null);
+    AgentPermissionOption[]? Options = null,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record AgentStreamEvent(
     long Sequence,
@@ -138,7 +145,8 @@ public sealed record AgentStreamEvent(
     AgentPermissionRequestInfo? Permission = null,
     string? StopReason = null,
     string? ErrorCode = null,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    AgentPlanEntry[]? Plan = null);
 
 public sealed record AgentListModelsRequest(string ProviderId);
 
@@ -155,6 +163,8 @@ public sealed record AgentCreateSessionRequest(
 public sealed record AgentSessionHistoryRequest(string ManifestPath, Guid SessionId);
 
 public sealed record AgentDeleteSessionRequest(string ManifestPath, Guid SessionId);
+
+public sealed record AgentRenameSessionRequest(string ManifestPath, Guid SessionId, string Title);
 
 public sealed record AgentSendPromptRequest(
     string ManifestPath,
@@ -179,7 +189,7 @@ public sealed record AgentSendPromptResult(
 
 public sealed record AgentCancelTurnRequest(string ManifestPath, Guid SessionId, Guid? TurnId = null);
 
-public sealed record AgentPollEventsRequest(Guid SessionId, long AfterSequence = 0);
+public sealed record AgentPollEventsRequest(string ManifestPath, Guid SessionId, long AfterSequence = 0);
 
 public sealed record AgentEventBatch(
     Guid SessionId,
@@ -188,6 +198,7 @@ public sealed record AgentEventBatch(
     AgentStreamEvent[] Events);
 
 public sealed record AgentPermissionDecisionRequest(
+    string ManifestPath,
     Guid SessionId,
     string RequestId,
     AgentPermissionDecision Decision,
