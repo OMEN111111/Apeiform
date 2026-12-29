@@ -88,9 +88,7 @@ internal sealed partial class MainWindow
             Padding = padding;
     }
 
-    private void UpdateFrameColor() => BackColor = preferences.Value.Theme == "light"
-        ? Color.FromArgb(244, 246, 241)
-        : Color.FromArgb(25, 28, 26);
+    private void UpdateFrameColor() => BackColor = Color.FromArgb(20, 22, 26);
 
     private void ToggleMaximized() => WindowState = WindowState == FormWindowState.Maximized
         ? FormWindowState.Normal

@@ -1,5 +1,13 @@
 # 更新日志
 
+## v0.6.2
+
+- 完成 **UI 设计系统与全局视觉重构（深色唯一主题「静默精密的暗房工作台」）**：
+  - **全量 CSS 设计令牌体系**：在 [style.css](src/Apeiform.Desktop/Web/style.css) 建立完整的语义 CSS 变量体系（覆盖背景四阶 `#0E0F12`/`#14161A`/`#1B1E24`/`#232730`、凹陷输入底 `#111317`、纯暗媒体舞台 `#090A0C`、半透明发丝线三阶边框、四级中性文字、精密钴蓝主强调色 `#3566DF`/`#5B8AF5`/`#7AA2FF`、正交低饱和 Success/Warning/Error/Info 状态色、节点类别色、连线色、中英文字族与等宽字体栈、4px 间距阶梯、5 级圆角、分级阴影、过渡动效、z-index 层级，以及为 `v0.6.3` Agent 会话面板预留的 `--agent-*` 语义令牌）；移除半成品浅色主题分支并对旧配置静默归一至深色。
+  - **画布、节点与连线视觉重塑**：在 [canvas-render.mjs](src/Apeiform.Desktop/Web/canvas-render.mjs)、[node-editor.mjs](src/Apeiform.Desktop/Web/node-editor.mjs) 与 [index.html](src/Apeiform.Desktop/Web/index.html) 中废除跨层硬编码绿灰常量，统一从 CSS 令牌解析，消除低/高缩放切换跳色；升级双层缩放自适应点阵网格、节点顶部 2px 类别微色条、左右端口锚点、运行中呼吸脉冲与失败红框、正/负向文本角色胶囊、按输入类型分色的贝塞尔连线（含终点圆点、选中高亮降噪与运行中数据流虚线动画）。
+  - **界面壳层、浮层面板与基础控件统一**：升级无边框顶栏、品牌标识（[icon.svg](src/Apeiform.Desktop/Web/icon.svg)）、标签页栏、毛玻璃浮岛画布工具栏、右侧资产/任务浮层抽屉、分段控制器、任务多态状态徽标（[tasks-pane.mjs](src/Apeiform.Desktop/Web/tasks-pane.mjs)）与自定义平滑进度条、渠道/设置对话框等宽参数输入框、四语义 Toast（提升至 `--z-toast` 避免被侧栏遮挡）、全局细暗色定制滚动条及完整基础控件五态（补齐此前缺失的 `.danger` 与 `.checkbox-field` 样式）。
+  - **3D/图片/视频工具与桌面壳层色系同步**：收拢 [index.html](src/Apeiform.Desktop/Web/index.html)、[providers-pane.mjs](src/Apeiform.Desktop/Web/providers-pane.mjs)、[image-tools.mjs](src/Apeiform.Desktop/Web/image-tools.mjs) 与 [video-tools.mjs](src/Apeiform.Desktop/Web/video-tools.mjs) 中的静态内联样式与旧硬编码颜色；同步 [model-viewport.mjs](src/Apeiform.Desktop/Web/model-viewport.mjs) 3D 视口背景/网格/线框及 [MainWindow.cs](src/Apeiform.Desktop/MainWindow.cs)、[MainWindow.Chrome.cs](src/Apeiform.Desktop/MainWindow.Chrome.cs) 窗口与 WebView2 默认底色，消除启动绿闪。
+
 ## v0.6.1
 
 - 新增 **Agent 渠道地基（纯后端与存储层，无前端 UI）**：

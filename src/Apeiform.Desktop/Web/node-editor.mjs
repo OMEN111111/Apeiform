@@ -84,8 +84,8 @@ export function createNodeEditor({
     const step = w / bars.length;
     const mid = h / 2;
     const style = getComputedStyle(document.documentElement);
-    const activeColor = style.getPropertyValue('--accent')?.trim() || '#5ca8ff';
-    const idleColor = style.getPropertyValue('--muted')?.trim() || '#6c7788';
+    const activeColor = style.getPropertyValue('--wave-active')?.trim() || style.getPropertyValue('--accent-border')?.trim();
+    const idleColor = style.getPropertyValue('--wave-idle')?.trim() || style.getPropertyValue('--border-solid-strong')?.trim();
     for (let i = 0; i < bars.length; i++) {
       const amp = Math.max(0.08, Math.min(1, Number(bars[i]) || 0.08));
       const bh = amp * (h - 8);
@@ -699,7 +699,11 @@ export function createNodeEditor({
       if (videoToolbar) videoToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'video');
       if (audioToolbar) audioToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'audio');
       if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
-      if (textNode && textRole.value !== (node.textRole ?? 'normal')) textRole.value = node.textRole ?? 'normal';
+      if (textNode) {
+        const roleVal = node.textRole ?? 'normal';
+        if (textRole.value !== roleVal) textRole.value = roleVal;
+        textRole.dataset.role = roleVal;
+      }
       if (prompt.isConnected && composing !== prompt && prompt.value !== (node.text ?? '')) prompt.value = node.text ?? '';
       if (assetNode) {
         setOptions(assetSelect, [['', text('chooseProjectAsset')], ...[...assets.values()].map((asset) => [asset.assetId, asset.name])], node.assetId ?? '');
@@ -707,7 +711,12 @@ export function createNodeEditor({
       }
       if (generatorNode) syncGenerator(node.generator);
       const problem = info?.missing ? text('missing') : info?.changedOnDisk ? text('changed') : '';
-      const status = node.outputStatus ?? node.taskStatus;
+      const status = node.outputStatus ?? node.taskStatus ?? '';
+      const warningStatus = status === 'partial' || status === 'partial-success' || status === 'unknown';
+      if (status) card.dataset.status = status;
+      else delete card.dataset.status;
+      if (problem || (node.error && !warningStatus)) card.dataset.hasError = 'true';
+      else delete card.dataset.hasError;
       const state = node.kind === 'task-output' && status ? text(`status-${status}`) : '';
       const detail = [state, problem, node.error].filter(Boolean).join(' · ');
       if (details.textContent !== detail) details.textContent = detail;
@@ -1357,6 +1366,13 @@ export function createNodeEditor({
       const bounds = { x: -x / zoom - margin, y: -y / zoom - margin,
         width: stage.clientWidth / zoom + 2 * margin, height: stage.clientHeight / zoom + 2 * margin };
       const selection = new Map(selected.map((id, index) => [id, index + 1]));
+      const connectedIn = new Set();
+      const connectedOut = new Set();
+      for (const edge of scene.edges) {
+        if (!scene.visibleIds.has(edge.from) || !scene.visibleIds.has(edge.to)) continue;
+        connectedOut.add(edge.from);
+        connectedIn.add(edge.to);
+      }
       for (let index = scene.visible.length - 1; index >= 0 && ids.size < 120; index--) {
         const node = scene.visible[index];
         if (!editableKinds.has(node.kind)) continue;
@@ -1373,6 +1389,16 @@ export function createNodeEditor({
           view?.card.remove();
           view = createView(node);
           views.set(node.id, view);
+        }
+        const hasIn = connectedIn.has(node.id) ? 'true' : '';
+        const hasOut = connectedOut.has(node.id) ? 'true' : '';
+        if ((view.card.dataset.hasIn || '') !== hasIn) {
+          if (hasIn) view.card.dataset.hasIn = 'true';
+          else delete view.card.dataset.hasIn;
+        }
+        if ((view.card.dataset.hasOut || '') !== hasOut) {
+          if (hasOut) view.card.dataset.hasOut = 'true';
+          else delete view.card.dataset.hasOut;
         }
         view.place(rect, index + 1, selection.get(node.id), selected.length === 1 && selected[0] === node.id);
         view.sync(node, assetMap, force);

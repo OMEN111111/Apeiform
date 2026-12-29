@@ -849,8 +849,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
           const caption = document.createElement('span');
           caption.textContent = name;
           const badge = document.createElement('span');
-          badge.className = linkInfo.missing ? 'issue' : 'subtle';
-          badge.style.gridColumn = '2 / -1';
+          badge.className = `${linkInfo.missing ? 'issue' : 'subtle'} binding-span-full`;
           badge.textContent = linkInfo.missing
             ? `${text('wfMissingLink')} #${linkInfo.fromNode}`
             : `${text('wfLinkedFrom')}: #${linkInfo.fromNode} · ${linkInfo.fromClass} [${linkInfo.fromSlot}]`;
@@ -868,8 +867,7 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
           const caption = document.createElement('span');
           caption.textContent = name;
           const desc = document.createElement('span');
-          desc.className = 'subtle';
-          desc.style.gridColumn = '2 / -1';
+          desc.className = 'subtle binding-span-full';
           const valPreview = typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
           desc.textContent = `${valPreview} · ${text('wfUnknownType')}${spec?.rawType ? ` (${spec.rawType})` : ''}`;
           row.append(caption, desc);
@@ -1686,8 +1684,7 @@ export function renderWorkflowParameters(container, model, overrides = null, con
     meta.append(summary);
     for (const line of readonlyLines) {
       const p = document.createElement('div');
-      p.className = 'subtle';
-      p.style.fontSize = '11px';
+      p.className = 'subtle workflow-note-xs';
       p.textContent = line;
       meta.append(p);
     }

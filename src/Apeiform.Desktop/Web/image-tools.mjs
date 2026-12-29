@@ -249,7 +249,7 @@ export function createImageTools({
       if (tool === 'polygon') {
         polyPoints.push(pt);
         octx.putImageData(undoStack[undoStack.length - 1], 0, 0);
-        octx.strokeStyle = '#c4ef93';
+        octx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent-border').trim();
         octx.lineWidth = Math.max(2, overlay.width / 250);
         octx.beginPath();
         octx.moveTo(polyPoints[0].x, polyPoints[0].y);
@@ -545,11 +545,12 @@ export function createImageTools({
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
+      const css = getComputedStyle(document.documentElement);
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = '#252a27';
+      ctx.fillStyle = css.getPropertyValue('--bg-2').trim();
       ctx.fillRect(0, 0, w, h);
       ctx.drawImage(img, left, top);
-      ctx.strokeStyle = '#c4ef93';
+      ctx.strokeStyle = css.getPropertyValue('--accent-border').trim();
       ctx.lineWidth = Math.max(2, w / 250);
       ctx.strokeRect(left, top, img.naturalWidth, img.naturalHeight);
       byId('outpaint-dims').textContent = `${img.naturalWidth}×${img.naturalHeight} → ${w}×${h}`;

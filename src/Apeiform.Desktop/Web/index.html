@@ -55,6 +55,8 @@
         <div id="canvas-marquee" aria-hidden="true" hidden></div>
         <template id="canvas-node-template">
           <section class="canvas-node-card" role="group">
+            <span class="node-port node-port-in" aria-hidden="true"></span>
+            <span class="node-port node-port-out" aria-hidden="true"></span>
             <div class="node-image-toolbar" data-node-control="image-toolbar" role="toolbar" data-label="imageTools" hidden>
               <button type="button" class="quiet" data-img-tool="img-preview" data-label="previewImage" data-title="previewImage">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -519,7 +521,7 @@
       <label data-i18n="language" for="setting-language"></label>
       <select id="setting-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
       <label data-i18n="theme" for="setting-theme"></label>
-      <select id="setting-theme"><option value="dark" data-i18n="dark"></option><option value="light" data-i18n="light"></option></select>
+      <select id="setting-theme" disabled><option value="dark" data-i18n="dark"></option></select>
       <label data-i18n="autoSave" for="setting-auto-save"></label>
       <input id="setting-auto-save" type="number" min="0" max="3600" step="1" required>
       <p class="subtle" data-i18n="autoSaveHint"></p>
@@ -1024,7 +1026,7 @@
         <section id="mi-anim-section" class="mi-anim-section">
           <div class="mi-anim-header">
             <strong data-i18n="modelAnimTitle"></strong>
-            <label class="checkbox-field"><input id="mi-skel-show" type="checkbox"><span data-i18n="modelSkelShow"></span></label>
+            <label class="check-label"><input id="mi-skel-show" type="checkbox"><span data-i18n="modelSkelShow"></span></label>
           </div>
           <div id="mi-anim-empty" class="subtle" data-i18n="modelAnimEmpty"></div>
           <div id="mi-anim-controls" hidden>
@@ -1039,7 +1041,7 @@
                 <option value="1.5">1.5x</option>
                 <option value="2">2x</option>
               </select></label>
-              <label class="checkbox-field"><input id="mi-anim-loop" type="checkbox" checked><span data-i18n="modelAnimLoop"></span></label>
+              <label class="check-label"><input id="mi-anim-loop" type="checkbox" checked><span data-i18n="modelAnimLoop"></span></label>
             </div>
             <div class="mi-anim-timeline">
               <input id="mi-anim-time" type="range" min="0" max="1" step="0.01" value="0">
@@ -1404,7 +1406,7 @@
     </div>
     <div class="node-field-pair">
       <label class="field"><span data-i18n="bTimeOffset"></span><input id="vcm-offset" type="range" min="-10" max="10" step="0.05" value="0"></label>
-      <input id="vcm-offset-num" type="number" min="-10" max="10" step="0.05" value="0" style="width: 84px">
+      <input id="vcm-offset-num" class="offset-num-input" type="number" min="-10" max="10" step="0.05" value="0">
       <span id="vcm-status" class="subtle"></span>
     </div>
   </dialog>

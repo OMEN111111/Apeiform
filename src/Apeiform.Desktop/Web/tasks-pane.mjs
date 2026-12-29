@@ -1,5 +1,5 @@
 export const activeTask = (task) => ['queued', 'waiting', 'running'].includes(task.status);
-const failedTask = (task) => ['failed', 'blocked', 'cancelled', 'unknown', 'interrupted', 'partial', 'partial-success'].includes(task.status);
+const failedTask = (task) => ['failed', 'blocked', 'cancelled', 'interrupted'].includes(task.status);
 
 export function createTasksPane({ byId, text, element, call, run, scope, busy, onTasks, onShow, onLocate, onRestore, canRun, openDialog }) {
   const panel = byId('task-panel');
@@ -110,6 +110,7 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
       card.dataset.taskId = task.taskId;
       const title = element('p', 'task-title', taskTitleText(task));
       const state = element('span', 'task-state', text(`status-${task.status}`));
+      state.dataset.status = task.status;
       state.dataset.error = failedTask(task);
       const result = task.outputs.filter((output) => output.assetId).length;
       const tags = element('p', 'task-tags');

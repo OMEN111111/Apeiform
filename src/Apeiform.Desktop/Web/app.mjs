@@ -746,9 +746,9 @@ function renderRecents() {
 }
 
 function setSettings(settings) {
-  state.settings = settings;
-  applyLanguage(settings.language);
-  document.documentElement.dataset.theme = settings.theme;
+  state.settings = { ...settings, theme: 'dark' };
+  applyLanguage(state.settings.language);
+  document.documentElement.dataset.theme = 'dark';
   renderProject();
   renderRecents();
   refreshNodes();
@@ -1893,7 +1893,7 @@ async function refreshFfmpegStatus() {
 
 byId('preferences-button').addEventListener('click', () => {
   byId('setting-language').value = state.settings.language;
-  byId('setting-theme').value = state.settings.theme;
+  byId('setting-theme').value = 'dark';
   byId('setting-auto-save').value = state.settings.autoSaveSeconds;
   byId('setting-edit-aux-nodes').checked = !!state.settings.createEditAuxNodes;
   byId('setting-model-keymap').value = state.settings.modelKeymap || 'maya';
@@ -1922,7 +1922,7 @@ byId('settings-form').addEventListener('submit', (event) => {
     if (autoSaveSeconds > 0 && autoSaveSeconds < 5) throw new Error(t('autoSaveHint'));
     setSettings(await request('desktop.savePreferences', {
       language: byId('setting-language').value,
-      theme: byId('setting-theme').value,
+      theme: 'dark',
       autoSaveSeconds,
       createEditAuxNodes: byId('setting-edit-aux-nodes').checked,
       modelKeymap: byId('setting-model-keymap').value,

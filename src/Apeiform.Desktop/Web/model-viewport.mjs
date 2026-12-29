@@ -44,7 +44,7 @@ vec3 sampleHdri(vec3 dir, int preset, float rot, float bright) {
 
 void main() {
   if (uBgMode == 1 || uBgMode == 2) {
-    outColor = vec4(0.086, 0.102, 0.094, 1.0);
+    outColor = vec4(0.055, 0.059, 0.071, 1.0);
     return;
   }
   vec4 p0 = uInvViewProj * vec4(vNdc, -1.0, 1.0);
@@ -76,7 +76,7 @@ void main() {
   float line = 1.0 - min(min(grid.x, grid.y), 1.0);
   float dist = length(vWorld.xz) / max(uRadius * 2.4, 0.001);
   float fade = clamp(1.0 - dist, 0.0, 1.0);
-  vec3 col = mix(vec3(0.086, 0.102, 0.094), vec3(0.32, 0.42, 0.34), line * fade * 0.65);
+  vec3 col = mix(vec3(0.055, 0.059, 0.071), vec3(0.24, 0.27, 0.33), line * fade * 0.65);
   outColor = vec4(col, line * fade * 0.65);
 }`;
 
@@ -225,7 +225,7 @@ vec3 envIrradiance(vec3 n, int preset, float rot, float bright) {
 
 void main() {
   if (uWirePass == 1) {
-    vec3 wCol = uMode == 2 ? vec3(0.77, 0.94, 0.58) : vec3(0.08, 0.12, 0.10);
+    vec3 wCol = uMode == 2 ? vec3(0.48, 0.64, 1.00) : vec3(0.06, 0.07, 0.09);
     outColor = vec4(wCol, 1.0);
     return;
   }
@@ -1528,7 +1528,7 @@ export function createModelViewportEngine({ call, getManifest, getKeymap, getAss
 
     gl.viewport(0, 0, w, h);
     gl.enable(gl.DEPTH_TEST);
-    gl.clearColor(0.086, 0.102, 0.094, 1);
+    gl.clearColor(0.055, 0.059, 0.071, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const { center, radius } = gpu;

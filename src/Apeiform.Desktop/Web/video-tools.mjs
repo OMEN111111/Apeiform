@@ -1312,8 +1312,8 @@ export function createVideoTools({
     const step = w / bars.length;
     const mid = h / 2;
     const style = getComputedStyle(document.documentElement);
-    const activeColor = style.getPropertyValue('--accent')?.trim() || '#5ca8ff';
-    const idleColor = style.getPropertyValue('--muted')?.trim() || '#6c7788';
+    const activeColor = style.getPropertyValue('--wave-active')?.trim() || style.getPropertyValue('--accent-border')?.trim();
+    const idleColor = style.getPropertyValue('--wave-idle')?.trim() || style.getPropertyValue('--border-solid-strong')?.trim();
 
     for (let i = 0; i < bars.length; i++) {
       const amp = Math.max(0.06, Math.min(1, Number(bars[i]) || 0.06));

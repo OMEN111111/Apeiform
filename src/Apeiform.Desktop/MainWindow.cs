@@ -14,7 +14,7 @@ internal sealed partial class MainWindow : Form
     private const int MaxBridgeMessageLength = 6_000_000;
     private const string AppOrigin = "https://apeiform.local.invalid";
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { AllowDuplicateProperties = false, MaxDepth = 32 };
-    private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(20, 22, 21) };
+    private readonly WebView2 view = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(14, 15, 18) };
     private readonly NotifyIcon tray = new();
     private readonly Icon? ownedIcon;
     private readonly LaunchOptions launch;
