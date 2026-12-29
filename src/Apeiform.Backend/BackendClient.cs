@@ -77,6 +77,7 @@ public sealed class BackendClient : IAsyncDisposable
             "agents.providers" or "agents.models" or "agents.channels.list" or "agents.channels.probe" or "agents.components.plan" or
             "agents.sessions.list" or "agents.sessions.history" or "agents.sessions.events" or "agents.canvas.history" or
             "mcp.status" or
+            "blender.status" or "blender.tasks.list" or "blender.scene.inspect" or
             "manifest.list" or "manifest.get" or "manifest.nextCode" or "manifest.item.get" or "manifest.exportJson" or "manifest.audit.list";
         try
         {

@@ -143,6 +143,12 @@ public static class BackendHost
             await ReplyAsync(pipe, manifestResp, stop.Token).ConfigureAwait(false);
             return;
         }
+        if (request.Method.StartsWith("blender.", StringComparison.Ordinal))
+        {
+            WireResponse blenderResp = await state.RunBlenderAsync(request, isAuthenticatedUi, stop.Token).ConfigureAwait(false);
+            await ReplyAsync(pipe, blenderResp, stop.Token).ConfigureAwait(false);
+            return;
+        }
 
         await serializer.WaitAsync(stop.Token).ConfigureAwait(false);
         try

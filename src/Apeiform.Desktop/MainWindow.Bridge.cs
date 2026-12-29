@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
                     settings = preferences.Value,
                     initialProject = activeManifest ?? launch.ManifestPath,
                     maximized = WindowState == FormWindowState.Maximized,
-                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.7",
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.6.8",
                     dataDirectory = launch.DataDirectory,
                 };
             case "desktop.windowAction":
@@ -72,6 +72,17 @@ internal sealed partial class MainWindow
                 {
                     Title = NativeText("选择 FFmpeg 可执行文件", "Select FFmpeg executable"),
                     Filter = "ffmpeg.exe|ffmpeg.exe",
+                    CheckFileExists = true,
+                    RestoreDirectory = true,
+                })
+                {
+                    return dialog.ShowDialog(this) == DialogResult.OK ? Path.GetFullPath(dialog.FileName) : null;
+                }
+            case "desktop.pickBlender":
+                using (var dialog = new OpenFileDialog
+                {
+                    Title = NativeText("选择 Blender 5.1+ 可执行文件", "Select Blender 5.1+ executable"),
+                    Filter = "blender.exe|blender.exe",
                     CheckFileExists = true,
                     RestoreDirectory = true,
                 })
@@ -435,6 +446,16 @@ internal sealed partial class MainWindow
                 return await BackendCall<McpServerStatusInfo>(call.Method, Payload<McpRevokeGrantRequest>(call));
             case "mcp.revokeAllGrants":
                 return await BackendCall<McpServerStatusInfo>(call.Method);
+            case "blender.status":
+                return await BackendCall<BlenderStatusInfo>(call.Method);
+            case "blender.config.save":
+                return await BackendCall<BlenderStatusInfo>(call.Method, Payload<BlenderConfigSaveRequest>(call));
+            case "blender.model.run":
+                return await CanvasCommand<BlenderRunModelingRequest, BlenderRunModelingResult>(call, request => request.ManifestPath);
+            case "blender.tasks.list":
+                return await CanvasCommand<BlenderTaskListRequest, BlenderTaskListResult>(call, request => request.ManifestPath);
+            case "blender.scene.inspect":
+                return await CanvasCommand<BlenderInspectSceneRequest, BlenderInspectSceneResult>(call, request => request.ManifestPath);
             case "manifest.list":
                 return await CanvasCommand<ManifestListRequest, ManifestSummary[]>(call, request => request.ManifestPath);
             case "manifest.get":

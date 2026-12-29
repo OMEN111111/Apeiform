@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Apeiform.Backend.Agents;
+using Apeiform.Backend.Blender;
 using Apeiform.Backend.Manifests;
 using Apeiform.Backend.Mcp;
 using Apeiform.Contracts;
@@ -19,6 +20,7 @@ internal sealed class ServiceState : IAsyncDisposable
     private readonly McpAuthManager _mcpAuth;
     private readonly AgentSessionManager _agents;
     private readonly ManifestManager _manifests;
+    private readonly BlenderModelingService _blender;
     private readonly McpToolExecutor _mcpExecutor;
     private readonly CancellationToken _lifetime;
     private readonly string _stagingDirectory;
@@ -47,11 +49,13 @@ internal sealed class ServiceState : IAsyncDisposable
             : Path.GetFullPath(authorizedAgentProjectPath.Trim());
         _stagingDirectory = Path.Combine(dataDirectory, "asset-staging");
         _generation = new(dataDirectory, _providers, managed, lifetime);
-        _mcpExecutor = new McpToolExecutor(_agents, _generation);
+        _blender = new(dataDirectory, _agents.Registry, _agents);
+        _mcpExecutor = new McpToolExecutor(_agents, _generation, _blender);
     }
 
     public async ValueTask DisposeAsync()
     {
+        _blender.Dispose();
         _mcpAuth.Dispose();
         _manifests.Dispose();
         await _agents.DisposeAsync().ConfigureAwait(false);
@@ -570,6 +574,53 @@ internal sealed class ServiceState : IAsyncDisposable
         }
     }
 
+    internal async Task<WireResponse> RunBlenderAsync(WireRequest request, bool isAuthenticatedUi, CancellationToken token)
+    {
+        if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
+            return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
+        if (!isAuthenticatedUi)
+            return WireResponse.Failure(request.RequestId, "ui-auth-required", "Blender 桌面配置与建模管理接口仅允许经认证的 Apeiform 桌面 UI 通道调用（Agent 请通过已授权 MCP 工具调用）。");
+        try
+        {
+            object result = request.Method switch
+            {
+                "blender.status" => await WithoutPayloadAsync(request, () => _blender.DetectStatusAsync(token)).ConfigureAwait(false),
+                "blender.config.save" => await _blender.SaveConfigAsync(RequirePayload<BlenderConfigSaveRequest>(request), token).ConfigureAwait(false),
+                "blender.model.run" => await _blender.RunModelingAsync(
+                    RequirePayload<BlenderRunModelingRequest>(request),
+                    actorSource: "ui",
+                    onProjectEvent: (evType, manifestPath, canvasId) => AppendEvent(evType, manifestPath, canvasId),
+                    approval: null,
+                    ct: token).ConfigureAwait(false),
+                "blender.tasks.list" => await _blender.ListTasksAsync(RequirePayload<BlenderTaskListRequest>(request), token).ConfigureAwait(false),
+                "blender.scene.inspect" => await _blender.InspectSceneAsync(RequirePayload<BlenderInspectSceneRequest>(request), token).ConfigureAwait(false),
+                _ => throw new BackendException("unknown-method", "Unknown Blender service method."),
+            };
+            return WireResponse.Success(request.RequestId, result);
+        }
+        catch (BackendException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (ProjectException error)
+        {
+            return WireResponse.Failure(request.RequestId, error.Code, error.Message, error.Retryable);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return WireResponse.Failure(request.RequestId, "access-denied", "The required Blender project file could not be accessed.");
+        }
+        catch (IOException)
+        {
+            return WireResponse.Failure(request.RequestId, "io-error", "A local Blender file operation could not be confirmed.");
+        }
+        catch (Exception error)
+        {
+            Trace.WriteLine($"Blender background error: {error.GetType().Name}");
+            return WireResponse.Failure(request.RequestId, "internal-error", "The background Blender operation could not be confirmed.");
+        }
+    }
+
     private static T RequireUiChannel<T>(bool isAuthenticatedUi, Func<T> action)
     {
         if (!isAuthenticatedUi)
@@ -582,7 +633,11 @@ internal sealed class ServiceState : IAsyncDisposable
         // UI active project is tracked strictly separate from explicit Agent authorization;
         // opening a project in UI never grants implicit Agent channel access.
         if (!string.IsNullOrWhiteSpace(snapshot.ManifestPath))
-            Volatile.Write(ref _activeUiProjectPath, Path.GetFullPath(snapshot.ManifestPath));
+        {
+            string full = Path.GetFullPath(snapshot.ManifestPath);
+            Volatile.Write(ref _activeUiProjectPath, full);
+            _ = Task.Run(() => _blender.RecoverPendingJournalsAsync(full));
+        }
         return snapshot;
     }
 

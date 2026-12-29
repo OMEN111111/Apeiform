@@ -393,6 +393,35 @@
                   <span data-node-control="stage-status-pill" class="stage-status-pill"></span>
                 </div>
                 <textarea data-node-control="stage-notes" class="stage-notes-input" rows="2" maxlength="500" data-placeholder="stageNotesPlaceholder"></textarea>
+                <div data-node-control="blender-panel" class="blender-stage-panel" hidden>
+                  <div class="blender-stage-head">
+                    <span class="blender-stage-title" data-i18n="blenderStageHeading"></span>
+                    <span data-node-control="blender-status-pill" class="agent-status-pill" hidden></span>
+                  </div>
+                  <div class="blender-stage-controls">
+                    <select data-node-control="blender-item" data-label="blenderSelectItem"></select>
+                    <select data-node-control="blender-template" data-label="blenderSelectTemplate">
+                      <option value="arch_wall" data-i18n="blenderTpl_arch_wall"></option>
+                      <option value="wall_segment" data-i18n="blenderTpl_wall_segment"></option>
+                      <option value="pillar" data-i18n="blenderTpl_pillar"></option>
+                      <option value="steps" data-i18n="blenderTpl_steps"></option>
+                      <option value="window_wall" data-i18n="blenderTpl_window_wall"></option>
+                      <option value="box_block" data-i18n="blenderTpl_box_block"></option>
+                    </select>
+                  </div>
+                  <div class="blender-stage-actions">
+                    <select data-node-control="blender-format" class="blender-format-select" data-label="outputFormat">
+                      <option value="glb">GLB</option>
+                      <option value="fbx">FBX</option>
+                    </select>
+                    <button type="button" class="primary mf-sm-btn" data-node-control="blender-run-btn" data-i18n="blenderRunBtn"></button>
+                  </div>
+                  <div data-node-control="blender-result" class="blender-stage-result" hidden>
+                    <img data-node-control="blender-preview-img" class="blender-preview-thumb" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
+                    <div data-node-control="blender-metrics" class="blender-metrics-row mf-mono"></div>
+                    <div data-node-control="blender-export-path" class="blender-export-path subtle mf-mono"></div>
+                  </div>
+                </div>
               </div>
               <div data-node-control="gate-fields" class="gate-card-body" hidden>
                 <div class="gate-card-top">
@@ -750,6 +779,51 @@
             <div id="settings-mcp-grants" class="settings-mcp-grants"></div>
             <p id="settings-mcp-grants-empty" class="subtle" data-i18n="settingsMcpGrantsEmpty"></p>
           </section>
+
+          <section id="settings-blender-section" class="settings-mcp-section">
+            <div class="settings-mcp-head">
+              <div>
+                <h4 class="settings-subhead" data-i18n="settingsBlenderHeading"></h4>
+                <p class="subtle" data-i18n="settingsBlenderDesc"></p>
+              </div>
+              <button id="settings-blender-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>
+            </div>
+            <div id="settings-blender-meta" class="settings-mcp-meta"></div>
+            <div class="settings-form-grid">
+              <div class="field">
+                <span data-i18n="settingsBlenderPathLabel"></span>
+                <div class="path-row">
+                  <input id="settings-blender-path" class="mf-mono" placeholder="D:\Software\...\blender.exe" autocomplete="off">
+                  <button id="settings-blender-pick" type="button" class="secondary settings-sm-btn" data-i18n="browse"></button>
+                  <button id="settings-blender-clear" type="button" class="quiet settings-sm-btn" data-i18n="resetDefault"></button>
+                </div>
+              </div>
+              <div class="settings-blender-grid">
+                <label class="field">
+                  <span data-i18n="settingsBlenderModeLabel"></span>
+                  <select id="settings-blender-mode">
+                    <option value="auto" data-i18n="settingsBlenderModeAuto"></option>
+                    <option value="headless" data-i18n="settingsBlenderModeHeadless"></option>
+                    <option value="live_bridge" data-i18n="settingsBlenderModeLive"></option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="settingsBlenderHostLabel"></span>
+                  <input id="settings-blender-host" class="mf-mono" value="127.0.0.1" autocomplete="off">
+                </label>
+                <label class="field">
+                  <span data-i18n="settingsBlenderPortLabel"></span>
+                  <input id="settings-blender-port" class="mf-mono" type="number" min="1024" max="65535" value="9876">
+                </label>
+              </div>
+              <div class="settings-blender-actions">
+                <button id="settings-blender-save" type="button" class="primary settings-sm-btn" data-i18n="settingsBlenderSaveBtn"></button>
+                <button id="settings-blender-install-mcp" type="button" class="secondary settings-sm-btn" data-i18n="settingsBlenderInstallMcpBtn"></button>
+              </div>
+            </div>
+            <p id="settings-blender-manual-note" class="subtle settings-mcp-ch-note"></p>
+            <div id="settings-blender-warnings" class="settings-blender-warnings"></div>
+          </section>
         </section>
 
         <!-- 3. 生成渠道 / API -->
@@ -801,7 +875,7 @@
         <section class="settings-pane" data-settings-pane="about" hidden>
           <div class="settings-pane-head settings-pane-head-row">
             <div>
-              <h3 id="settings-about-version">Apeiform v0.6.7</h3>
+              <h3 id="settings-about-version">Apeiform v0.6.8</h3>
               <p class="subtle" data-i18n="settingsAboutDesc"></p>
             </div>
             <button id="settings-components-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>

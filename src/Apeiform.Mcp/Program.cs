@@ -158,7 +158,7 @@ public static class Program
                     !string.IsNullOrWhiteSpace(pv.GetString())
                     ? pv.GetString()!
                     : "2024-11-05";
-                string version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.6.7";
+                string version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.6.8";
                 return (new
                 {
                     protocolVersion = requestedVersion,
@@ -198,7 +198,7 @@ public static class Program
                     annotations = new
                     {
                         readOnlyHint = string.Equals(t.DefaultRiskLevel, "L0", StringComparison.OrdinalIgnoreCase),
-                        destructiveHint = string.Equals(t.DefaultRiskLevel, "L2", StringComparison.OrdinalIgnoreCase),
+                        destructiveHint = t.DefaultRiskLevel is "L2" or "L3",
                         idempotentHint = string.Equals(t.DefaultRiskLevel, "L0", StringComparison.OrdinalIgnoreCase),
                         openWorldHint = false,
                     },

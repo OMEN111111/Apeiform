@@ -68,9 +68,19 @@ function formatJsonPreview(raw) {
 
 function inferToolRisk(toolName, title) {
   const name = String(toolName ?? '').trim();
+  if (name === 'apeiform_blender_execute_python') return 'L3';
   if (name === 'apeiform_delete_nodes') return 'L2';
   if (name === 'apeiform_manifest_write_item' && String(title ?? '').includes('已确认')) return 'L2';
-  if (name.startsWith('apeiform_get_') || name.startsWith('apeiform_list_') || name === 'apeiform_manifest_list' || name === 'apeiform_manifest_get') return 'L0';
+  if (name === 'apeiform_blender_model_item' && (String(title ?? '').includes('覆盖') || String(title ?? '').includes('已确认'))) return 'L2';
+  if (
+    name.startsWith('apeiform_get_')
+    || name.startsWith('apeiform_list_')
+    || name === 'apeiform_manifest_list'
+    || name === 'apeiform_manifest_get'
+    || name === 'apeiform_blender_status'
+    || name === 'apeiform_blender_inspect_blend'
+    || name === 'apeiform_blender_list_tasks'
+  ) return 'L0';
   if (name.startsWith('apeiform_')) return 'L1';
   const combined = `${toolName ?? ''} ${title ?? ''}`;
   if (HIGH_RISK_PATTERN.test(combined)) return 'L3';
@@ -1528,7 +1538,7 @@ export function createAgentPane({
         element('span', 'agent-perm-tool', info.toolName || 'tool'),
       );
       if (info.title && info.title !== info.toolName) {
-        titleGroup.append(element('span', 'agent-perm-subtitle', truncateText(info.title, 60)));
+        titleGroup.append(element('span', 'agent-perm-subtitle', risk === 'L3' ? String(info.title) : truncateText(info.title, 60)));
       }
 
       const meta = element('div', 'agent-perm-meta');
@@ -1561,10 +1571,50 @@ export function createAgentPane({
       );
       card.append(hashLine);
 
-      // Arguments summary
+      // Arguments summary (L3 unrestricted Python: show privilege boundary, static risk hits, and FULL untruncated code)
       if (info.argumentsJson) {
-        const pre = element('pre', 'agent-perm-args', formatJsonPreview(info.argumentsJson));
-        card.append(pre);
+        let parsedArgs = null;
+        if (info.toolName === 'apeiform_blender_execute_python' || risk === 'L3') {
+          try { parsedArgs = JSON.parse(info.argumentsJson); } catch { parsedArgs = null; }
+        }
+        if (parsedArgs && typeof parsedArgs === 'object' && typeof parsedArgs.code === 'string') {
+          const boundaryBox = element('div', 'agent-perm-boundary-box');
+          boundaryBox.append(
+            element('strong', '', text('agentPermL3BoundaryTitle')),
+            element('p', '', parsedArgs.privilegeBoundary || text('agentPermL3BoundaryBody')),
+          );
+          if (parsedArgs.staticScanNotice) {
+            boundaryBox.append(element('p', '', parsedArgs.staticScanNotice));
+          }
+          if (parsedArgs.liveBridgeTimeoutNotice) {
+            boundaryBox.append(element('p', '', parsedArgs.liveBridgeTimeoutNotice));
+          }
+          card.append(boundaryBox);
+
+          if (Array.isArray(parsedArgs.staticRiskWarnings) && parsedArgs.staticRiskWarnings.length > 0) {
+            const hitsBox = element('div', 'agent-perm-danger-hits');
+            hitsBox.append(element('strong', '', text('agentPermL3StaticHitsTitle')));
+            for (const hit of parsedArgs.staticRiskWarnings) {
+              hitsBox.append(element('div', '', `• ${String(hit)}`));
+            }
+            card.append(hitsBox);
+          }
+
+          const metaObj = {
+            blendRelativePath: parsedArgs.blendRelativePath ?? null,
+            useLiveBridge: Boolean(parsedArgs.useLiveBridge),
+            saveBlendAfter: Boolean(parsedArgs.saveBlendAfter),
+            reason: parsedArgs.reason ?? null,
+          };
+          card.append(
+            element('pre', 'agent-perm-args', JSON.stringify(metaObj, null, 2)),
+            element('div', 'agent-tool-sec-label', `${text('agentPermL3FullCodeLabel')} (${parsedArgs.code.length} chars)`),
+            element('pre', 'agent-perm-args agent-perm-code-full', parsedArgs.code),
+          );
+        } else {
+          const pre = element('pre', 'agent-perm-args', formatJsonPreview(info.argumentsJson));
+          card.append(pre);
+        }
       }
 
       if (errorText) {

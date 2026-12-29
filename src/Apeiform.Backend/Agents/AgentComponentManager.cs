@@ -42,27 +42,27 @@ public static class AgentComponentManager
     public static async Task<AgentComponentPlan> BuildPlanAsync(
         string channelId,
         string action,
-        IAgentAdapter adapter,
+        IAgentAdapter? adapter,
         CancellationToken ct = default)
     {
         string cleanId = (channelId ?? string.Empty).Trim().ToLowerInvariant();
         string cleanAction = NormalizeAction(action);
 
-        AgentProviderInfo detected = await adapter.DetectAsync(ct).ConfigureAwait(false);
-        string status = detected.Installed ? "installed" : "missing";
+        (bool installed, string? version, string? exePath) = await DetectComponentStateAsync(cleanId, adapter, ct).ConfigureAwait(false);
+        string status = installed ? "installed" : "missing";
 
-        AllowlistedCommand? cmd = ResolveAllowlistedCommand(cleanId, cleanAction, detected.ExecutablePath);
+        AllowlistedCommand? cmd = ResolveAllowlistedCommand(cleanId, cleanAction, exePath);
         if (cmd is null)
         {
             return new AgentComponentPlan(
                 ChannelId: cleanId,
-                ComponentName: adapter.DisplayName,
+                ComponentName: adapter?.DisplayName ?? cleanId,
                 Action: cleanAction,
                 Allowed: false,
                 CanExecuteAutomatically: false,
                 OfficialSource: "不支持的操作",
                 CommandSummary: string.Empty,
-                CurrentVersion: detected.Version,
+                CurrentVersion: version,
                 Status: status,
                 Note: "该渠道或操作不在官方组件命令白名单内。");
         }
@@ -78,7 +78,7 @@ public static class AgentComponentManager
             CanExecuteAutomatically: cmd.CanExecuteAutomatically,
             OfficialSource: cmd.OfficialSource,
             CommandSummary: cmd.DisplaySummary,
-            CurrentVersion: detected.Version,
+            CurrentVersion: version,
             Status: status,
             Note: cmd.Note,
             PlanDigestSha256: digest);
@@ -91,7 +91,7 @@ public static class AgentComponentManager
     /// </summary>
     public static async Task<AgentComponentTicket> IssueConfirmationTicketAsync(
         AgentComponentIssueTicketRequest request,
-        IAgentAdapter adapter,
+        IAgentAdapter? adapter,
         CancellationToken ct = default)
     {
         string cleanId = (request.ChannelId ?? string.Empty).Trim().ToLowerInvariant();
@@ -100,8 +100,8 @@ public static class AgentComponentManager
         if (expectedDigest.Length == 0)
             throw new BackendException("component-digest-required", "签发组件确认票据必须提供待确认计划的 SHA-256 摘要。");
 
-        AgentProviderInfo detected = await adapter.DetectAsync(ct).ConfigureAwait(false);
-        AllowlistedCommand cmd = ResolveAllowlistedCommand(cleanId, cleanAction, detected.ExecutablePath)
+        (_, _, string? exePath) = await DetectComponentStateAsync(cleanId, adapter, ct).ConfigureAwait(false);
+        AllowlistedCommand cmd = ResolveAllowlistedCommand(cleanId, cleanAction, exePath)
             ?? throw new BackendException("component-command-disallowed", $"渠道 '{cleanId}' 的 '{cleanAction}' 操作不在允许的白名单内。");
         if (!cmd.CanExecuteAutomatically || string.IsNullOrWhiteSpace(cmd.CommandName))
             throw new BackendException("component-command-disallowed", cmd.Note);
@@ -120,7 +120,7 @@ public static class AgentComponentManager
 
     public static async Task<AgentComponentExecuteResult> ExecuteAsync(
         AgentComponentExecuteRequest request,
-        IAgentAdapter adapter,
+        IAgentAdapter? adapter,
         CancellationToken ct = default)
     {
         string cleanId = (request.ChannelId ?? string.Empty).Trim().ToLowerInvariant();
@@ -159,8 +159,8 @@ public static class AgentComponentManager
                 "组件确认票据与请求的渠道、动作或计划摘要不匹配，已拒绝执行。");
         }
 
-        AgentProviderInfo detected = await adapter.DetectAsync(ct).ConfigureAwait(false);
-        AllowlistedCommand cmd = ResolveAllowlistedCommand(cleanId, cleanAction, detected.ExecutablePath)
+        (_, string? version, string? exePath) = await DetectComponentStateAsync(cleanId, adapter, ct).ConfigureAwait(false);
+        AllowlistedCommand cmd = ResolveAllowlistedCommand(cleanId, cleanAction, exePath)
             ?? throw new BackendException("component-command-disallowed", $"渠道 '{cleanId}' 的 '{cleanAction}' 操作不在允许的白名单内。");
 
         string liveDigest = ComputePlanDigest(cleanId, cleanAction, cmd.OfficialSource, cmd.DisplaySummary);
@@ -181,7 +181,7 @@ public static class AgentComponentManager
                 ExitCode: -1,
                 CommandSummary: cmd.DisplaySummary,
                 Log: $"[{DateTimeOffset.Now:HH:mm:ss}] 该组件不支持静默命令行安装/更新：{cmd.Note}",
-                DetectedVersion: detected.Version,
+                DetectedVersion: version,
                 ErrorMessage: cmd.Note);
         }
 
@@ -198,7 +198,7 @@ public static class AgentComponentManager
                 $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 官方来源：{cmd.OfficialSource}",
                 $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 白名单命令：{cmd.DisplaySummary}",
                 $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 计划摘要：{liveDigest[..16]}…（一次性票据核销成功）",
-                $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 当前已检测版本：{detected.Version ?? "未安装"}",
+                $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 当前已检测版本：{version ?? "未安装"}",
                 $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 参数安全校验通过；模拟演练未实际修改本机软件。",
             ]);
             return new AgentComponentExecuteResult(
@@ -209,10 +209,10 @@ public static class AgentComponentManager
                 ExitCode: 0,
                 CommandSummary: cmd.DisplaySummary,
                 Log: log,
-                DetectedVersion: detected.Version);
+                DetectedVersion: version);
         }
 
-        string? resolvedExe = ResolveAllowedHostExecutable(cmd.CommandName, detected.ExecutablePath);
+        string? resolvedExe = ResolveAllowedHostExecutable(cmd.CommandName, exePath);
         if (string.IsNullOrWhiteSpace(resolvedExe))
         {
             return new AgentComponentExecuteResult(
@@ -223,7 +223,7 @@ public static class AgentComponentManager
                 ExitCode: -1,
                 CommandSummary: cmd.DisplaySummary,
                 Log: $"[{DateTimeOffset.Now:HH:mm:ss}] 未在本机找到可执行工具 '{cmd.CommandName}'，请先安装对应包管理器或使用官方安装包。",
-                DetectedVersion: detected.Version,
+                DetectedVersion: version,
                 ErrorMessage: $"未找到 {cmd.CommandName}。");
         }
 
@@ -246,11 +246,11 @@ public static class AgentComponentManager
                 ExitCode: -1,
                 CommandSummary: cmd.DisplaySummary,
                 Log: combinedLog,
-                DetectedVersion: detected.Version,
+                DetectedVersion: version,
                 ErrorMessage: "组件安装/更新超时（3 分钟），可重试。");
         }
 
-        AgentProviderInfo after = await adapter.DetectAsync(ct).ConfigureAwait(false);
+        (_, string? afterVersion, _) = await DetectComponentStateAsync(cleanId, adapter, ct).ConfigureAwait(false);
         bool ok = run.ExitCode == 0 && string.IsNullOrWhiteSpace(run.LaunchError);
         return new AgentComponentExecuteResult(
             ChannelId: cleanId,
@@ -260,8 +260,25 @@ public static class AgentComponentManager
             ExitCode: run.ExitCode,
             CommandSummary: cmd.DisplaySummary,
             Log: combinedLog,
-            DetectedVersion: after.Version ?? detected.Version,
+            DetectedVersion: afterVersion ?? version,
             ErrorMessage: ok ? null : AgentProcessLauncher.RedactSecrets(run.LaunchError ?? $"命令退出码 {run.ExitCode}"));
+    }
+
+    private static async Task<(bool Installed, string? Version, string? ExecutablePath)> DetectComponentStateAsync(
+        string cleanId,
+        IAgentAdapter? adapter,
+        CancellationToken ct)
+    {
+        if (string.Equals(cleanId, "blender-mcp", StringComparison.Ordinal))
+        {
+            (bool installed, string? mcpPath, string? verifiedVersion) = await Blender.BlenderModelingService.DetectBlenderMcpInstalledAsync(ct).ConfigureAwait(false);
+            return (installed, verifiedVersion, mcpPath);
+        }
+
+        if (adapter is null)
+            throw new BackendException("component-command-disallowed", $"未知组件 '{cleanId}'。");
+        AgentProviderInfo detected = await adapter.DetectAsync(ct).ConfigureAwait(false);
+        return (detected.Installed, detected.Version, detected.ExecutablePath);
     }
 
     internal static string ComputePlanDigest(string channelId, string action, string officialSource, string commandSummary)
@@ -366,6 +383,20 @@ public static class AgentComponentManager
                 Arguments: ["upgrade", "--id", "Anthropic.ClaudeCode", "--exact", "--accept-package-agreements", "--accept-source-agreements"],
                 DisplaySummary: "winget upgrade --id Anthropic.ClaudeCode --exact",
                 Note: "通过官方 WinGet 源更新 Claude Code CLI（不预查远端最新版本号）。"),
+
+            ("blender-mcp", "install") or ("blender-mcp", "update") => new AllowlistedCommand(
+                "Blender Lab 官方 MCP 服务 (blender-mcp)",
+                $"Blender Lab 官方仓库 ({BlenderModelingCatalog.OfficialMcpRepoUrl} @ {BlenderModelingCatalog.OfficialMcpPinnedTag})",
+                CanExecuteAutomatically: true,
+                CommandName: "uv",
+                Arguments:
+                [
+                    "tool", "install", "--force", "--from",
+                    $"git+{BlenderModelingCatalog.OfficialMcpRepoUrl}.git@{BlenderModelingCatalog.OfficialMcpPinnedTag}#subdirectory=mcp",
+                    "blender-mcp",
+                ],
+                DisplaySummary: $"uv tool install --force --from git+{BlenderModelingCatalog.OfficialMcpRepoUrl}.git@{BlenderModelingCatalog.OfficialMcpPinnedTag}#subdirectory=mcp blender-mcp",
+                Note: "仅通过 uv 安装 Blender Lab 官方 MCP stdio 服务，绝不修改您的 Blender 插件或偏好设置目录。"),
 
             _ => null,
         };

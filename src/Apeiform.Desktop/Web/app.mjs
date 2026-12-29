@@ -27,9 +27,10 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.6.7', dataDirectory: '' },
+  appInfo: { appVersion: '0.6.8', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
+let blenderTasksCache = [];
 const t = (key) => translate(state.settings.language, key);
 const current = () => state.project?.canvases.find(({ canvasId }) => canvasId === state.selectedCanvas);
 const panel = byId('asset-panel');
@@ -137,7 +138,9 @@ const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: p
   getManifestOverview: (manifestId) => manifestPane.getOverview(manifestId),
   onOpenManifest: (node) => void handleOpenManifestNode(node),
   onGateDecide: (node, decision, note) => void handleGateDecide(node, decision, note),
-  onOpenGateHistory: (node) => void manifestPane.openGateHistory(node) });
+  onOpenGateHistory: (node) => void manifestPane.openGateHistory(node),
+  getBlenderTasksForStage: (stageNodeId, manifestId) => getBlenderTasksForStage(stageNodeId, manifestId),
+  onRunBlenderModeling: (node, opts) => handleRunBlenderModeling(node, opts) });
 
 const manifestPane = createManifestPane({
   byId,
@@ -246,6 +249,7 @@ async function handleAgentCanvasMutated(change) {
         editor.setAgentHighlights(batch.added, batch.modified);
       }
       void manifestPane.refreshAll();
+      void refreshBlenderTasks();
     }
   } catch {
     // Non-fatal transient refresh error
@@ -738,6 +742,74 @@ function loadProject(project, preferredCanvas) {
   if ((project?.manifestPath ?? null) !== prevManifest) {
     agentPane.onProjectChanged();
     void manifestPane.refreshAll();
+  }
+  void refreshBlenderTasks();
+}
+
+async function refreshBlenderTasks() {
+  const path = state.project?.manifestPath;
+  if (!path) {
+    blenderTasksCache = [];
+    return;
+  }
+  try {
+    const res = await call('blender.tasks.list', {
+      manifestPath: path,
+      canvasId: state.selectedCanvas || null,
+      limit: 60,
+    });
+    blenderTasksCache = Array.isArray(res?.tasks) ? res.tasks : [];
+    refreshNodes();
+  } catch {
+    // Non-fatal
+  }
+}
+
+function getBlenderTasksForStage(stageNodeId, manifestId) {
+  if (!blenderTasksCache.length) return [];
+  const exact = blenderTasksCache.filter((item) => item.stageNodeId === stageNodeId);
+  if (exact.length) return exact;
+  if (manifestId) return blenderTasksCache.filter((item) => item.manifestId === manifestId);
+  return [];
+}
+
+async function handleRunBlenderModeling(node, { itemId, templateType, exportFormat }) {
+  if (!state.project?.manifestPath || !node) return;
+  const manifestId = node.stage?.manifestId;
+  if (!manifestId) return;
+  const payload = {
+    manifestPath: state.project.manifestPath,
+    manifestId,
+    canvasId: state.selectedCanvas || null,
+    stageNodeId: node.id,
+    itemId,
+    templateType,
+    exportFormat,
+    overwriteExisting: false,
+    renderPreview: true,
+    writeBackManifest: true,
+  };
+  try {
+    let result;
+    try {
+      result = await call('blender.model.run', payload);
+    } catch (err) {
+      if (err?.code === 'blender_overwrite_confirmation_required') {
+        if (!window.confirm(t('blenderOverwriteConfirm'))) return;
+        result = await call('blender.model.run', { ...payload, overwriteExisting: true });
+      } else {
+        throw err;
+      }
+    }
+    const refreshed = await call('projects.open', { manifestPath: state.project.manifestPath });
+    loadProject(refreshed, state.selectedCanvas);
+    await manifestPane.refreshAll();
+    await refreshBlenderTasks();
+    byId('notice').dataset.kind = 'success';
+    byId('notice-message').textContent = t('blenderDoneNotice').replace('{summary}', result?.summary || '');
+    byId('notice').hidden = false;
+  } catch (err) {
+    showError(err);
   }
 }
 
@@ -2220,7 +2292,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.7', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.8', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

@@ -185,7 +185,11 @@ internal sealed class SqliteDatabase : IDisposable
 
         internal long Integer(int ordinal) => Native.sqlite3_column_int64(Handle, ordinal);
 
+        internal long? IntegerOrNull(int ordinal) => Native.sqlite3_column_type(Handle, ordinal) == 5 ? null : Native.sqlite3_column_int64(Handle, ordinal);
+
         internal double Real(int ordinal) => Native.sqlite3_column_double(Handle, ordinal);
+
+        internal double? RealOrNull(int ordinal) => Native.sqlite3_column_type(Handle, ordinal) == 5 ? null : Native.sqlite3_column_double(Handle, ordinal);
 
         internal string? TextOrNull(string column) => TextOrNull(Ordinal(column));
 
@@ -193,7 +197,11 @@ internal sealed class SqliteDatabase : IDisposable
 
         internal long Integer(string column) => Integer(Ordinal(column));
 
+        internal long? IntegerOrNull(string column) => IntegerOrNull(Ordinal(column));
+
         internal double Real(string column) => Real(Ordinal(column));
+
+        internal double? RealOrNull(string column) => RealOrNull(Ordinal(column));
 
         public void Dispose()
         {
@@ -265,6 +273,9 @@ internal sealed class SqliteDatabase : IDisposable
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern nint sqlite3_column_name(nint statement, int index);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int sqlite3_column_type(nint statement, int index);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern long sqlite3_column_int64(nint statement, int index);

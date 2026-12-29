@@ -50,6 +50,7 @@ export function createNodeEditor({
   onAssignMultiViewSlot, onDropFileToMultiViewSlot, onClearMultiViewSlot,
   onAssignKeyframeSlot, onDropFileToKeyframeSlot, onClearKeyframeSlot,
   getManifestOverview, onOpenManifest, onGateDecide, onOpenGateHistory,
+  getBlenderTasksForStage, onRunBlenderModeling,
 }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
@@ -187,6 +188,11 @@ export function createNodeEditor({
     const manifestOpenBtn = field('manifest-open-btn');
     const stageFields = field('stage-fields'), stageTypeSelect = field('stage-type'), stageStatusSelect = field('stage-status');
     const stageStatusPill = field('stage-status-pill'), stageNotes = field('stage-notes');
+    const blenderPanel = field('blender-panel'), blenderStatusPill = field('blender-status-pill');
+    const blenderItemSelect = field('blender-item'), blenderTemplateSelect = field('blender-template');
+    const blenderFormatSelect = field('blender-format'), blenderRunBtn = field('blender-run-btn');
+    const blenderResultBox = field('blender-result'), blenderPreviewImg = field('blender-preview-img');
+    const blenderMetricsEl = field('blender-metrics'), blenderExportPathEl = field('blender-export-path');
     const gateFields = field('gate-fields'), gateCodeSelect = field('gate-code'), gateStatusPill = field('gate-status-pill');
     const gateLastMeta = field('gate-last-meta'), gateNotes = field('gate-notes');
     const gateApproveBtn = field('gate-approve-btn'), gateRejectBtn = field('gate-reject-btn'), gateHistoryBtn = field('gate-history-btn');
@@ -222,6 +228,7 @@ export function createNodeEditor({
     applyLanguage(document.documentElement.lang, card);
 
     let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl, videoUrl, videoPosterUrl, audioUrl, currentTask = null;
+    let blenderPreviewUrl = null, blenderRunning = false;
     let videoActivated = false, videoUsingProxy = false, audioWaveKey = null, audioPeaks = null;
     let modelKey = null, modelViewHandle = null;
     let mvRendered = false, mvSlotViews = new Map();
@@ -806,6 +813,77 @@ export function createNodeEditor({
           stageNotes.value = st.notes ?? '';
         }
         card.dataset.workflowStatus = st.status;
+
+        const isModelingStage = st.stageType === 'asset_production';
+        if (blenderPanel) {
+          blenderPanel.hidden = !isModelingStage;
+          if (isModelingStage) {
+            const ov = st.manifestId ? getManifestOverview?.(st.manifestId) : null;
+            const mfItems = Array.isArray(ov?.items) ? ov.items : [];
+            const itemOpts = mfItems.length
+              ? mfItems.map((it) => [it.itemId, `${it.code} · ${it.name}`])
+              : [['', text('blenderNoManifestItems')]];
+            const prevSelected = blenderItemSelect?.value || '';
+            const nextSelected = mfItems.some((it) => it.itemId === prevSelected) ? prevSelected : (mfItems[0]?.itemId ?? '');
+            if (blenderItemSelect) setOptions(blenderItemSelect, itemOpts, nextSelected);
+            if (blenderRunBtn) {
+              blenderRunBtn.disabled = !canEdit() || blenderRunning || mfItems.length === 0;
+              blenderRunBtn.textContent = blenderRunning ? text('blenderRunningBtn') : text('blenderRunBtn');
+            }
+
+            const stageTasks = getBlenderTasksForStage?.(node.id, st.manifestId) ?? [];
+            const latestTask = stageTasks[0] ?? null;
+            if (blenderStatusPill) {
+              if (latestTask) {
+                blenderStatusPill.hidden = false;
+                blenderStatusPill.dataset.status = latestTask.status === 'succeeded'
+                  ? 'ready'
+                  : (latestTask.status === 'failed' || latestTask.status === 'rollback_failed' ? 'error' : 'warning');
+                blenderStatusPill.textContent = text(
+                  latestTask.status === 'succeeded' ? 'blenderStatusSucceeded'
+                    : latestTask.status === 'rollback_failed' ? 'blenderStatusRollbackFailed'
+                      : latestTask.status === 'cancelled' ? 'blenderStatusCancelled'
+                        : latestTask.status === 'failed' ? 'blenderStatusFailed'
+                          : 'blenderStatusRunning');
+              } else {
+                blenderStatusPill.hidden = true;
+              }
+            }
+            if (blenderResultBox) {
+              blenderResultBox.hidden = !latestTask;
+              if (latestTask) {
+                const prevAsset = latestTask.previewAssetId ? assets?.get(latestTask.previewAssetId) : null;
+                const nextPrevUrl = prevAsset && !prevAsset.missing
+                  ? buildMediaUrl(prevAsset.assetId, prevAsset.sha256)
+                  : null;
+                if (blenderPreviewImg && nextPrevUrl !== blenderPreviewUrl) {
+                  blenderPreviewUrl = nextPrevUrl;
+                  blenderPreviewImg.hidden = !nextPrevUrl;
+                  if (nextPrevUrl) blenderPreviewImg.src = nextPrevUrl;
+                  else blenderPreviewImg.removeAttribute('src');
+                }
+                if (blenderMetricsEl) {
+                  if (latestTask.status === 'succeeded') {
+                    const dimOkMark = latestTask.dimensionsWithinTolerance ? '✓' : '!';
+                    const pivOkMark = latestTask.pivotVerified ? '✓' : '!';
+                    const dimStr = latestTask.measuredLength != null
+                      ? `${Number(latestTask.measuredLength).toFixed(2)}×${Number(latestTask.measuredWidth).toFixed(2)}×${Number(latestTask.measuredHeight).toFixed(2)}m ${dimOkMark}`
+                      : '';
+                    const backupStr = latestTask.backupRelativePath ? ' · Backup ✓' : '';
+                    blenderMetricsEl.dataset.tone = latestTask.dimensionsWithinTolerance && latestTask.pivotVerified ? 'ok' : 'warning';
+                    blenderMetricsEl.textContent = `${latestTask.itemCode} · ${dimStr} · Pivot ${pivOkMark} · ${latestTask.triangleCount ?? 0} tris${backupStr}`;
+                  } else {
+                    blenderMetricsEl.dataset.tone = 'error';
+                    blenderMetricsEl.textContent = latestTask.errorMessage || latestTask.status;
+                  }
+                }
+                if (blenderExportPathEl) {
+                  blenderExportPathEl.textContent = latestTask.exportRelativePath || latestTask.blendRelativePath || '';
+                }
+              }
+            }
+          }
+        }
       }
       if (gateNode && gateFields) {
         const gt = node.gate ?? { gateCode: 'G4', status: 'pending', manifestId: null, notes: '', lastDecidedAt: null, lastDecidedBy: null };
@@ -1448,6 +1526,25 @@ export function createNodeEditor({
         if (composing === stageNotes) return;
         const latest = getNode(id) ?? current;
         if (latest) updateNode(id, { stage: { ...(latest.stage ?? { stageType: 'reference', status: 'pending' }), notes: stageNotes.value } }, `stage-note:${id}`);
+      });
+      blenderRunBtn?.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+      blenderRunBtn?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const latest = getNode(id) ?? current;
+        const itemId = blenderItemSelect?.value || '';
+        const templateType = blenderTemplateSelect?.value || 'arch_wall';
+        const exportFormat = blenderFormatSelect?.value || 'glb';
+        if (!latest || !itemId || blenderRunning || !canEdit()) return;
+        blenderRunning = true;
+        blenderRunBtn.disabled = true;
+        blenderRunBtn.textContent = text('blenderRunningBtn');
+        void Promise.resolve(onRunBlenderModeling?.(latest, { itemId, templateType, exportFormat }))
+          .finally(() => {
+            blenderRunning = false;
+            const curNode = getNode(id) ?? latest;
+            if (curNode) sync(curNode, assets, true);
+          });
       });
     }
     if (gateNode && gateFields) {

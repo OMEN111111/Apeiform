@@ -564,6 +564,43 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         return enabled;
     });
 
+    public string? GetSetting(string key) => InLock(() =>
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+        return _database.Query(
+            "SELECT value FROM registry_setting WHERE key=?",
+            r => r.Text(0),
+            key.Trim()).SingleOrDefault();
+    });
+
+    public void SetSetting(string key, string? value) => InLock(() =>
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            throw new ProjectException("invalid_setting", "Setting key cannot be empty.");
+        string cleanKey = key.Trim();
+        _database.Transaction(() =>
+        {
+            if (value is null)
+            {
+                _database.Execute("DELETE FROM registry_setting WHERE key=?", cleanKey);
+            }
+            else
+            {
+                string nowText = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                _database.Execute(
+                    """
+                    INSERT INTO registry_setting(key, value, updated_at) VALUES(?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                    """,
+                    cleanKey,
+                    value,
+                    nowText);
+            }
+        });
+        return true;
+    });
+
     private void CreateSchema()
     {
         _database.Execute("""

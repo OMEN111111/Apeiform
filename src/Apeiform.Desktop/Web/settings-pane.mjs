@@ -70,6 +70,20 @@ export function createSettingsPane({
   const mcpGrantsEmptyEl = byId('settings-mcp-grants-empty');
   const mcpRevokeAllBtn = byId('settings-mcp-revoke-all');
 
+  // Blender 5.2 & Official MCP elements (inside Local Agent Channels tab)
+  const blenderRefreshBtn = byId('settings-blender-refresh');
+  const blenderMetaEl = byId('settings-blender-meta');
+  const blenderPathInput = byId('settings-blender-path');
+  const blenderPickBtn = byId('settings-blender-pick');
+  const blenderClearBtn = byId('settings-blender-clear');
+  const blenderModeSelect = byId('settings-blender-mode');
+  const blenderHostInput = byId('settings-blender-host');
+  const blenderPortInput = byId('settings-blender-port');
+  const blenderSaveBtn = byId('settings-blender-save');
+  const blenderInstallMcpBtn = byId('settings-blender-install-mcp');
+  const blenderManualNoteEl = byId('settings-blender-manual-note');
+  const blenderWarningsEl = byId('settings-blender-warnings');
+
   // 5-step wizard elements
   const wizardWrap = byId('settings-agent-wizard');
   const wizardStepBar = byId('wizard-step-bar');
@@ -115,6 +129,8 @@ export function createSettingsPane({
   let loadingChannels = false;
   let mcpStatus = null;
   let loadingMcp = false;
+  let blenderStatus = null;
+  let loadingBlender = false;
 
   // Wizard state
   let wizardOpen = false;
@@ -142,6 +158,7 @@ export function createSettingsPane({
       if (!channels.length && !loadingChannels) void refreshChannels();
       else renderChannelsList();
       void refreshMcpStatus();
+      void refreshBlenderStatus();
     } else if (tabId === 'providers') {
       renderProviderSummary();
     } else if (tabId === 'storage') {
@@ -151,6 +168,7 @@ export function createSettingsPane({
       renderAbout();
       if (!channels.length && !loadingChannels) void refreshChannels();
       else renderComponentsList();
+      void refreshBlenderStatus();
     }
   }
 
@@ -174,7 +192,74 @@ export function createSettingsPane({
 
   function renderAbout() {
     const info = getAppInfo?.() ?? {};
-    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.6.7'}`;
+    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.6.8'}`;
+  }
+
+  // ---- Blender 5.2 & Official Blender Lab MCP ----
+
+  async function refreshBlenderStatus() {
+    if (loadingBlender || !blenderMetaEl) return;
+    loadingBlender = true;
+    try {
+      blenderStatus = await call('blender.status');
+      renderBlenderSection();
+      renderComponentsList();
+    } catch (err) {
+      if (blenderMetaEl) {
+        blenderMetaEl.replaceChildren(element('span', 'settings-ch-warning', redactText(err?.message || text('genericError'))));
+      }
+    } finally {
+      loadingBlender = false;
+    }
+  }
+
+  function renderBlenderSection() {
+    if (!blenderMetaEl || !blenderStatus) return;
+    const b = blenderStatus;
+    blenderMetaEl.replaceChildren();
+    const pills = [
+      { label: b.installed ? (b.version || text('settingsBlenderReady')) : text('settingsBlenderMissing'), tone: b.installed && b.meetsMinVersion ? 'ready' : (b.installed ? 'warning' : 'error') },
+      { label: b.mcpServerInstalled ? text('settingsBlenderMcpInstalled') : text('settingsBlenderMcpMissing'), tone: b.mcpServerInstalled ? 'ready' : 'muted' },
+      { label: b.liveBridgeReachable ? `${text('settingsBlenderBridgeOnline')} (${b.bridgeHost}:${b.bridgePort})` : text('settingsBlenderBridgeOffline'), tone: b.liveBridgeReachable ? 'ready' : 'muted' },
+      { label: b.officialAddonDetectedInUserConfig ? text('settingsBlenderAddonPresent') : text('settingsBlenderAddonAbsent'), tone: b.officialAddonDetectedInUserConfig ? 'ready' : 'muted' },
+    ];
+    for (const p of pills) {
+      const pill = element('span', 'agent-status-pill', p.label);
+      pill.dataset.status = p.tone;
+      blenderMetaEl.append(pill);
+    }
+    if (b.executablePath) {
+      blenderMetaEl.append(element('span', 'subtle mf-mono settings-comp-path', b.executablePath));
+    }
+
+    if (blenderPathInput) blenderPathInput.value = b.customExecutablePath || b.executablePath || '';
+    if (blenderModeSelect && b.executionMode) blenderModeSelect.value = b.executionMode;
+    if (blenderHostInput) blenderHostInput.value = b.bridgeHost || '127.0.0.1';
+    if (blenderPortInput) blenderPortInput.value = String(b.bridgePort || 9876);
+    if (blenderManualNoteEl) blenderManualNoteEl.textContent = b.manualAddonHint || '';
+    if (blenderWarningsEl) {
+      blenderWarningsEl.replaceChildren();
+      for (const w of (b.warnings ?? [])) {
+        blenderWarningsEl.append(element('p', 'settings-ch-warning', redactText(w)));
+      }
+    }
+  }
+
+  async function saveBlenderConfig() {
+    try {
+      const portNum = Number(blenderPortInput?.value || 9876);
+      blenderStatus = await call('blender.config.save', {
+        executablePath: (blenderPathInput?.value ?? '').trim(),
+        bridgeHost: (blenderHostInput?.value ?? '127.0.0.1').trim(),
+        bridgePort: Number.isInteger(portNum) ? portNum : 9876,
+        executionMode: blenderModeSelect?.value || 'auto',
+      });
+      renderBlenderSection();
+      renderComponentsList();
+      showChannelFeedback(text('settingsBlenderSavedNotice'), 'success');
+    } catch (err) {
+      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+    }
   }
 
   // ---- Apeiform MCP Server & Active Session Grants ----
@@ -1001,6 +1086,26 @@ export function createSettingsPane({
       row.append(left, actions);
       componentTableEl.append(row);
     }
+    if (blenderStatus) {
+      const row = element('div', 'settings-comp-row');
+      const left = element('div', 'settings-comp-info');
+      left.append(
+        element('strong', '', 'Blender Lab 官方 MCP (blender-mcp)'),
+        element('span', 'mf-mono subtle', blenderStatus.mcpServerVersion || text('settingsCompNotDetected')),
+      );
+      if (blenderStatus.mcpServerPath) {
+        left.append(element('span', 'mf-mono subtle settings-comp-path', blenderStatus.mcpServerPath));
+      }
+      const actions = element('div', 'settings-comp-actions');
+      const statusPill = element('span', 'agent-status-pill', blenderStatus.mcpServerInstalled ? text('settingsCompInstalled') : text('settingsCompMissing'));
+      statusPill.dataset.status = blenderStatus.mcpServerInstalled ? 'ready' : 'muted';
+      const btn = element('button', 'secondary settings-sm-btn', blenderStatus.mcpServerInstalled ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
+      btn.type = 'button';
+      btn.addEventListener('click', () => void openComponentModal('blender-mcp', blenderStatus.mcpServerInstalled ? 'update' : 'install'));
+      actions.append(statusPill, btn);
+      row.append(left, actions);
+      componentTableEl.append(row);
+    }
   }
 
   async function openComponentModal(channelId, action) {
@@ -1114,6 +1219,22 @@ export function createSettingsPane({
   channelRefreshBtn.addEventListener('click', () => {
     void refreshChannels();
     void refreshMcpStatus();
+    void refreshBlenderStatus();
+  });
+  blenderRefreshBtn?.addEventListener('click', () => void refreshBlenderStatus());
+  blenderPickBtn?.addEventListener('click', () => {
+    void request('desktop.pickBlender').then((picked) => {
+      if (picked && blenderPathInput) blenderPathInput.value = picked;
+    }).catch((err) => showNotice?.(redactText(err?.message || text('genericError')), 'error'));
+  });
+  blenderClearBtn?.addEventListener('click', () => {
+    if (blenderPathInput) blenderPathInput.value = '';
+    void saveBlenderConfig();
+  });
+  blenderSaveBtn?.addEventListener('click', () => void saveBlenderConfig());
+  blenderInstallMcpBtn?.addEventListener('click', () => {
+    const action = blenderStatus?.mcpServerInstalled ? 'update' : 'install';
+    void openComponentModal('blender-mcp', action);
   });
   mcpEnabledInput?.addEventListener('change', () => void handleToggleMcpEnabled(mcpEnabledInput.checked));
   mcpRevokeAllBtn?.addEventListener('click', () => void handleRevokeAllMcpGrants());
@@ -1149,6 +1270,7 @@ export function createSettingsPane({
         renderPaths();
         renderAbout();
         renderMcpSection();
+        renderBlenderSection();
         if (wizardOpen) renderWizard();
       }
     },

@@ -17,7 +17,9 @@ public sealed partial class ProjectStore : IDisposable
     private const int AgentChannelV8SchemaVersion = 8;
     private const int AgentAnchorV9SchemaVersion = 9;
     private const int AgentCanvasHistoryV10SchemaVersion = 10;
-    private const int SchemaVersion = 11;
+    private const int AgentCanvasHistoryV11SchemaVersion = 11;
+    private const int BlenderV12SchemaVersion = 12;
+    private const int SchemaVersion = 13;
     private const int ApplicationId = 0x41504549;
     private const string SystemDirectoryName = ".apeiform";
     private const string IndexName = "project.sqlite";
@@ -461,6 +463,7 @@ public sealed partial class ProjectStore : IDisposable
             CreateAgentTables(database);
             CreateManifestTables(database);
             CreateAgentCanvasHistoryTables(database);
+            CreateBlenderModelingTables(database);
         });
     }
 
@@ -469,7 +472,7 @@ public sealed partial class ProjectStore : IDisposable
     private static void CheckDatabase(SqliteDatabase database, Manifest manifest)
     {
         var version = ReadPragma(database, "PRAGMA user_version");
-        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or AssetRefSchemaVersion or AgentSchemaVersion or ManifestV5SchemaVersion or ManifestV6SchemaVersion or ManifestV7SchemaVersion or AgentChannelV8SchemaVersion or AgentAnchorV9SchemaVersion or AgentCanvasHistoryV10SchemaVersion or SchemaVersion))
+        if (version is not (LegacySchemaVersion or CanvasSchemaVersion or AssetRefSchemaVersion or AgentSchemaVersion or ManifestV5SchemaVersion or ManifestV6SchemaVersion or ManifestV7SchemaVersion or AgentChannelV8SchemaVersion or AgentAnchorV9SchemaVersion or AgentCanvasHistoryV10SchemaVersion or AgentCanvasHistoryV11SchemaVersion or BlenderV12SchemaVersion or SchemaVersion))
             throw new ProjectException("unsupported_schema", "This project index version is unsupported. Its files were preserved.");
         if (ReadPragma(database, "PRAGMA application_id") != ApplicationId ||
             database.Query("SELECT name FROM project WHERE id=?", row => row.Text(0), Id(manifest.ProjectId)).SingleOrDefault() != manifest.Name)
@@ -499,9 +502,12 @@ public sealed partial class ProjectStore : IDisposable
         bool needsCanvasHistoryTables = !HasTable(database, "agent_canvas_turn_snapshot") || !HasTable(database, "agent_canvas_op_log");
         bool needsCanvasHistoryV11Migration = !needsCanvasHistoryTables && NeedsAgentCanvasHistoryV11Migration(database);
         bool needsDeleteBudgetTable = !HasTable(database, "agent_canvas_delete_budget");
+        bool needsBlenderModelingTables = !HasTable(database, "blender_modeling_task") || !HasTable(database, "blender_modeling_audit");
+        bool needsBlenderAuditCanvasColumn = !needsBlenderModelingTables && !HasColumn(database, "blender_modeling_audit", "canvas_id");
         if (!needsVersionUpgrade && !needsAssetColumn && !needsIntentColumn && !needsCanvasIntentAuditColumn && !needsCanvasIntentAgentJournalColumn &&
             !needsAgentTables && !needsAgentAnchorTable && !needsAgentMessageChannelCols && !needsManifestTables && !needsItemRevision &&
-            !needsAuditAppendOnly && !needsAuditRequestDigest && !needsCanvasHistoryTables && !needsCanvasHistoryV11Migration && !needsDeleteBudgetTable)
+            !needsAuditAppendOnly && !needsAuditRequestDigest && !needsCanvasHistoryTables && !needsCanvasHistoryV11Migration && !needsDeleteBudgetTable &&
+            !needsBlenderModelingTables && !needsBlenderAuditCanvasColumn)
             return;
         database.Transaction(() =>
         {
@@ -528,6 +534,8 @@ public sealed partial class ProjectStore : IDisposable
             if (needsCanvasHistoryTables) CreateAgentCanvasHistoryTables(database);
             if (needsCanvasHistoryV11Migration) MigrateAgentCanvasHistoryToV11(database);
             if (needsDeleteBudgetTable) CreateAgentCanvasHistoryTables(database);
+            if (needsBlenderModelingTables) CreateBlenderModelingTables(database);
+            if (needsBlenderAuditCanvasColumn) MigrateBlenderAuditCanvasColumn(database);
             if (needsVersionUpgrade) database.Execute($"PRAGMA user_version={SchemaVersion}");
         });
     }

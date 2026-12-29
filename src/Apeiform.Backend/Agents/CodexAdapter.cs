@@ -330,7 +330,7 @@ public sealed class CodexAdapter : IAgentAdapter
 
         private static string BuildMcpDeveloperInstructions(string permissionMode) =>
             $"You are connected to the local Apeiform MCP server (`apeiform`) bound strictly to the user's current Apeiform project and canvas. " +
-            $"Always use `apeiform_*` MCP tools (e.g., `apeiform_get_canvas_overview`, `apeiform_list_nodes`, `apeiform_create_nodes`, `apeiform_update_node`, `apeiform_connect_edges`, `apeiform_instantiate_workflow_template`, `apeiform_manifest_list`, `apeiform_manifest_write_item`, `apeiform_list_stages_and_gates`, `apeiform_list_tasks`) to inspect or build canvas workflows rather than editing project JSON/SQLite files on disk. " +
+            $"Always use `apeiform_*` MCP tools (e.g., `apeiform_get_canvas_overview`, `apeiform_list_nodes`, `apeiform_create_nodes`, `apeiform_update_node`, `apeiform_connect_edges`, `apeiform_instantiate_workflow_template`, `apeiform_manifest_list`, `apeiform_manifest_get`, `apeiform_manifest_write_item`, `apeiform_list_stages_and_gates`, `apeiform_list_tasks`, `apeiform_blender_status`, `apeiform_blender_model_item`, `apeiform_blender_inspect_blend`, `apeiform_blender_list_tasks`) to inspect or build canvas workflows and model Manifest items in Blender 5.2 rather than editing project JSON/SQLite files on disk. " +
             $"Current permission mode is `{permissionMode}`. In `plan` mode, only read and propose a plan without calling mutating tools. Confirmation gates (`G1`–`G8`) can ONLY be approved by the human user in Apeiform desktop UI; never attempt to approve gates.";
 
         private static async Task<string> StartThreadAsync(

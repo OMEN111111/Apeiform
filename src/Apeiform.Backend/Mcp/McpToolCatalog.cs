@@ -98,6 +98,11 @@ public static class McpToolCatalog
             "apeiform_disconnect_edges" => ValidateDisconnectEdges(obj),
             "apeiform_instantiate_workflow_template" => ValidateInstantiateTemplate(obj),
             "apeiform_manifest_write_item" => ValidateManifestWriteItem(obj),
+            "apeiform_blender_status" => ValidateKeys(obj, ["manifestPath"], ValidateCommonIds),
+            "apeiform_blender_inspect_blend" => ValidateBlenderInspect(obj),
+            "apeiform_blender_list_tasks" => ValidateBlenderListTasks(obj),
+            "apeiform_blender_model_item" => ValidateBlenderModelItem(obj),
+            "apeiform_blender_execute_python" => ValidateBlenderExecutePython(obj),
             _ => McpValidationResult.Fail("mcp_unknown_tool", $"未支持的工具：{def.Name}。"),
         };
     }
@@ -412,6 +417,150 @@ public static class McpToolCatalog
             }
         }
 
+        return McpValidationResult.Ok;
+    }
+
+    private static McpValidationResult ValidateBlenderInspect(JsonElement obj)
+    {
+        McpValidationResult keyCheck = ValidateKeys(obj, ["manifestPath", "blendRelativePath", "useLiveBridge"], ValidateCommonIds);
+        if (!keyCheck.Valid) return keyCheck;
+        bool useLive = TryProp(obj, "useLiveBridge", out JsonElement ulEl) && ulEl.ValueKind == JsonValueKind.True;
+        if (TryProp(obj, "useLiveBridge", out JsonElement ulCheck) && ulCheck.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            return McpValidationResult.Fail("mcp_invalid_schema", "useLiveBridge 必须是布尔值。");
+        if (TryProp(obj, "blendRelativePath", out JsonElement pEl) && pEl.ValueKind != JsonValueKind.Null)
+        {
+            if (pEl.ValueKind != JsonValueKind.String || !IsSafeRelativeFileRef(pEl.GetString()))
+                return McpValidationResult.Fail("mcp_path_traversal_blocked", "blendRelativePath 必须是项目内合法相对路径（禁止 ..、绝对路径与 .apeiform/outputs 目录）。");
+            if (!pEl.GetString()!.Trim().EndsWith(".blend", StringComparison.OrdinalIgnoreCase))
+                return McpValidationResult.Fail("mcp_invalid_schema", "blendRelativePath 必须以 .blend 结尾。");
+        }
+        else if (!useLive)
+        {
+            return McpValidationResult.Fail("mcp_invalid_schema", "必须提供 blendRelativePath 或将 useLiveBridge 设为 true。");
+        }
+        return McpValidationResult.Ok;
+    }
+
+    private static McpValidationResult ValidateBlenderListTasks(JsonElement obj)
+    {
+        McpValidationResult keyCheck = ValidateKeys(obj, ["canvasId", "manifestPath", "manifestId", "stageNodeId", "limit"], ValidateCommonIds);
+        if (!keyCheck.Valid) return keyCheck;
+        if (TryProp(obj, "manifestId", out JsonElement midEl) && !IsOptionalGuid(midEl))
+            return McpValidationResult.Fail("mcp_invalid_schema", "manifestId 必须是有效 GUID 或 null。");
+        if (TryProp(obj, "stageNodeId", out JsonElement sidEl) && !IsOptionalGuid(sidEl))
+            return McpValidationResult.Fail("mcp_invalid_schema", "stageNodeId 必须是有效 GUID 或 null。");
+        if (TryProp(obj, "limit", out JsonElement limEl) && (!TryInt(limEl, out int lim) || lim is < 1 or > 200))
+            return McpValidationResult.Fail("mcp_invalid_schema", "limit 必须是 1..200 的整数。");
+        return McpValidationResult.Ok;
+    }
+
+    private static McpValidationResult ValidateBlenderModelItem(JsonElement obj)
+    {
+        McpValidationResult keyCheck = ValidateKeys(obj, [
+            "canvasId", "manifestPath", "manifestId", "stageNodeId", "itemId", "itemCode",
+            "templateType", "parameters", "exportFormat", "blendRelativePath", "exportRelativePath",
+            "overwriteExisting", "renderPreview", "writeBackManifest",
+        ], ValidateCommonIds);
+        if (!keyCheck.Valid) return keyCheck;
+        if (!TryRequiredGuid(obj, "manifestId", out _))
+            return McpValidationResult.Fail("mcp_invalid_schema", "manifestId 必须是有效的非空 GUID。");
+        if (TryProp(obj, "stageNodeId", out JsonElement sidEl) && !IsOptionalGuid(sidEl))
+            return McpValidationResult.Fail("mcp_invalid_schema", "stageNodeId 必须是有效 GUID 或 null。");
+
+        bool hasItemId = TryProp(obj, "itemId", out JsonElement iidEl) && iidEl.ValueKind != JsonValueKind.Null;
+        bool hasItemCode = TryProp(obj, "itemCode", out JsonElement codeEl) && codeEl.ValueKind != JsonValueKind.Null;
+        if (!hasItemId && !hasItemCode)
+            return McpValidationResult.Fail("mcp_invalid_schema", "必须提供 itemId 或 itemCode 之一。");
+        if (hasItemId && !IsOptionalGuid(iidEl))
+            return McpValidationResult.Fail("mcp_invalid_schema", "itemId 必须是有效 GUID。");
+        if (hasItemCode && (codeEl.ValueKind != JsonValueKind.String || !IsSafeShortText(codeEl.GetString(), 16)))
+            return McpValidationResult.Fail("mcp_invalid_schema", "itemCode 格式无效。");
+
+        if (!TryProp(obj, "templateType", out JsonElement tplEl) || tplEl.ValueKind != JsonValueKind.String ||
+            !BlenderModelingCatalog.IsValidTemplateType(tplEl.GetString()))
+        {
+            return McpValidationResult.Fail("mcp_invalid_schema", $"templateType 必须是：{string.Join(", ", BlenderModelingCatalog.TemplateTypes)}。");
+        }
+
+        if (TryProp(obj, "exportFormat", out JsonElement fmtEl) &&
+            (fmtEl.ValueKind != JsonValueKind.String || !BlenderModelingCatalog.IsValidExportFormat(fmtEl.GetString())))
+        {
+            return McpValidationResult.Fail("mcp_invalid_schema", "exportFormat 必须是 glb 或 fbx。");
+        }
+
+        if (TryProp(obj, "blendRelativePath", out JsonElement bEl) && bEl.ValueKind != JsonValueKind.Null)
+        {
+            if (bEl.ValueKind != JsonValueKind.String || !IsSafeRelativeFileRef(bEl.GetString()))
+                return McpValidationResult.Fail("mcp_path_traversal_blocked", "blendRelativePath 必须是项目内合法相对路径（禁止越界与受保护目录）。");
+            if (!bEl.GetString()!.Trim().EndsWith(".blend", StringComparison.OrdinalIgnoreCase))
+                return McpValidationResult.Fail("mcp_invalid_schema", "blendRelativePath 必须以 .blend 结尾。");
+        }
+
+        if (TryProp(obj, "exportRelativePath", out JsonElement eEl) && eEl.ValueKind != JsonValueKind.Null)
+        {
+            if (eEl.ValueKind != JsonValueKind.String || !IsSafeRelativeFileRef(eEl.GetString()))
+                return McpValidationResult.Fail("mcp_path_traversal_blocked", "exportRelativePath 必须是项目内合法相对路径（禁止越界与受保护目录）。");
+        }
+
+        foreach (string bKey in new[] { "overwriteExisting", "renderPreview", "writeBackManifest" })
+        {
+            if (TryProp(obj, bKey, out JsonElement flag) && flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return McpValidationResult.Fail("mcp_invalid_schema", $"{bKey} 必须是布尔值。");
+        }
+
+        if (TryProp(obj, "parameters", out JsonElement pEl) && pEl.ValueKind != JsonValueKind.Null)
+        {
+            if (pEl.ValueKind != JsonValueKind.Object)
+                return McpValidationResult.Fail("mcp_invalid_schema", "parameters 必须是对象。");
+            McpValidationResult pKeys = ValidateKeys(pEl, [
+                "archWidth", "archHeight", "archSegments", "bevelWidth", "baseboardHeight", "corniceHeight",
+                "sides", "baseHeight", "capitalHeight", "fluted", "stepCount", "nosingDepth",
+                "windowWidth", "windowHeight", "sillHeight", "frameThickness",
+            ]);
+            if (!pKeys.Valid) return pKeys;
+            foreach (JsonProperty prop in pEl.EnumerateObject())
+            {
+                if (prop.Name == "fluted")
+                {
+                    if (prop.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+                        return McpValidationResult.Fail("mcp_invalid_schema", "parameters.fluted 必须是布尔值。");
+                }
+                else if (prop.Value.ValueKind != JsonValueKind.Null)
+                {
+                    if (!TryDouble(prop.Value, out double d) || !double.IsFinite(d))
+                        return McpValidationResult.Fail("mcp_invalid_schema", $"parameters.{prop.Name} 必须是有限数值。");
+                }
+            }
+        }
+
+        return McpValidationResult.Ok;
+    }
+
+    private static McpValidationResult ValidateBlenderExecutePython(JsonElement obj)
+    {
+        McpValidationResult keyCheck = ValidateKeys(obj, [
+            "canvasId", "manifestPath", "code", "blendRelativePath", "useLiveBridge", "saveBlendAfter", "reason",
+        ], ValidateCommonIds);
+        if (!keyCheck.Valid) return keyCheck;
+        if (!TryProp(obj, "code", out JsonElement codeEl) || codeEl.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(codeEl.GetString()) || codeEl.GetString()!.Length > 32000)
+        {
+            return McpValidationResult.Fail("mcp_invalid_schema", "code 必须为 1..32000 字符的非空 Python 脚本。");
+        }
+        if (TryProp(obj, "blendRelativePath", out JsonElement bEl) && bEl.ValueKind != JsonValueKind.Null)
+        {
+            if (bEl.ValueKind != JsonValueKind.String || !IsSafeRelativeFileRef(bEl.GetString()))
+                return McpValidationResult.Fail("mcp_path_traversal_blocked", "blendRelativePath 必须是项目内合法相对路径（禁止越界与受保护目录）。");
+            if (!bEl.GetString()!.Trim().EndsWith(".blend", StringComparison.OrdinalIgnoreCase))
+                return McpValidationResult.Fail("mcp_invalid_schema", "blendRelativePath 必须以 .blend 结尾。");
+        }
+        foreach (string bKey in new[] { "useLiveBridge", "saveBlendAfter" })
+        {
+            if (TryProp(obj, bKey, out JsonElement flag) && flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return McpValidationResult.Fail("mcp_invalid_schema", $"{bKey} 必须是布尔值。");
+        }
+        if (TryProp(obj, "reason", out JsonElement rEl) && !IsOptionalLongText(rEl, 400))
+            return McpValidationResult.Fail("mcp_invalid_schema", "reason 长度不能超过 400 字符。");
         return McpValidationResult.Ok;
     }
 
@@ -1060,6 +1209,113 @@ public static class McpToolCatalog
                     "notes": { "type": ["string","null"] }
                   }
                 }
+              }
+            }
+            """)),
+        new(
+            "apeiform_blender_status",
+            "Read local Blender 5.2 detection, Blender Lab official MCP status, loopback bridge reachability, and supported parametric modular modeling templates.",
+            "L0",
+            Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {}
+            }
+            """)),
+        new(
+            "apeiform_blender_inspect_blend",
+            "Read-only inspection of a project .blend file (or live local Blender Lab MCP bridge): returns objects, world dimensions in meters, pivots/locations, triangle counts, and material slots.",
+            "L0",
+            Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "blendRelativePath": { "type": ["string","null"], "description": "Project-relative .blend path (e.g. modeling/modules/A01/A01.blend)." },
+                "useLiveBridge": { "type": "boolean" }
+              }
+            }
+            """)),
+        new(
+            "apeiform_blender_list_tasks",
+            "List Blender modeling tasks and audit entries for the bound canvas/Manifest, including measured dimensions, pivot verification, backup paths, exported GLB/FBX paths, and preview asset IDs.",
+            "L0",
+            Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "canvasId": { "type": "string" },
+                "manifestId": { "type": ["string","null"] },
+                "stageNodeId": { "type": ["string","null"] },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+              }
+            }
+            """)),
+        new(
+            "apeiform_blender_model_item",
+            "Model a Manifest item in Blender 5.2 using a parametric template (wall_segment, arch_wall, pillar, steps, window_wall, box_block) inside an isolated per-task staging directory. Automatically backs up any existing .blend/export/preview before replacement, renders a local preview PNG, exports GLB/FBX, verifies taskId & SHA-256, then performs per-file atomic promotion with best-effort rollback (rollback failures fail closed as rollback_failed / blender_rollback_in_doubt with a durable recovery journal). Overwriting ANY existing target file (.blend, export, or preview PNG) or touching a confirmed Manifest item requires overwriteExisting=true and an L2 permission card; post-approval state drift fails closed (mcp_approval_stale).",
+            "L1",
+            Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["manifestId","templateType"],
+              "properties": {
+                "canvasId": { "type": "string" },
+                "manifestId": { "type": "string" },
+                "stageNodeId": { "type": ["string","null"] },
+                "itemId": { "type": ["string","null"] },
+                "itemCode": { "type": ["string","null"], "maxLength": 16 },
+                "templateType": { "type": "string", "enum": ["wall_segment","arch_wall","pillar","steps","window_wall","box_block"] },
+                "parameters": {
+                  "type": ["object","null"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "archWidth": { "type": ["number","null"] },
+                    "archHeight": { "type": ["number","null"] },
+                    "archSegments": { "type": ["integer","null"] },
+                    "bevelWidth": { "type": ["number","null"] },
+                    "baseboardHeight": { "type": ["number","null"] },
+                    "corniceHeight": { "type": ["number","null"] },
+                    "sides": { "type": ["integer","null"] },
+                    "baseHeight": { "type": ["number","null"] },
+                    "capitalHeight": { "type": ["number","null"] },
+                    "fluted": { "type": ["boolean","null"] },
+                    "stepCount": { "type": ["integer","null"] },
+                    "nosingDepth": { "type": ["number","null"] },
+                    "windowWidth": { "type": ["number","null"] },
+                    "windowHeight": { "type": ["number","null"] },
+                    "sillHeight": { "type": ["number","null"] },
+                    "frameThickness": { "type": ["number","null"] }
+                  }
+                },
+                "exportFormat": { "type": "string", "enum": ["glb","fbx"] },
+                "blendRelativePath": { "type": ["string","null"] },
+                "exportRelativePath": { "type": ["string","null"] },
+                "overwriteExisting": { "type": "boolean" },
+                "renderPreview": { "type": "boolean" },
+                "writeBackManifest": { "type": "boolean" }
+              }
+            }
+            """)),
+        new(
+            "apeiform_blender_execute_python",
+            "Execute unrestricted custom Blender bpy Python code with FULL current desktop user OS privileges (NO OS sandbox isolation; equivalent to arbitrary local code execution). Classified as L3: ALWAYS blocked in Plan mode and ALWAYS requires an explicit user permission card displaying the full script, privilege boundary, and advisory static risk warnings (static scanning is a warning hint only, NOT a security boundary). Captures target .blend existence/size/SHA-256 snapshot before approval and re-verifies before backup/execution (fails closed mcp_approval_stale on drift); automatically backs up an existing .blend before modification. Note: when useLiveBridge=true, the backend cannot bind or verify the currently open scene inside interactive Blender (NO pre/post-approval scene consistency guarantee) and client timeout does not cancel code already executing inside Blender.",
+            "L3",
+            Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["code"],
+              "properties": {
+                "canvasId": { "type": "string" },
+                "code": { "type": "string", "minLength": 1, "maxLength": 32000 },
+                "blendRelativePath": { "type": ["string","null"] },
+                "useLiveBridge": { "type": "boolean" },
+                "saveBlendAfter": { "type": "boolean" },
+                "reason": { "type": "string", "maxLength": 400 }
               }
             }
             """)),

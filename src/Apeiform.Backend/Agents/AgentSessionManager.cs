@@ -54,6 +54,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
     internal int PendingCatalogTicketCount => _pendingCatalogTickets.Count;
     internal int PendingForceDeleteTicketCount => _pendingForceDeleteTickets.Count;
+    internal AgentChannelRegistryStore? Registry => _registry;
 
     public AgentSessionManager(IEnumerable<IAgentAdapter>? adapters = null, string? dataDirectory = null, McpAuthManager? mcpAuth = null)
     {
@@ -516,21 +517,24 @@ public sealed class AgentSessionManager : IAsyncDisposable
     public Task<AgentComponentPlan> PlanComponentAsync(AgentComponentPlanRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
-        return AgentComponentManager.BuildPlanAsync(adapter.ProviderId, request.Action, adapter, ct);
+        string cleanId = (request.ChannelId ?? string.Empty).Trim().ToLowerInvariant();
+        IAgentAdapter? adapter = string.Equals(cleanId, "blender-mcp", StringComparison.Ordinal) ? null : RequireAdapter(cleanId);
+        return AgentComponentManager.BuildPlanAsync(cleanId, request.Action, adapter, ct);
     }
 
     public Task<AgentComponentTicket> IssueComponentTicketAsync(AgentComponentIssueTicketRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        string cleanId = (request.ChannelId ?? string.Empty).Trim().ToLowerInvariant();
+        IAgentAdapter? adapter = string.Equals(cleanId, "blender-mcp", StringComparison.Ordinal) ? null : RequireAdapter(cleanId);
         return AgentComponentManager.IssueConfirmationTicketAsync(request, adapter, ct);
     }
 
     public Task<AgentComponentExecuteResult> ExecuteComponentAsync(AgentComponentExecuteRequest request, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        string cleanId = (request.ChannelId ?? string.Empty).Trim().ToLowerInvariant();
+        IAgentAdapter? adapter = string.Equals(cleanId, "blender-mcp", StringComparison.Ordinal) ? null : RequireAdapter(cleanId);
         return AgentComponentManager.ExecuteAsync(request, adapter, ct);
     }
 

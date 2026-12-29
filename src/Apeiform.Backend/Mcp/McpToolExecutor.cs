@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Apeiform.Backend.Agents;
+using Apeiform.Backend.Blender;
 using Apeiform.Contracts;
 using Apeiform.Storage;
 
@@ -24,12 +25,14 @@ public sealed class McpToolExecutor
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly AgentSessionManager _agents;
     private readonly GenerationScheduler _generation;
+    private readonly BlenderModelingService? _blender;
     private readonly ConcurrentDictionary<string, Guid[]> _selectedNodesByCanvas = new(StringComparer.OrdinalIgnoreCase);
 
-    internal McpToolExecutor(AgentSessionManager agents, GenerationScheduler generation)
+    internal McpToolExecutor(AgentSessionManager agents, GenerationScheduler generation, BlenderModelingService? blender = null)
     {
         _agents = agents;
         _generation = generation;
+        _blender = blender;
     }
 
     public void UpdateCanvasSelection(string manifestPath, Guid canvasId, Guid[] selectedNodeIds)
@@ -109,6 +112,11 @@ public sealed class McpToolExecutor
                 "apeiform_disconnect_edges" => await HandleDisconnectEdgesAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
                 "apeiform_instantiate_workflow_template" => await HandleInstantiateTemplateAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
                 "apeiform_manifest_write_item" => await HandleManifestWriteItemAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
+                "apeiform_blender_status" => await HandleBlenderStatusAsync(ct).ConfigureAwait(false),
+                "apeiform_blender_inspect_blend" => await HandleBlenderInspectAsync(grant, args, ct).ConfigureAwait(false),
+                "apeiform_blender_list_tasks" => await HandleBlenderListTasksAsync(grant, session, args, ct).ConfigureAwait(false),
+                "apeiform_blender_model_item" => await HandleBlenderModelItemAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
+                "apeiform_blender_execute_python" => await HandleBlenderExecutePythonAsync(grant, session, mode, turnId, callId, redactedArgs, args, ct).ConfigureAwait(false),
                 _ => McpFailure("mcp_unknown_tool", $"未知工具：{request.ToolName}"),
             };
         }
@@ -1188,6 +1196,292 @@ public sealed class McpToolExecutor
         EmitToolResult(grant, turnId, callId, "apeiform_manifest_write_item", "completed", redactedArgs, JsonSerializer.Serialize(payload, Json), mutation);
         onProjectEvent?.Invoke("manifest.updated", grant.ManifestPath, activeCanvasId);
         return McpSuccess(payload, mutation);
+    }
+
+    // ---- Blender 5.2 Modeling & Official MCP Tools ----
+
+    private BlenderModelingService RequireBlenderService() =>
+        _blender ?? throw new BackendException("blender_service_unavailable", "当前后台实例未启用 Blender 建模服务。");
+
+    private async Task<McpToolCallResponse> HandleBlenderStatusAsync(CancellationToken ct)
+    {
+        BlenderStatusInfo status = await RequireBlenderService().DetectStatusAsync(ct).ConfigureAwait(false);
+        return McpSuccess(status);
+    }
+
+    private async Task<McpToolCallResponse> HandleBlenderInspectAsync(McpSessionGrant grant, JsonElement args, CancellationToken ct)
+    {
+        string? blendRel = TryString(args, "blendRelativePath");
+        bool useLive = TryBool(args, "useLiveBridge") == true;
+        BlenderInspectSceneResult res = await RequireBlenderService().InspectSceneAsync(
+            new BlenderInspectSceneRequest(grant.ManifestPath, blendRel, useLive), ct).ConfigureAwait(false);
+        return McpSuccess(res);
+    }
+
+    private async Task<McpToolCallResponse> HandleBlenderListTasksAsync(
+        McpSessionGrant grant, AgentSession session, JsonElement args, CancellationToken ct)
+    {
+        Guid? requestedManifestId = TryGuid(args, "manifestId");
+        Guid? stageNodeId = TryGuid(args, "stageNodeId");
+        int limit = TryInt(args, "limit") ?? 50;
+
+        Guid boundCanvasId = await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+        {
+            ProjectSnapshot snap = store.GetSnapshot();
+            CanvasSnapshot canvas = ResolveBoundCanvas(snap, args, grant, session);
+            if (requestedManifestId is Guid mid)
+                store.RequireManifestOwnedByCanvas(mid, canvas.CanvasId);
+            if (stageNodeId is Guid sid && sid != Guid.Empty)
+                BlenderModelingService.ValidateStageNodeOwnership(store, canvas.CanvasId, sid, requestedManifestId);
+            return canvas.CanvasId;
+        }, ct).ConfigureAwait(false);
+
+        BlenderTaskListResult list = await RequireBlenderService().ListTasksAsync(
+            new BlenderTaskListRequest(grant.ManifestPath, boundCanvasId, requestedManifestId, stageNodeId, limit), ct).ConfigureAwait(false);
+        return McpSuccess(list);
+    }
+
+    private async Task<McpToolCallResponse> HandleBlenderModelItemAsync(
+        McpSessionGrant grant, AgentSession session, string mode, Guid turnId, string callId,
+        string redactedArgs, JsonElement args, Action<string, string, Guid?>? onProjectEvent, CancellationToken ct)
+    {
+        BlenderModelingService blender = RequireBlenderService();
+        Guid manifestId = Guid.Parse(args.GetProperty("manifestId").GetString()!);
+        Guid? stageNodeId = TryGuid(args, "stageNodeId");
+        Guid? itemId = TryGuid(args, "itemId");
+        string? itemCode = TryString(args, "itemCode");
+        string templateType = args.GetProperty("templateType").GetString()!;
+        string exportFormat = (TryString(args, "exportFormat") ?? "glb").Trim().ToLowerInvariant();
+        string? blendRelArg = TryString(args, "blendRelativePath");
+        string? exportRelArg = TryString(args, "exportRelativePath");
+        bool overwriteRequested = TryBool(args, "overwriteExisting") == true;
+        bool renderPreview = TryBool(args, "renderPreview") ?? true;
+        bool writeBackManifest = TryBool(args, "writeBackManifest") ?? true;
+        BlenderModelingParameters? tplParams = ParseBlenderParameters(args);
+
+        // Pre-verify bound canvas ownership, stageNodeId ownership, Manifest item existence, template parameter bounds,
+        // and capture authoritative pre-approval snapshot (item revision/hash/confirmed + ALL target file fingerprints including preview PNG).
+        (Guid boundCanvasId, ManifestItem targetItem, string blendRel, string exportRel, string previewRel,
+            BlenderFileFingerprint preBlendFp, BlenderFileFingerprint preExportFp, BlenderFileFingerprint? prePreviewFp,
+            bool targetExists, bool touchesConfirmed) =
+            await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+            {
+                ProjectSnapshot snap = store.GetSnapshot();
+                CanvasSnapshot canvas = ResolveBoundCanvas(snap, args, grant, session);
+                store.RequireManifestOwnedByCanvas(manifestId, canvas.CanvasId);
+                if (stageNodeId is Guid sid && sid != Guid.Empty)
+                    BlenderModelingService.ValidateStageNodeOwnership(store, canvas.CanvasId, sid, manifestId);
+
+                ManifestDocument doc = store.GetManifestForCanvas(manifestId, canvas.CanvasId)
+                    ?? throw new ProjectException("manifest_missing", "指定的资产清单不存在。");
+
+                ManifestItem? item = itemId is Guid iid
+                    ? doc.Items.FirstOrDefault(i => i.ItemId == iid)
+                    : doc.Items.FirstOrDefault(i => string.Equals(i.Code, (itemCode ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase));
+                if (item is null)
+                    throw new ProjectException("manifest_item_missing", "资产清单中未找到指定的建模条目。");
+
+                (double l, double w, double h) = BlenderModelingService.ConvertDimensionsToMeters(item.Dimensions);
+                BlenderModelingService.ValidateModelingParameters(templateType, l, w, h, tplParams);
+
+                (string defBlend, string defExport, string defPreview) = BlenderModelingService.ComputeDefaultArtifactPaths(item.Code, exportFormat);
+                string cleanBlend = store.ValidateRelativeProjectFilePath(string.IsNullOrWhiteSpace(blendRelArg) ? defBlend : blendRelArg);
+                string cleanExport = store.ValidateRelativeProjectFilePath(string.IsNullOrWhiteSpace(exportRelArg) ? defExport : exportRelArg);
+                string cleanPreview = store.ValidateRelativeProjectFilePath(defPreview);
+                string absBlend = store.ResolveValidatedRelativeProjectFilePath(cleanBlend);
+                string absExport = store.ResolveValidatedRelativeProjectFilePath(cleanExport);
+                string absPreview = store.ResolveValidatedRelativeProjectFilePath(cleanPreview);
+
+                BlenderFileFingerprint blendFp = BlenderFileFingerprint.Capture(absBlend);
+                BlenderFileFingerprint exportFp = BlenderFileFingerprint.Capture(absExport);
+                BlenderFileFingerprint? previewFp = renderPreview ? BlenderFileFingerprint.Capture(absPreview) : null;
+
+                bool exists = blendFp.Exists || exportFp.Exists || (previewFp?.Exists == true);
+                bool confirmed = writeBackManifest && ManifestCatalog.IsConfirmedStatus(item.Status);
+                return (canvas.CanvasId, item, cleanBlend, cleanExport, cleanPreview, blendFp, exportFp, previewFp, exists, confirmed);
+            }, ct).ConfigureAwait(false);
+
+        if (targetExists && !overwriteRequested)
+        {
+            var existingPaths = new List<string>(3);
+            if (preBlendFp.Exists) existingPaths.Add(blendRel);
+            if (preExportFp.Exists) existingPaths.Add(exportRel);
+            if (prePreviewFp?.Exists == true) existingPaths.Add(previewRel);
+            return McpFailure(
+                "blender_overwrite_confirmation_required",
+                $"目标建模文件已存在（{string.Join(", ", existingPaths)}），覆盖已有资产（含 .blend / 导出模型 / 预览 PNG）需要显式设置 overwriteExisting=true 并经 L2 权限卡确认。");
+        }
+
+        // Overwriting ANY existing target (.blend / export / preview PNG) OR touching a confirmed Manifest item escalates to L2 (ALWAYS requires user Permission Card).
+        string risk = (targetExists || touchesConfirmed) ? "L2" : "L1";
+        string label = targetExists
+            ? $"Blender 覆盖建模 {targetItem.Code}「{targetItem.Name}」({templateType}，改前自动备份已有 .blend/导出/预览)"
+            : touchesConfirmed
+                ? $"Blender 建模并回写已确认条目 {targetItem.Code}「{targetItem.Name}」（回写后转为待确认）"
+                : $"Blender 参数化建模 {targetItem.Code}「{targetItem.Name}」({templateType} → {exportRel})";
+
+        (bool allowed, string decision, string? denyCode, string? denyMsg) = await AuthorizeMutationAsync(
+            grant, mode, turnId, callId, "apeiform_blender_model_item", risk, label, redactedArgs, args, ct).ConfigureAwait(false);
+        if (!allowed)
+            return McpFailure(denyCode!, denyMsg!);
+
+        var approvalSnapshot = new BlenderModelingApprovalSnapshot(
+            ExpectedItemRevision: targetItem.Revision,
+            ExpectedItemContentSha256: targetItem.ContentSha256,
+            ApprovedForConfirmedItem: touchesConfirmed,
+            ApprovedForOverwrite: targetExists && overwriteRequested,
+            BlendFingerprint: preBlendFp,
+            ExportFingerprint: preExportFp,
+            PreviewFingerprint: prePreviewFp);
+
+        BlenderRunModelingResult result = await blender.RunModelingAsync(
+            new BlenderRunModelingRequest(
+                ManifestPath: grant.ManifestPath,
+                ManifestId: manifestId,
+                CanvasId: boundCanvasId,
+                StageNodeId: stageNodeId,
+                ItemId: targetItem.ItemId,
+                ItemCode: targetItem.Code,
+                TemplateType: templateType,
+                Parameters: tplParams,
+                ExportFormat: exportFormat,
+                BlendRelativePath: blendRel,
+                ExportRelativePath: exportRel,
+                OverwriteExisting: targetExists && overwriteRequested,
+                RenderPreview: renderPreview,
+                WriteBackManifest: writeBackManifest),
+            actorSource: "agent",
+            onProjectEvent: onProjectEvent,
+            approval: approvalSnapshot,
+            ct: ct).ConfigureAwait(false);
+
+        await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+            store.AppendAgentCanvasOpLog(
+                grant.SessionId, turnId, boundCanvasId, "apeiform_blender_model_item", risk, decision, result.Summary,
+                JsonSerializer.Serialize(new
+                {
+                    taskId = result.Task.TaskId,
+                    itemCode = result.Task.ItemCode,
+                    blend = result.Task.BlendRelativePath,
+                    backup = result.Task.BackupRelativePath,
+                    export = result.Task.ExportRelativePath,
+                    previewAssetId = result.Task.PreviewAssetId,
+                    exportedAssetId = result.Task.ExportedAssetId,
+                }, Json)), ct).ConfigureAwait(false);
+
+        var mutation = new AgentCanvasMutationSummary(
+            boundCanvasId, turnId, [], [], [], 0, 0, result.UpdatedManifestItem is not null ? 1 : 0, result.Summary);
+        EmitToolResult(grant, turnId, callId, "apeiform_blender_model_item", "completed", redactedArgs, JsonSerializer.Serialize(result, Json), mutation);
+        return McpSuccess(result, mutation);
+    }
+
+    private async Task<McpToolCallResponse> HandleBlenderExecutePythonAsync(
+        McpSessionGrant grant, AgentSession session, string mode, Guid turnId, string callId,
+        string redactedArgs, JsonElement args, CancellationToken ct)
+    {
+        BlenderModelingService blender = RequireBlenderService();
+        string code = args.GetProperty("code").GetString()!;
+        string? blendRel = TryString(args, "blendRelativePath");
+        bool useLive = TryBool(args, "useLiveBridge") == true;
+        bool saveAfter = TryBool(args, "saveBlendAfter") == true;
+        string? reason = TryString(args, "reason");
+
+        (Guid boundCanvasId, string? validatedBlendRel, BlenderFileFingerprint? preBlendFp) =
+            await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+            {
+                ProjectSnapshot snap = store.GetSnapshot();
+                CanvasSnapshot canvas = ResolveBoundCanvas(snap, args, grant, session);
+                string? cleanBlend = null;
+                BlenderFileFingerprint? fp = null;
+                if (!string.IsNullOrWhiteSpace(blendRel))
+                {
+                    cleanBlend = store.ValidateRelativeProjectFilePath(blendRel);
+                    if (!cleanBlend.EndsWith(".blend", StringComparison.OrdinalIgnoreCase))
+                        throw new BackendException("blender_invalid_path", "目标文件必须以 .blend 结尾。");
+                    string abs = store.ResolveValidatedRelativeProjectFilePath(cleanBlend);
+                    fp = BlenderFileFingerprint.Capture(abs);
+                }
+                return (canvas.CanvasId, cleanBlend, fp);
+            }, ct).ConfigureAwait(false);
+        blendRel = validatedBlendRel;
+
+        string[] warnings = BlenderTemplateScripts.ScanPythonDanger(code);
+        string warnSummary = warnings.Length > 0 ? $" [高危命中：{string.Join("；", warnings)}]" : string.Empty;
+        string liveCaveat = useLive ? " [实时桥接：无法绑定交互窗口内当前打开场景，不提供审批前后场景一致性保证]" : string.Empty;
+        string label = $"[L3 等同本机不受限代码执行·无 OS 沙箱] 目标：{blendRel ?? (useLive ? "实时 Blender 桥接" : "内存场景")}（修改已有 .blend 前自动备份）{liveCaveat}{warnSummary}";
+
+        // Display FULL Python code, explicit privilege boundary, target snapshot / live-bridge caveat, and advisory static risk warnings on the Permission Card.
+        // Note: ArgumentsSha256 is still bound strictly to `args` (the original tool payload).
+        string cardArgsJson = JsonSerializer.Serialize(new
+        {
+            privilegeBoundary = "等同本机当前桌面用户完整权限执行不受限 Python 代码（无 OS 沙箱隔离，可读写本机用户有权限的文件与进程）",
+            staticScanNotice = "以下静态风险扫描仅作审批提示，不构成安全防护边界，请逐行审查下方完整脚本后再决定是否放行",
+            liveBridgeTimeoutNotice = useLive
+                ? "注意：实时桥接模式下后端无法绑定或核验交互式 Blender 窗口内当前打开的场景状态，不能提供目标场景审批前后一致性保证；且客户端超时不会撤销已在 Blender 中启动执行的代码"
+                : null,
+            targetBlendSnapshot = preBlendFp is null ? null : new
+            {
+                relativePath = blendRel,
+                exists = preBlendFp.Exists,
+                sizeBytes = preBlendFp.SizeBytes,
+                sha256 = preBlendFp.Sha256,
+            },
+            staticRiskWarnings = warnings,
+            blendRelativePath = blendRel,
+            useLiveBridge = useLive,
+            saveBlendAfter = saveAfter,
+            reason,
+            code,
+        }, Json);
+
+        // Strictly L3: blocked in Plan mode; ALWAYS requires user Permission Card even in Auto-Safe!
+        (bool allowed, string decision, string? denyCode, string? denyMsg) = await AuthorizeMutationAsync(
+            grant, mode, turnId, callId, "apeiform_blender_execute_python", "L3", label, cardArgsJson, args, ct).ConfigureAwait(false);
+        if (!allowed)
+            return McpFailure(denyCode!, denyMsg!);
+
+        var pyApproval = new BlenderPythonApprovalSnapshot(blendRel, preBlendFp, useLive);
+
+        BlenderExecutePythonResult result = await blender.ExecutePythonAsync(
+            new BlenderExecutePythonRequest(grant.ManifestPath, code, blendRel, useLive, saveAfter),
+            actorSource: "agent",
+            canvasId: boundCanvasId,
+            approval: pyApproval,
+            ct: ct).ConfigureAwait(false);
+
+        await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+            store.AppendAgentCanvasOpLog(
+                grant.SessionId, turnId, boundCanvasId, "apeiform_blender_execute_python", "L3", decision,
+                result.Ok
+                    ? $"Blender L3 任意 Python 执行成功（等同本机桌面用户完整权限，无 OS 沙箱，目标 {blendRel ?? (useLive ? "live" : "memory")}）"
+                    : $"Blender L3 任意 Python 执行失败：{result.ErrorMessage}",
+                JsonSerializer.Serialize(new { blend = result.BlendRelativePath, backup = result.BackupRelativePath, ok = result.Ok, warnings }, Json)), ct).ConfigureAwait(false);
+
+        EmitToolResult(grant, turnId, callId, "apeiform_blender_execute_python", result.Ok ? "completed" : "failed", redactedArgs, JsonSerializer.Serialize(result, Json));
+        return result.Ok ? McpSuccess(result) : McpFailure("blender_python_failed", result.ErrorMessage ?? "Blender Python 执行失败。");
+    }
+
+    private static BlenderModelingParameters? ParseBlenderParameters(JsonElement parent)
+    {
+        if (!parent.TryGetProperty("parameters", out JsonElement p) || p.ValueKind != JsonValueKind.Object)
+            return null;
+        return new BlenderModelingParameters(
+            ArchWidth: TryDouble(p, "archWidth"),
+            ArchHeight: TryDouble(p, "archHeight"),
+            ArchSegments: TryInt(p, "archSegments"),
+            BevelWidth: TryDouble(p, "bevelWidth"),
+            BaseboardHeight: TryDouble(p, "baseboardHeight"),
+            CorniceHeight: TryDouble(p, "corniceHeight"),
+            Sides: TryInt(p, "sides"),
+            BaseHeight: TryDouble(p, "baseHeight"),
+            CapitalHeight: TryDouble(p, "capitalHeight"),
+            Fluted: TryBool(p, "fluted"),
+            StepCount: TryInt(p, "stepCount"),
+            NosingDepth: TryDouble(p, "nosingDepth"),
+            WindowWidth: TryDouble(p, "windowWidth"),
+            WindowHeight: TryDouble(p, "windowHeight"),
+            SillHeight: TryDouble(p, "sillHeight"),
+            FrameThickness: TryDouble(p, "frameThickness"));
     }
 
     // ---- Permission Gate Coordinator ----
