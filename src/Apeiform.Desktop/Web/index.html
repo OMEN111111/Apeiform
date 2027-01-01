@@ -166,8 +166,21 @@
               <span data-node-control="title-text" class="node-title-text" hidden></span>
               <input data-node-control="title" data-label="nodeTitle" maxlength="100" autocomplete="off" hidden>
               <span data-node-control="rank" aria-hidden="true" hidden></span>
+              <button type="button" class="node-details-btn" data-node-control="details-btn" data-label="nodeDetails" data-title="nodeDetails" aria-expanded="false" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".8" fill="currentColor" stroke="none"/></svg>
+              </button>
             </header>
             <div class="canvas-node-fields">
+              <p data-node-control="summary" class="node-summary" hidden></p>
+              <div data-node-control="result-actions" class="node-result-actions" hidden>
+                <button type="button" class="secondary settings-sm-btn" data-node-control="asset-import-btn" data-i18n="importAsset" hidden></button>
+                <div data-node-control="failure-actions" class="node-failure-actions" hidden>
+                  <button type="button" class="primary settings-sm-btn" data-node-control="task-retry-btn" data-i18n="retryTask"></button>
+                  <button type="button" class="secondary settings-sm-btn" data-node-control="task-edit-btn" data-i18n="editParams"></button>
+                  <button type="button" class="quiet settings-sm-btn" data-node-control="task-view-btn" data-i18n="viewTask"></button>
+                  <span data-node-control="failure-note" class="node-failure-note subtle" hidden></span>
+                </div>
+              </div>
               <textarea data-node-control="text" data-label="prompt" data-placeholder="prompt" maxlength="12000"></textarea>
               <div data-node-control="asset-fields" class="node-fields">
                 <select data-node-control="asset" data-label="projectAsset"></select>
@@ -217,6 +230,7 @@
                     <span class="subtle" data-i18n="mvViewsLabel"></span>
                     <button type="button" class="quiet" data-node-control="mv-gen-all" data-i18n="selectAll"></button>
                     <button type="button" class="quiet" data-node-control="mv-gen-none" data-i18n="selectNone"></button>
+                    <button type="button" class="quiet" data-node-control="mv-gen-building" data-i18n="mvViewsBuilding"></button>
                   </div>
                   <div data-node-control="mv-gen-views" class="mv-gen-views"></div>
                 </div>
@@ -330,7 +344,9 @@
                 </div>
                 <div data-node-control="workflow" class="node-fields" hidden></div>
               </div>
+              <p data-node-control="count-split-preview" class="node-split-preview subtle" hidden></p>
               <p data-node-control="detail" class="subtle" hidden></p>
+              <p data-node-control="detail-full" class="node-detail-full subtle" hidden></p>
               <img data-node-control="image" class="node-card-image" alt="" crossorigin="anonymous" decoding="async" draggable="false" hidden>
               <div data-node-control="model-viewport" class="model-card-viewport" hidden></div>
               <div data-node-control="video-box" class="video-card-box" hidden>
@@ -570,6 +586,8 @@
           <option value="reference" data-i18n="linesReference"></option>
         </select>
         <div class="grow"></div>
+        <span id="zoom-hint" class="zoom-hint" data-i18n="zoomReadOnlyHint" hidden></span>
+        <button id="locate-selected" type="button" class="quiet settings-sm-btn" data-i18n="locateSelectedNode" disabled></button>
         <button id="zoom-out" type="button" class="icon-button compact" data-label="zoomOut" data-title="zoomOut">−</button>
         <output id="zoom-value">100%</output>
         <button id="zoom-in" type="button" class="icon-button compact" data-label="zoomIn" data-title="zoomIn">+</button>
@@ -612,6 +630,10 @@
       </div>
       <p id="queue-error" class="issue" role="status" hidden></p>
       <p id="queue-empty" class="subtle" data-i18n="queueEmpty"></p>
+      <div id="queue-empty-actions" class="queue-empty-actions" hidden>
+        <button id="queue-empty-active" type="button" class="secondary settings-sm-btn" data-i18n="viewActiveTasks"></button>
+        <button id="queue-empty-generator" type="button" class="quiet settings-sm-btn" data-i18n="openGeneratorNode"></button>
+      </div>
       <ul id="task-list" class="task-list"></ul>
     </aside>
 
@@ -619,6 +641,7 @@
         <span id="notice-message"></span>
         <button id="notice-close" type="button" class="icon-button" data-label="close">×</button>
       </div>
+      <button id="notice-reopen" class="notice-reopen" type="button" data-i18n="errorDetails" hidden></button>
     </div>
 
     <aside id="agent-panel" class="agent-panel" data-open="false" aria-hidden="true" inert data-label="agentPanelTitle">
@@ -953,7 +976,7 @@
         <section class="settings-pane" data-settings-pane="about" hidden>
           <div class="settings-pane-head settings-pane-head-row">
             <div>
-              <h3 id="settings-about-version">Apeiform v0.7.2</h3>
+              <h3 id="settings-about-version">Apeiform v0.7.3</h3>
               <p class="subtle" data-i18n="settingsAboutDesc"></p>
             </div>
             <button id="settings-components-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>

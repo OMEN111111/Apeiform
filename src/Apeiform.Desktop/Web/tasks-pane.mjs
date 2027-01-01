@@ -1,12 +1,14 @@
 export const activeTask = (task) => ['queued', 'waiting', 'running'].includes(task.status);
 const failedTask = (task) => ['failed', 'blocked', 'cancelled', 'interrupted'].includes(task.status);
 
-export function createTasksPane({ byId, text, element, call, run, scope, busy, onTasks, onShow, onLocate, onRestore, canRun, openDialog }) {
+export function createTasksPane({ byId, text, element, call, run, scope, busy, onTasks, onShow, onLocate, onRestore, onOpenGenerator, canRun, openDialog }) {
   const panel = byId('task-panel');
   let queue = { tasks: [], paused: false };
   let key = null, history = false, signature = '', reading = null, epoch = 0;
   let timer = null;
   let costRows = [];
+  let focusedTaskId = null;
+  let focusScrollPending = false;
 
   function taskAction(label, action, disabled = false) {
     const button = element('button', 'quiet', text(label));
@@ -108,6 +110,7 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
     const nodes = tasks.map((task) => {
       const card = element('li', 'task-card');
       card.dataset.taskId = task.taskId;
+      if (focusedTaskId === task.taskId) card.dataset.focused = 'true';
       const title = element('p', 'task-title', taskTitleText(task));
       const state = element('span', 'task-state', text(`status-${task.status}`));
       state.dataset.status = task.status;
@@ -208,6 +211,15 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
     });
     byId('task-list').replaceChildren(...nodes);
     byId('queue-empty').hidden = !!nodes.length;
+    const emptyActions = byId('queue-empty-actions');
+    if (emptyActions) emptyActions.hidden = !(history && nodes.length === 0);
+    if (focusScrollPending && focusedTaskId) {
+      const focused = byId('task-list').querySelector(`[data-task-id="${CSS.escape(focusedTaskId)}"]`);
+      if (focused) {
+        focusScrollPending = false;
+        requestAnimationFrame(() => focused.scrollIntoView({ block: 'nearest' }));
+      }
+    }
   }
 
   function update(incoming) {
@@ -282,13 +294,33 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
     }
   }
 
+  function focusTask(taskId) {
+    if (!taskId || !key) return;
+    focusedTaskId = taskId;
+    focusScrollPending = true;
+    const task = queue.tasks.find((item) => item.taskId === taskId);
+    show(true, task ? !activeTask(task) : true);
+  }
+
+  function retryTask(taskId) {
+    if (!taskId) return Promise.resolve();
+    const task = queue.tasks.find((item) => item.taskId === taskId);
+    if (!task || !task.provider || !canRun(task)) return Promise.resolve();
+    return runUpdate('tasks.retry', { taskId, requestId: crypto.randomUUID() });
+  }
+
   byId('queue-button').addEventListener('click', () => show(panel.hidden));
-  byId('queue-active').addEventListener('click', () => { history = false; render(); });
-  byId('queue-history').addEventListener('click', () => { history = true; render(); });
+  byId('queue-active').addEventListener('click', () => { focusedTaskId = null; history = false; render(); });
+  byId('queue-history').addEventListener('click', () => { focusedTaskId = null; history = true; render(); });
   byId('pause-tasks').addEventListener('click', () => runUpdate('tasks.pause', { paused: !queue.paused }));
+  byId('queue-empty-active')?.addEventListener('click', () => { focusedTaskId = null; history = false; render(); });
+  byId('queue-empty-generator')?.addEventListener('click', () => {
+    show(false);
+    onOpenGenerator?.();
+  });
 
   return {
-    bind, refresh, show, render,
+    bind, refresh, show, render, focusTask, retryTask,
     tasks: () => queue.tasks,
     ingest: (tasks) => {
       const existing = new Map(queue.tasks.map((task) => [task.taskId, task]));

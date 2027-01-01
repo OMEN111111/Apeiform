@@ -295,6 +295,15 @@ internal sealed partial class CustomJsonApi(ProviderHttp http, JsonApiMapping ma
         return taskType.ToLowerInvariant();
     }
 
+    internal static string ResolveImageTaskType(string? parametersText)
+    {
+        if (ParseParameters(parametersText) is not { } parameters) return "text_to_image";
+        string? taskType = ProviderHttp.String(parameters["taskType"])?.Trim();
+        if (string.IsNullOrEmpty(taskType) || string.Equals(taskType, "generate", StringComparison.OrdinalIgnoreCase))
+            return "text_to_image";
+        return taskType.ToLowerInvariant();
+    }
+
     internal static readonly string[] TripoSupportedViews = ["front", "left", "back", "right"];
     internal static readonly string[] TencentSupportedViews = ["front", "back", "left", "right", "top", "bottom", "left45", "right45"];
 

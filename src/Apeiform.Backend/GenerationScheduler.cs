@@ -101,6 +101,11 @@ internal sealed partial class GenerationScheduler
             FrozenInput[] genInputs = (prof is null || !ProviderRegistry.IsWorkflow(prof.Kind))
                 ? CustomJsonApi.FilterModelInputs(gen, prof, inputs)
                 : inputs;
+            if (prof is not null && RequiresPositivePrompt(gen, prof, inputs) &&
+                !inputs.Any(input => input.Text is not null && input.TextRole != "negative" && !string.IsNullOrWhiteSpace(input.Text)))
+            {
+                throw Error("missing-prompt", "缺少提示词，未提交。");
+            }
             perGenInputs[order] = genInputs;
             bindings[order] = ValidateSettings(gen, genInputs, requireAnyInput: true);
         }
@@ -213,6 +218,11 @@ internal sealed partial class GenerationScheduler
             ?? throw Error("canvas-not-found", "The canvas does not have saved generator data.");
         if (!TryResolveInputs(previous, all.ToDictionary(task => task.TaskId), project.Assets, out FrozenInput[] inputs, out string? reason))
             throw Error("retry-input-unavailable", reason ?? "An upstream output is still pending.");
+        if (RequiresPositivePrompt(previous.Settings, providers.Require(binding).Profile, inputs) &&
+            !inputs.Any(input => input.Text is not null && input.TextRole != "negative" && !string.IsNullOrWhiteSpace(input.Text)))
+        {
+            throw Error("missing-prompt", "缺少提示词，未提交。请先编辑参数补充提示词。");
+        }
 
         GenerationOutput first = previous.Outputs[0];
         CanvasNode anchor = graph.Nodes.FirstOrDefault(node => node.Id == previous.GeneratorId)
@@ -543,6 +553,29 @@ internal sealed partial class GenerationScheduler
             }
         }
         return frozen;
+    }
+
+    private static bool RequiresPositivePrompt(GeneratorSettings settings, ProviderProfile profile, FrozenInput[] inputs)
+    {
+        if (profile.Kind != "json-api" || profile.Api is null)
+            return false;
+        if (!profile.Api.RequestTemplate.Contains("{{prompt}}", StringComparison.Ordinal))
+            return false;
+        bool hasReference = inputs.Any(input => input.AssetId is not null || input.DependencyTaskId is not null);
+        if (settings.Category == "image")
+        {
+            if (hasReference && CustomJsonApi.ResolveImageTaskType(settings.Parameters) != "text_to_image")
+                return false;
+            return true;
+        }
+        if (settings.Category == "video")
+        {
+            if (hasReference && CustomJsonApi.ResolveVideoTaskType(settings.Parameters) != "text_to_video")
+                return false;
+            return true;
+        }
+        return settings.Category == "model" &&
+            string.Equals(CustomJsonApi.ResolveModelTaskType(settings.Parameters), "text_to_model", StringComparison.Ordinal);
     }
 
     private GenerationOutput[] ReserveForNode(CanvasNode node, string status, List<GenerationPlacement.Area> occupied)

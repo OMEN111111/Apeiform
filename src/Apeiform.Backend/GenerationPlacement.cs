@@ -20,23 +20,46 @@ internal static class GenerationPlacement
     internal static GenerationOutput[] Reserve(CanvasNode generator, int count, string status, List<Area> occupied)
     {
         int columns = Math.Min(count, 2), rows = (count + columns - 1) / columns;
-        double x = generator.X + generator.Width + Gap, y = generator.Y;
         double footprintWidth = columns * Width + (columns - 1) * Gap;
         double footprintHeight = rows * Height + (rows - 1) * Gap;
-        var footprint = new Area(x, y, footprintWidth, footprintHeight);
-        if (occupied.Any(area => area.Overlaps(footprint)))
+        var candidates = new List<(double X, double Y)>
         {
-            x = generator.X;
-            y = generator.Y + generator.Height + Gap;
-            foreach (Area area in occupied.OrderBy(area => area.Y))
-                if (area.Overlaps(new Area(x, y, footprintWidth, footprintHeight)))
-                    y = area.Y + area.Height + Gap;
+            (generator.X + generator.Width + Gap, generator.Y),
+            (generator.X, generator.Y + generator.Height + Gap),
+            (generator.X - footprintWidth - Gap, generator.Y),
+            (generator.X + generator.Width + Gap, generator.Y + Math.Max(generator.Height, Height) + Gap),
+            (generator.X, generator.Y + Math.Max(generator.Height, Height) + Gap),
+        };
+        foreach (Area area in occupied.OrderBy(area => area.Y).ThenBy(area => area.X))
+        {
+            candidates.Add((area.X + area.Width + Gap, area.Y));
+            candidates.Add((area.X, area.Y + area.Height + Gap));
+            candidates.Add((area.X - footprintWidth - Gap, area.Y));
+        }
+        (double X, double Y) origin = (generator.X, generator.Y + generator.Height + Gap);
+        bool found = false;
+        foreach (var candidate in candidates)
+        {
+            if (occupied.Any(area => area.Overlaps(new Area(candidate.X, candidate.Y, footprintWidth, footprintHeight))))
+                continue;
+            origin = candidate;
+            found = true;
+            break;
+        }
+        if (!found)
+        {
+            double bottom = occupied.Count > 0
+                ? occupied.Max(area => area.Y + area.Height) + Gap
+                : generator.Y + generator.Height + Gap;
+            origin = (generator.X, bottom);
+            while (occupied.Any(area => area.Overlaps(new Area(origin.X, origin.Y, footprintWidth, footprintHeight))))
+                origin.Y += footprintHeight + Gap;
         }
 
         return Enumerable.Range(0, count).Select(index =>
         {
-            double left = x + (index % columns) * (Width + Gap);
-            double top = y + (index / columns) * (Height + Gap);
+            double left = origin.X + (index % columns) * (Width + Gap);
+            double top = origin.Y + (index / columns) * (Height + Gap);
             occupied.Add(new Area(left, top, Width, Height));
             return new GenerationOutput(Guid.NewGuid(), left, top, Width, Height, status);
         }).ToArray();

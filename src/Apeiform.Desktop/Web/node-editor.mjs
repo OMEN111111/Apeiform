@@ -3,7 +3,7 @@ import { applyLanguage } from './locale.mjs';
 import { formatsForModelTask, getModelCapabilities, getVisibleModelFields } from './model-capabilities.mjs';
 import { getVideoCapabilities, getVisibleVideoFields } from './video-capabilities.mjs';
 import {
-  defaultMultiViewData, defaultMultiViewGenData, filledMultiViewSlots,
+  BUILDING_VIEWS, defaultMultiViewData, defaultMultiViewGenData, filledMultiViewSlots,
   layoutForMode, normalizeMultiViewData, viewsForMode,
 } from './multiview-config.mjs';
 import { renderWorkflowParameters, updateWorkflowSlotPreview, workflowParameters, formatProviderBalance } from './providers-pane.mjs';
@@ -18,8 +18,9 @@ export const nodeControlZoom = .55;
 export function newCanvasNode(kind, t = (key) => key) {
   if (kind === 'text') return { kind, text: '' };
   if (kind === 'asset' || kind === 'image-asset' || kind === 'model-asset' || kind === 'video-asset') {
+    const assetKind = kind === 'image-asset' ? 'image' : kind === 'model-asset' ? 'model' : kind === 'video-asset' ? 'video' : null;
     const title = kind === 'image-asset' ? t('node-image') : kind === 'model-asset' ? t('node-model') : kind === 'video-asset' ? t('node-video') : '';
-    return { kind: 'asset', assetId: null, ...(title ? { title } : {}) };
+    return { kind: 'asset', assetId: null, ...(assetKind ? { assetKind } : {}), ...(title ? { title } : {}) };
   }
   if (kind === 'multiview') return { kind, multiView: defaultMultiViewData('mode1') };
   if (kind === 'keyframe-pair') return { kind, keyframes: { firstAssetId: null, lastAssetId: null } };
@@ -38,7 +39,11 @@ export function newCanvasNode(kind, t = (key) => key) {
 function setOptions(select, items, value) {
   if (select.options.length !== items.length || items.some(([id, label], index) =>
     select.options[index].value !== id || select.options[index].text !== label)) {
-    select.replaceChildren(...items.map(([id, label]) => new Option(label, id)));
+    select.replaceChildren(...items.map(([id, label]) => {
+      const option = new Option(label, id);
+      option.title = label;
+      return option;
+    }));
   }
   if (select.value !== value) select.value = value;
 }
@@ -52,12 +57,14 @@ export function createNodeEditor({
   getManifestOverview, onOpenManifest, onGateDecide, onOpenGateHistory,
   getBlenderTasksForStage, onRunBlenderModeling,
   getAgentChannels, getCurrentAgentChannel, getCurrentAgentModel, onRunAgentNode, onStopAgentNode,
+  onRetryTask, onEditTask, onViewTask, canRunTask, onImportAssetNode, onClearSelection,
 }) {
   const layer = byId('canvas-node-layer');
   const template = byId('canvas-node-template');
   const marquee = byId('canvas-marquee');
   const views = new Map();
   let frame, composing = null;
+  let openDetailsId = null;
   const mediaCaptionKeys = { image: 'kindImage', model: 'kindModel', video: 'kindVideo', audio: 'kindAudio', mask: 'kindMask' };
 
   function buildMediaUrl(assetId, sha, { poster = false, proxy = false } = {}) {
@@ -209,6 +216,13 @@ export function createNodeEditor({
     const agentResultMetrics = field('agent-result-metrics'), agentResultPath = field('agent-result-path');
     const agentResultSummary = field('agent-result-summary'), legacyNodeNote = field('legacy-node-note');
     const details = field('detail'), error = field('error');
+    const detailFull = field('detail-full'), summaryEl = field('summary');
+    const resultActions = field('result-actions'), assetImportBtn = field('asset-import-btn');
+    const failureActions = field('failure-actions'), taskRetryBtn = field('task-retry-btn');
+    const taskEditBtn = field('task-edit-btn'), taskViewBtn = field('task-view-btn');
+    const failureNote = field('failure-note');
+    const detailsBtn = field('details-btn'), countSplitPreview = field('count-split-preview');
+    const mvGenBuilding = field('mv-gen-building');
     const resizeHandle = field('resize');
     const textNode = initialNode.kind === 'text';
     const assetNode = initialNode.kind === 'asset';
@@ -220,6 +234,8 @@ export function createNodeEditor({
     const gateNode = initialNode.kind === 'gate';
     const agentNode = initialNode.kind === 'agent';
     const legacyNode = manifestNode || stageNode || gateNode;
+    const compactNode = new Set(['text', 'generator', 'asset', 'task-output', 'multiview', 'keyframe-pair', 'agent'])
+      .has(initialNode.kind);
     const hasAgentResult = Boolean(initialNode.agentResult);
     const previewNode = assetNode || initialNode.kind === 'task-output';
     if (!textNode) { prompt.remove(); textRole.remove(); }
@@ -244,6 +260,33 @@ export function createNodeEditor({
     if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
     card.dataset.kind = initialNode.kind;
+    card.dataset.compact = String(compactNode);
+    const markDetail = (el) => { if (el) el.dataset.nodeDetail = 'true'; };
+    if (compactNode) {
+      if (initialNode.kind === 'task-output') markDetail(detailFull);
+      if (textNode) markDetail(prompt);
+      if (assetNode) markDetail(card.querySelector('[data-node-control="asset-fields"]'));
+      if (generatorNode) {
+        markDetail(card.querySelector('[data-node-control="generator-fields"]'));
+        markDetail(countSplitPreview);
+      }
+      if (agentNode && agentFields) {
+        markDetail(agentTaskType?.closest('label'));
+        markDetail(agentChannel?.closest('label'));
+        markDetail(agentModel?.closest('label'));
+        markDetail(agentInstructions?.closest('label'));
+        markDetail(agentBatchHint);
+        markDetail(agentBatchList);
+        markDetail(agentSummary);
+      }
+      if (previewNode) {
+        markDetail(agentResultMetrics);
+        markDetail(agentResultPath);
+        markDetail(agentResultSummary);
+      }
+    }
+    const hasDetails = Boolean(card.querySelector('[data-node-detail="true"]'));
+    if (detailsBtn) detailsBtn.hidden = !hasDetails || initialNode.kind === 'group' || legacyNode;
     applyLanguage(document.documentElement.lang, card);
 
     let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl, videoUrl, videoPosterUrl, audioUrl, currentTask = null;
@@ -254,9 +297,31 @@ export function createNodeEditor({
     let mvGenRendered = false, mvGenCheckboxes = new Map();
     let geometry = '';
     let renaming = false, titleBeforeRename = null;
+    let retryAllowed = false;
     function setError(message = '') {
       error.textContent = message;
       error.hidden = !message;
+    }
+
+    function formatBytes(bytes) {
+      const value = Number(bytes);
+      if (!Number.isFinite(value) || value < 0) return '';
+      if (value < 1024) return `${value} B`;
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+      return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function outputMetadata(node, info, task) {
+      const lines = [];
+      if (info?.name) lines.push(`${text('nodeFile')}: ${info.name}`);
+      if (info?.kind) lines.push(`${text('kind')}: ${mediaCaption(info.kind)}`);
+      const size = formatBytes(info?.sizeBytes);
+      if (size) lines.push(`${text('assetFileSize')}: ${size}`);
+      if (task?.provider?.name) lines.push(`${text('historyChannel')}: ${task.provider.name}`);
+      const modelName = task?.provider?.modelName || task?.settings?.model || '';
+      if (modelName) lines.push(`${text('historyModel')}: ${modelName}`);
+      if (task?.taskId) lines.push(`${text('nodeTaskId')}: ${String(task.taskId).slice(0, 8)}`);
+      return lines.join('\n');
     }
 
     function updateTitleDisplay() {
@@ -270,6 +335,7 @@ export function createNodeEditor({
           ? text('legacyNodeTitle')
           : latest?.kind === 'task-output' ? (latest?.title || '') : (latest?.title || info?.name || '');
         if (titleText.textContent !== display) titleText.textContent = display;
+        titleText.title = display;
         titleText.hidden = !display;
         title.hidden = true;
       }
@@ -286,6 +352,7 @@ export function createNodeEditor({
           continue;
         }
         if (control === historyBtn || control === manifestOpenBtn || control === gateHistoryBtn ||
+            control === detailsBtn || control === taskViewBtn ||
             control.dataset.imgTool === 'img-preview' ||
             control.dataset.modelTool === 'model-inspect' || control.dataset.videoTool === 'vid-inspect' ||
             control.dataset.audioTool === 'aud-inspect' || control.closest('.video-card-controls') ||
@@ -293,7 +360,8 @@ export function createNodeEditor({
           control.disabled = false;
           continue;
         }
-        if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
+        if (control === taskRetryBtn) control.disabled = !enabled || !retryAllowed;
+        else if (control.matches('input:not([type=checkbox]), textarea')) control.readOnly = !enabled;
         else if (control.classList.contains('workflow-reset-btn')) control.disabled = !enabled || control.dataset.clean === 'true';
         else control.disabled = !enabled;
       }
@@ -356,6 +424,125 @@ export function createNodeEditor({
       modelSegmentGranularityWrap.hidden = !vis.segmentGranularity;
       modelSplitConnectivityWrap.hidden = !vis.splitByConnectivity;
       return vis;
+    }
+
+    function countSplitInfo(node, count) {
+      const selected = getSelection?.() ?? [];
+      const textNode = selected.find((entry) => entry?.kind === 'text' && entry.textRole !== 'negative' && String(entry.text ?? '').trim());
+      const raw = String(textNode?.text ?? '');
+      const lines = raw.replace(/\r\n/g, '\n').split('\n');
+      const numbered = [];
+      for (const line of lines) {
+        const trimmed = line.trim();
+        const match = trimmed.match(/^(\d+)[.)、]\s*(.+)$/);
+        if (match) numbered.push({ number: Number(match[1]), text: match[2].trim() });
+      }
+      const byNumber = new Map(numbered.map((item) => [item.number, item.text]));
+      const ok = numbered.length === count && Array.from({ length: count }, (_, index) => index + 1).every((number) => byNumber.has(number));
+      const preview = Array.from({ length: count }, (_, index) => `${index + 1}. ${byNumber.get(index + 1) ?? text('nodeSummaryEmptyPrompt')}`).join('\n');
+      return { ok, hasPrompt: Boolean(raw.trim()), preview };
+    }
+
+    function syncCountSplitPreview(node) {
+      if (!countSplitPreview) return;
+      const count = Math.max(1, Number(node?.generator?.count) || 1);
+      if (node?.kind !== 'generator' || count <= 1 || node.multiViewGen) {
+        countSplitPreview.hidden = true;
+        countSplitPreview.textContent = '';
+        delete countSplitPreview.dataset.state;
+        return;
+      }
+      const info = countSplitInfo(node, count);
+      countSplitPreview.hidden = false;
+      countSplitPreview.dataset.state = info.ok ? 'ready' : 'warning';
+      countSplitPreview.textContent = info.ok
+        ? `${text('countSplitReady').replace('{count}', String(count))}\n${info.preview}`
+        : info.hasPrompt
+          ? text('countSplitWarning').replace('{count}', String(count))
+          : text('countSplitWarningNoPrompt').replace('{count}', String(count));
+    }
+
+    function friendlyFailure(raw) {
+      const message = String(raw ?? '').trim();
+      if (!message) return text('failedReasonUnknown');
+      if (/MissingParameter|missing.*prompt|prompt.*missing|缺少.*提示词/i.test(message)) return text('failedMissingPrompt');
+      if (/provider-validation|endpoint rejected.*parameter|参数.*校验|参数.*不完整/i.test(message)) return text('failedInvalidParameters');
+      if (/timeout|timed out|超时/i.test(message)) return text('failedTimeout');
+      if (/network|connection|ECONN|fetch failed|socket|连接失败/i.test(message)) return text('failedNetwork');
+      return message.length > 120 ? `${message.slice(0, 117)}…` : message;
+    }
+
+    function updateSummary(node, info, mediaKind, caption) {
+      const compact = compactNode;
+      if (!compact || !summaryEl) {
+        if (summaryEl) summaryEl.hidden = true;
+        if (resultActions) resultActions.hidden = true;
+        return;
+      }
+      let summary = '';
+      if (node.kind === 'text') {
+        summary = String(node.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 180) || text('nodeSummaryEmptyPrompt');
+      } else if (node.kind === 'asset') {
+        summary = !node.assetId || info?.missing
+          ? (info?.missing ? text('missing') : text('nodeSummaryEmptyAsset'))
+          : '';
+      } else if (node.kind === 'generator') {
+        const category = node.multiViewGen ? text('generator-multiview') : text(`generator-${node.generator?.category ?? 'image'}`);
+        const channelName = node.generator?.providerId ? (channel?.selectedOptions?.[0]?.textContent?.trim() || text('chooseChannel')) : '';
+        const modelName = node.generator?.model ? (model?.selectedOptions?.[0]?.textContent?.trim() || node.generator.model) : '';
+        const count = Math.max(1, Number(node.generator?.count) || 1);
+        const parts = [category];
+        if (channelName) parts.push(channelName);
+        if (modelName) parts.push(modelName);
+        if (!node.generator?.providerId || !node.generator?.model) parts.push(text('nodeSummaryUnconfigured'));
+        if (node.multiViewGen) {
+          parts.push(`${Array.isArray(node.multiViewGen.views) ? node.multiViewGen.views.length : 0} ${text('mvViewsLabel')}`);
+        } else if (count > 1) {
+          parts.push(countSplitInfo(node, count).ok ? text('countSplitSummaryReady') : text('countSplitSummaryWarning'));
+          parts.push(`${count} ${text('nodeCountUnit')}`);
+        }
+        summary = parts.join(' · ');
+      } else if (node.kind === 'agent') {
+        const taskType = agentTaskType?.selectedOptions?.[0]?.textContent?.trim() || '';
+        summary = node.agentResult ? '' : taskType;
+      }
+      if (summaryEl) {
+        summaryEl.textContent = summary;
+        summaryEl.title = summary;
+        summaryEl.hidden = !summary;
+      }
+      const emptyAsset = node.kind === 'asset' && (!node.assetId || info?.missing);
+      if (assetImportBtn) assetImportBtn.hidden = !emptyAsset;
+      const failed = node.kind === 'task-output' && ['failed', 'blocked', 'cancelled', 'interrupted'].includes(node.outputStatus ?? node.taskStatus ?? '');
+      const hasProvider = Boolean(currentTask?.provider);
+      const runnable = currentTask ? (canRunTask ? canRunTask(currentTask) : true) : false;
+      retryAllowed = Boolean(failed && currentTask && hasProvider && runnable);
+      if (taskRetryBtn) taskRetryBtn.disabled = !retryAllowed || !canEdit();
+      if (failureNote) {
+        const note = failed && currentTask && !retryAllowed
+          ? (!hasProvider ? text('failedRetryLegacy') : text('failedRetryUnavailable'))
+          : '';
+        failureNote.textContent = note;
+        failureNote.hidden = !note;
+      }
+      if (failureActions) failureActions.hidden = !(failed && currentTask);
+      if (resultActions) resultActions.hidden = !(emptyAsset || (failureActions && !failureActions.hidden));
+    }
+
+    function closeDetails() {
+      if (card.dataset.detailsOpen !== 'true') return;
+      delete card.dataset.detailsOpen;
+      detailsBtn?.setAttribute('aria-expanded', 'false');
+      if (openDetailsId === id) openDetailsId = null;
+    }
+
+    function setDetailsOpen(open) {
+      if (open) {
+        if (openDetailsId && openDetailsId !== id) views.get(openDetailsId)?.closeDetails?.();
+        openDetailsId = id;
+        card.dataset.detailsOpen = 'true';
+        detailsBtn?.setAttribute('aria-expanded', 'true');
+      } else closeDetails();
     }
 
     function syncGenerator(settings) {
@@ -526,6 +713,7 @@ export function createNodeEditor({
         updateWorkflowSlotPreview(workflow, selected, { text, selectedNodes, assetsById: getAssets?.() ?? assets });
         selectionSignature = curSelSig;
       }
+      syncCountSplitPreview(current);
     }
 
     function syncMultiViewGenPanel(mvGen) {
@@ -956,6 +1144,7 @@ export function createNodeEditor({
       if (generatorNode) syncGenerator(node.generator);
       if (agentNode && agentFields) syncAgentNode(node);
       if (hasAgentResult) syncAgentResult(node, assetMap);
+      updateSummary(node, info, mediaKind, caption);
       if (manifestNode && manifestFields) {
         const mfId = node.manifest?.manifestId ?? null;
         const ov = mfId ? getManifestOverview?.(mfId) : null;
@@ -1143,9 +1332,25 @@ export function createNodeEditor({
       if (problem || (node.error && !warningStatus)) card.dataset.hasError = 'true';
       else delete card.dataset.hasError;
       const state = node.kind === 'task-output' && status ? text(`status-${status}`) : '';
-      const detail = [state, problem, node.error].filter(Boolean).join(' · ');
+      const failureText = node.error ?? currentTask?.error ?? '';
+      const fullDetail = [state, problem, failureText].filter(Boolean).join(' · ');
+      const failed = ['failed', 'blocked', 'cancelled', 'interrupted'].includes(status);
+      const detail = failed
+        ? (failureText ? friendlyFailure(failureText) : text('failedReasonUnknown'))
+        : [state, problem, failureText].filter(Boolean).join(' · ');
       if (details.textContent !== detail) details.textContent = detail;
       details.hidden = !detail;
+      details.title = fullDetail || detail;
+      if (detailFull) {
+        if (initialNode.kind === 'task-output') {
+          const detailFullText = failed ? fullDetail : (outputMetadata(node, info, currentTask) || fullDetail);
+          if (detailFull.textContent !== detailFullText) detailFull.textContent = detailFullText;
+          detailFull.hidden = !detailFullText;
+          detailFull.title = detailFullText;
+        } else {
+          detailFull.hidden = true;
+        }
+      }
       const basePreviewUrl = previewNode && node.assetId && !info?.missing
         ? `https://media.apeiform.local.invalid/${node.assetId}${info?.sha256 ? `?v=${encodeURIComponent(info.sha256)}` : ''}` : null;
       const url = basePreviewUrl && ['image', 'mask'].includes(mediaKind) ? basePreviewUrl : null;
@@ -1359,6 +1564,7 @@ export function createNodeEditor({
       if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
         event.preventDefault();
         if (renaming) endRename(false);
+        else onClearSelection?.();
         stage.focus({ preventScroll: true });
       }
     });
@@ -1404,6 +1610,11 @@ export function createNodeEditor({
       mvGenNone?.addEventListener('click', () => {
         const cur = getNode(id)?.multiViewGen ?? defaultMultiViewGenData();
         apply({ multiViewGen: { ...cur, mode: 'mode2', views: [] } }, mvGenNone);
+      });
+      mvGenBuilding?.addEventListener('click', () => {
+        const cur = getNode(id)?.multiViewGen ?? defaultMultiViewGenData();
+        const allowed = viewsForMode();
+        apply({ multiViewGen: { ...cur, mode: 'mode2', views: BUILDING_VIEWS.filter((view) => allowed.includes(view)) } }, mvGenBuilding);
       });
       for (const select of [aspectRatio, outputFormat, quality, watermarkSelect]) {
         select.addEventListener('change', () => applyImageParameters(select));
@@ -1453,7 +1664,18 @@ export function createNodeEditor({
         ctrl?.addEventListener('input', () => applyVideoParameters(ctrl));
       }
     }
-    assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
+    assetSelect.addEventListener('change', () => {
+      const assetId = assetSelect.value || null;
+      const selectedAsset = assetId ? assets?.get(assetId) : null;
+      apply({ assetId, ...(selectedAsset ? { assetKind: selectedAsset.kind } : {}) }, assetSelect);
+    });
+    assetImportBtn?.addEventListener('pointerdown', (event) => event.stopPropagation());
+    assetImportBtn?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!canEdit()) return;
+      onImportAssetNode?.(id, current?.assetKind || 'all');
+    });
     channel.addEventListener('change', () => {
       setError();
       updateGenerator({ channel: 'provider', providerId: channel.value || null, model: null, parameters: null }, channel);
@@ -1894,10 +2116,38 @@ export function createNodeEditor({
       const task = resolveSourceTask(latest);
       if (task) onOpenNodeHistory?.(latest, task, assets?.get(latest?.assetId) ?? null);
     });
+    detailsBtn?.addEventListener('pointerdown', (event) => event.stopPropagation());
+    detailsBtn?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setDetailsOpen(card.dataset.detailsOpen !== 'true');
+    });
+    taskRetryBtn?.addEventListener('pointerdown', (event) => event.stopPropagation());
+    taskRetryBtn?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const task = resolveSourceTask(getNode(id) ?? current);
+      if (task) onRetryTask?.(task);
+    });
+    taskEditBtn?.addEventListener('pointerdown', (event) => event.stopPropagation());
+    taskEditBtn?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const task = resolveSourceTask(getNode(id) ?? current);
+      if (task) onEditTask?.(task);
+    });
+    taskViewBtn?.addEventListener('pointerdown', (event) => event.stopPropagation());
+    taskViewBtn?.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const task = resolveSourceTask(getNode(id) ?? current);
+      if (task) onViewTask?.(task);
+    });
     layer.append(card);
     setEditable();
     return {
-      card, setEditable, sync, beginRename,
+      card, setEditable, sync, beginRename, closeDetails,
+      openDetails() { setDetailsOpen(true); },
       destroy() {
         modelViewHandle?.destroy();
         modelViewHandle = null;
@@ -1907,6 +2157,7 @@ export function createNodeEditor({
       },
       focus() {
         if (initialNode.kind === 'text') {
+          if (card.dataset.detailsOpen !== 'true') setDetailsOpen(true);
           prompt.focus({ preventScroll: true });
           prompt.setSelectionRange(prompt.value.length, prompt.value.length);
         } else if (assetNode) assetSelect.focus({ preventScroll: true });
@@ -1914,6 +2165,7 @@ export function createNodeEditor({
         else card.focus?.({ preventScroll: true });
       },
       place(rect, order, selected, singleSelected = false) {
+        if (!selected && card.dataset.detailsOpen === 'true') closeDetails();
         const next = `${rect.x},${rect.y},${rect.width},${rect.height},${order}`;
         if (geometry !== next) {
           geometry = next;
@@ -2012,5 +2264,12 @@ export function createNodeEditor({
     setEditable() { for (const view of views.values()) view.setEditable(); },
     focus(id) { views.get(id)?.focus(); },
     beginRename(id) { views.get(id)?.beginRename(); },
+    openDetails(id) {
+      const view = views.get(id);
+      if (!view) return;
+      if (openDetailsId && openDetailsId !== id) views.get(openDetailsId)?.closeDetails?.();
+      openDetailsId = id;
+      view.openDetails?.();
+    },
   };
 }

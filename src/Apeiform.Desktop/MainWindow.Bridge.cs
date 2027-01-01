@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
                     settings = preferences.Value,
                     initialProject = activeManifest ?? launch.ManifestPath,
                     maximized = WindowState == FormWindowState.Maximized,
-                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.2",
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.3",
                     dataDirectory = launch.DataDirectory,
                 };
             case "desktop.windowAction":

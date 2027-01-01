@@ -87,12 +87,12 @@ public sealed record CanvasGraph(CanvasViewport Viewport, CanvasNode[] Nodes, Gu
 
 public static class MultiViewCatalog
 {
-    public static readonly string[] Mode1Views = ["front", "top", "bottom", "left", "right"];
+    public static readonly string[] Mode1Views = ["front", "back", "left", "right", "top"];
 
     public static readonly string[] Mode2Views =
     [
-        "front", "top", "bottom", "left", "right",
-        "back", "left45", "right45", "top45", "bottom45",
+        "front", "back", "left", "right", "top", "left45", "right45",
+        "top45", "bottom", "bottom45",
     ];
 
     public static readonly string[] AllViews = Mode2Views;

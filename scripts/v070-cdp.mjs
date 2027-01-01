@@ -348,10 +348,44 @@ try {
         outputIndex: output.outputIndex,
       })),
     }));
+  } else if (command === 'click-at') {
+    const [xText, yText, modifier = ''] = args;
+    const x = Number(xText), y = Number(yText);
+    let mask = 0;
+    if (modifier.includes('alt')) mask |= 1;
+    if (modifier.includes('ctrl')) mask |= 2;
+    if (modifier.includes('meta')) mask |= 4;
+    if (modifier.includes('shift')) mask |= 8;
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers: mask });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1, modifiers: mask });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1, modifiers: mask });
+    result = { x, y, modifier };
+  } else if (command === 'drag') {
+    const [x1Text, y1Text, x2Text, y2Text, modifier = ''] = args;
+    const x1 = Number(x1Text), y1 = Number(y1Text), x2 = Number(x2Text), y2 = Number(y2Text);
+    let mask = 0;
+    if (modifier.includes('alt')) mask |= 1;
+    if (modifier.includes('ctrl')) mask |= 2;
+    if (modifier.includes('meta')) mask |= 4;
+    if (modifier.includes('shift')) mask |= 8;
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1, modifiers: mask });
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', buttons: 1, clickCount: 1, modifiers: mask });
+    for (let step = 1; step <= 12; step++) {
+      const x = Math.round(x1 + (x2 - x1) * step / 12);
+      const y = Math.round(y1 + (y2 - y1) * step / 12);
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1, modifiers: mask });
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
+    }
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1, modifiers: mask });
+    result = { x1, y1, x2, y2, modifier };
   } else if (command === 'screenshot-web') {
     const capture = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     await writeFile(resolve(args[0]), Buffer.from(capture.data, 'base64'));
     result = { saved: resolve(args[0]) };
+  } else if (command === 'type-text') {
+    const text = args.join(' ');
+    await send('Input.insertText', { text });
+    result = { length: text.length };
   } else {
     throw new Error(`Unknown command: ${command}`);
   }

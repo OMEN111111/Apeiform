@@ -30,7 +30,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.7.2', dataDirectory: '' },
+  appInfo: { appVersion: '0.7.3', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -69,6 +69,12 @@ const editor = createCanvasEditor({
   },
   onAssignMultiViewSlot: assignMultiViewSlot,
   onAssignKeyframeSlot: assignKeyframeSlot,
+  onNodesRemoved: (count) => {
+    const notice = byId('notice');
+    notice.dataset.kind = 'info';
+    byId('notice-message').textContent = t('nodesRemovedUndoable').replace('{count}', String(count));
+    notice.hidden = false;
+  },
   onChange: syncGraph, onFrame: (frame) => {
     const controls = nodeEditor.draw(frame, refreshNodeControls);
     refreshNodeControls = false;
@@ -94,7 +100,8 @@ const tasks = createTasksPane({
     void syncMultiViewOutputs(next);
   },
   onShow: () => setAssetsVisible(false),
-  onLocate: locateTask, onRestore: restoreTaskInputs, canRun: (task) => providers.canRun(task.provider), openDialog,
+  onLocate: locateTask, onRestore: restoreTaskInputs, onOpenGenerator: openGeneratorForTasks,
+  canRun: (task) => providers.canRun(task.provider), openDialog,
 });
 let settingsPane = null;
 const providers = createProvidersPane({
@@ -142,6 +149,14 @@ const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: p
     void run(() => handleDropFilesToKeyframeSlot(kfNodeId, slotKey, files));
   },
   onClearKeyframeSlot: clearKeyframeSlot,
+  onImportAssetNode: (nodeId, kind) => {
+    if (canEdit()) void importAssetIntoNode(nodeId, kind).catch(showError);
+  },
+  onRetryTask: (task) => void tasks.retryTask(task.taskId),
+  onEditTask: (task) => editTaskParameters(task),
+  onViewTask: (task) => tasks.focusTask(task.taskId),
+  canRunTask: (task) => providers.canRun(task.provider),
+  onClearSelection: () => editor.choose([]),
   getManifestOverview: (manifestId) => manifestPane.getOverview(manifestId),
   getAgentChannels: () => agentPane?.getChannels?.() ?? [],
   getCurrentAgentChannel: () => agentPane?.getCurrentChannelId?.() ?? '',
@@ -594,8 +609,11 @@ function showError(error) {
     local_io: 'localError', pending_jobs: 'closePending',
   };
   const message = errors[error.code] ? t(errors[error.code]) : error.message || t('genericError');
+  const resolved = error.code === 'missing-prompt' ? (error.message || t('failedMissingPrompt')) : message;
   delete byId('notice').dataset.kind;
-  byId('notice-message').textContent = message;
+  const reopen = byId('notice-reopen');
+  if (reopen) reopen.hidden = true;
+  byId('notice-message').textContent = resolved;
   byId('notice').hidden = false;
   const dialog = document.querySelector('dialog[open]');
   if (dialog) {
@@ -605,15 +623,53 @@ function showError(error) {
       line.setAttribute('role', 'alert');
       dialog.append(line);
     }
-    line.textContent = message;
+    line.textContent = resolved;
   }
   updateStatus();
 }
 
 function clearError() {
+  clearTimeout(noticeHideTimer);
   byId('notice').hidden = true;
+  const reopen = byId('notice-reopen');
+  if (reopen) reopen.hidden = true;
+  lastNoticeText = '';
   for (const line of document.querySelectorAll('.dialog-error')) line.remove();
 }
+
+const noticeEl = byId('notice');
+const noticeMessageEl = byId('notice-message');
+const noticeReopenEl = byId('notice-reopen');
+let noticeHideTimer = null;
+let lastNoticeText = '';
+const noticeAutoHideMs = 8000;
+function scheduleNoticeAutoHide() {
+  clearTimeout(noticeHideTimer);
+  if (!noticeEl || noticeEl.hidden) return;
+  const message = (noticeMessageEl?.textContent || '').trim();
+  const isError = !noticeEl.dataset.kind || noticeEl.dataset.kind === 'error';
+  if (isError && message) lastNoticeText = message;
+  if (noticeReopenEl) noticeReopenEl.hidden = true;
+  noticeHideTimer = setTimeout(() => {
+    if (noticeEl.hidden) return;
+    noticeEl.hidden = true;
+    if (isError && noticeReopenEl && lastNoticeText) {
+      noticeReopenEl.hidden = false;
+      noticeReopenEl.title = lastNoticeText;
+      noticeReopenEl.setAttribute('aria-label', `${t('errorDetails')}: ${lastNoticeText}`);
+    }
+  }, noticeAutoHideMs);
+}
+const noticeObserver = new MutationObserver(scheduleNoticeAutoHide);
+if (noticeEl) noticeObserver.observe(noticeEl, { attributes: true, attributeFilter: ['hidden', 'data-kind'] });
+if (noticeMessageEl) noticeObserver.observe(noticeMessageEl, { childList: true, characterData: true, subtree: true });
+noticeReopenEl?.addEventListener('click', () => {
+  if (!lastNoticeText) return;
+  if (noticeReopenEl) noticeReopenEl.hidden = true;
+  if (noticeEl) delete noticeEl.dataset.kind;
+  if (noticeMessageEl) noticeMessageEl.textContent = lastNoticeText;
+  if (noticeEl) noticeEl.hidden = false;
+});
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -1476,10 +1532,14 @@ function renderCanvasState() {
   byId('canvas-empty').hidden = editor.nodes().size > 0;
   byId('edge-filter').value = graph.edgeFilter;
   byId('zoom-value').textContent = `${Math.round(graph.viewport.zoom * 100)}%`;
+  const zoomHint = byId('zoom-hint');
+  if (zoomHint) zoomHint.hidden = graph.viewport.zoom >= nodeControlZoom;
 }
 
 function renderSelection() {
   const count = chosenNodes.length;
+  const locateSelected = byId('locate-selected');
+  if (locateSelected) locateSelected.disabled = !count;
   const sole = count === 1 ? chosenNodes[0] : null;
   const selectedGroup = sole?.kind === 'group' ? sole : null;
   byId('selection-tools').hidden = !count;
@@ -1984,6 +2044,50 @@ async function handleDropFiles(files, world) {
   }));
   editor.addNodes(created, created.map((n) => n.id), true);
   return created[0] ?? null;
+}
+
+function openGeneratorForTasks() {
+  const generator = [...editor.nodes().values()].find((node) => node.kind === 'generator');
+  if (generator) {
+    editor.choose([generator.id]);
+    editor.reveal(generator, nodeControlZoom);
+  } else {
+    chooseNodeType(editor.center(), true);
+  }
+}
+
+async function importAssetIntoNode(nodeId, kind = 'all') {
+  if (!canEdit()) return;
+  const node = editor.nodes().get(nodeId);
+  if (!node || node.kind !== 'asset') return;
+  const requestedKind = kind && kind !== 'all' ? kind : 'all';
+  const picked = await request('desktop.pickAsset', { kind: requestedKind });
+  if (!picked) return;
+  const sourcePath = typeof picked === 'string' ? picked : picked.path;
+  if (!sourcePath) return;
+  const pickedKind = typeof picked === 'object' && picked?.kind
+    ? picked.kind
+    : (requestedKind !== 'all' ? requestedKind : (node.assetKind || 'image'));
+  let imported = null;
+  const ok = await run(async () => {
+    await save();
+    imported = await call('assets.importFile', {
+      manifestPath: state.project.manifestPath,
+      sourcePath,
+      kind: pickedKind,
+    });
+    if (imported.project) {
+      state.project = imported.project;
+      state.assetsById = new Map((imported.project.assets ?? []).map((asset) => [asset.assetId, asset]));
+    } else if (imported.asset) {
+      state.assetsById.set(imported.asset.assetId, imported.asset);
+    }
+    renderLibrary();
+  });
+  if (!ok || !imported?.asset) return;
+  if (!editor.nodes().has(nodeId)) return;
+  editor.updateNode(nodeId, { assetId: imported.asset.assetId, assetKind: imported.asset.kind });
+  await run(save);
 }
 
 function assignMultiViewSlot(mvNodeId, viewKey, assetId, taskId = null) {
@@ -2523,6 +2627,67 @@ function restoreTaskInputs(task) {
   if (unavailable) showError(new Error(t('inputsUnavailable')));
 }
 
+function editTaskParameters(task) {
+  if (!canEdit()) return;
+  const generator = task?.generatorId ? editor.nodes().get(task.generatorId) : null;
+  if (generator?.kind === 'generator') {
+    editor.choose([generator.id]);
+    editor.reveal(generator, nodeControlZoom);
+    requestAnimationFrame(() => nodeEditor.openDetails(generator.id));
+    return;
+  }
+  restoreTaskInputs(task);
+}
+
+function validatePromptInputs(generators, nodes) {
+  const hasReference = nodes.some((node) => {
+    if (!node) return false;
+    if (node.kind === 'asset') return Boolean(node.assetId);
+    if (node.kind === 'multiview') return filledMultiViewSlots(node.multiView).length > 0;
+    if (node.kind === 'keyframe-pair') return Boolean(node.keyframes?.firstAssetId || node.keyframes?.lastAssetId);
+    if (node.kind === 'task-output') return Boolean(node.assetId);
+    return false;
+  });
+  const requiresPrompt = generators.some((generator) =>
+    (() => {
+      const settings = generator.generator;
+      if (!settings || generator.multiViewGen) return false;
+      const profile = settings?.providerId
+        ? providers.available(settings.category).find((item) => item.id === settings.providerId)
+        : null;
+      if (!profile || profile.kind !== 'json-api') return false;
+      const template = profile?.api?.requestTemplate || '';
+      if (!template.includes('{{prompt}}')) return false;
+      let taskType = '';
+      try { taskType = String(JSON.parse(settings.parameters || '{}').taskType || '').toLowerCase(); } catch {}
+      if (settings?.category === 'image') {
+        if (hasReference && taskType && taskType !== 'text_to_image' && taskType !== 'generate') return false;
+        return true;
+      }
+      if (settings?.category === 'video') {
+        if (hasReference && taskType && taskType !== 'text_to_video' && taskType !== 'generate') return false;
+        return true;
+      }
+      if (settings?.category === 'model') {
+        return !taskType || taskType === 'text_to_model' || taskType === 'generate';
+      }
+      return false;
+    })());
+  if (!requiresPrompt) return;
+  const textNodes = nodes.filter((node) => node?.kind === 'text' && node.textRole !== 'negative');
+  if (textNodes.some((node) => String(node.text ?? '').trim())) return;
+  const empty = textNodes.find((node) => !String(node.text ?? '').trim());
+  if (empty) {
+    editor.choose([empty.id]);
+    editor.reveal(empty, nodeControlZoom);
+    requestAnimationFrame(() => {
+      if (editor.selection()[0] === empty.id) nodeEditor.focus(empty.id);
+    });
+    throw new Error(t('missingPromptNode').replace('{name}', empty.title || t('prompt')));
+  }
+  throw new Error(t('missingPromptPrompt'));
+}
+
 async function submitSelection() {
   const ids = editor.selection();
   const nodes = ids.map((id) => editor.nodes().get(id));
@@ -2535,6 +2700,7 @@ async function submitSelection() {
   for (const mv of nodes.filter((node) => node?.kind === 'multiview')) {
     if (!filledMultiViewSlots(mv.multiView).length) throw new Error(t('mvNoFilledSlots'));
   }
+  validatePromptInputs(generators, nodes);
 
   const mvGen = generators.length === 1 && generators[0].multiViewGen ? generators[0] : null;
   if (mvGen) {
@@ -2640,6 +2806,13 @@ byId('edge-filter').addEventListener('change', (event) => editor.setEdges(event.
 byId('zoom-in').addEventListener('click', () => editor.zoom(1.2));
 byId('zoom-out').addEventListener('click', () => editor.zoom(1 / 1.2));
 byId('fit-canvas').addEventListener('click', () => editor.fit());
+byId('locate-selected').addEventListener('click', () => {
+  const id = editor.selection()[0];
+  const node = id ? editor.nodes().get(id) : null;
+  if (!node) return;
+  editor.reveal(node, nodeControlZoom);
+  editor.choose([node.id]);
+});
 byId('undo-canvas').addEventListener('click', editor.undo);
 byId('redo-canvas').addEventListener('click', editor.redo);
 byId('group-nodes').addEventListener('click', () => editor.group(editor.selection(), t('node-group')));
@@ -2722,6 +2895,7 @@ document.addEventListener('keydown', (event) => {
   else if (!panel.hidden) toggleAssets(false);
   else if (!byId('task-panel').hidden) { tasks.show(false); byId('queue-button').focus(); }
   else if (agentPane.closeIfOpen(true)) { event.preventDefault(); }
+  else editor.choose([]);
 });
 byId('notice-close').addEventListener('click', clearError);
 byId('asset-search').addEventListener('input', renderLibrary);
@@ -2829,7 +3003,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.2', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.3', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

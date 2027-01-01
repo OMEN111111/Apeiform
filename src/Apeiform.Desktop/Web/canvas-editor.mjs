@@ -13,6 +13,10 @@ const canvasControl = (target) => target instanceof Element && target.closest('[
 const cardTarget = (target) => target instanceof Element ? target.closest('[data-node-id]')?.dataset.nodeId : null;
 const cardField = (target) => target instanceof Element && !!target.closest('input, textarea, select, option, label, button, summary, [data-node-control="model-viewport"], .node-history-fab, .mv-slot-clear, .kf-slot-clear, .mv-gen-panel, .video-card-controls, .audio-card-controls, .video-card-play-btn, .node-video-toolbar, .node-audio-toolbar');
 const resizeHandle = (target) => target instanceof Element && !!target.closest('[data-node-control="resize"]');
+const clearDomSelection = () => {
+  const selection = window.getSelection?.();
+  if (selection && selection.rangeCount > 0) selection.removeAllRanges();
+};
 
 function isCardScrollbar(event) {
   if (!(event.target instanceof Element) || !event.target.classList.contains('canvas-node-fields')) return false;
@@ -28,7 +32,7 @@ function isCardScrollbar(event) {
 }
 const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], 'keyframe-pair': [260, 176], agent: [300, 320], manifest: [280, 200], stage: [216, 150], gate: [224, 170], group: [180, 90] };
 
-export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles, onAssignMultiViewSlot, onAssignKeyframeSlot }) {
+export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles, onAssignMultiViewSlot, onAssignKeyframeSlot, onNodesRemoved }) {
   const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
   const undoStack = [], redoStack = [];
   let graph = canvasGraph();
@@ -73,6 +77,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   }
 
   function choose(ids) {
+    clearDomSelection();
     const next = [...new Set(ids)].filter((id) => scene.visibleIds.has(id));
     if (next.length !== selected.length || next.some((id, index) => selected[index] !== id)) lastEdit = null;
     selected = next;
@@ -209,9 +214,13 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     commit(editNodes(graph, scene, new Map([[id, patch]])), true, edit);
   }
 
-  function erase(ids = selected) {
-    if (!canEdit() || !ids.length) return;
+  function erase(ids = selected, notify = true) {
+    if (!canEdit() || !ids.length) return 0;
+    const count = ids.filter((id) => scene.visibleIds.has(id)).length;
+    if (!count) return 0;
     commit(removeNodes(graph, scene, ids));
+    if (notify) onNodesRemoved?.(count);
+    return count;
   }
 
   function cloneNodeForClipboard(node, validGroupIds) {
@@ -280,7 +289,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   function cutSelection(ids = selected) {
     if (!canEdit()) return 0;
     const count = copySelection(ids);
-    if (count > 0) erase(ids);
+    if (count > 0) erase(ids, false);
     return count;
   }
 
@@ -349,6 +358,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   }
 
   surface.addEventListener('pointerdown', (event) => {
+    clearDomSelection();
     if (!context || !canEdit() || (event.button !== 0 && event.button !== 1)) return;
     if (canvasControl(event.target)) return;
     const cardId = cardTarget(event.target);
@@ -360,6 +370,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   }, true);
 
   surface.addEventListener('pointerdown', (event) => {
+    clearDomSelection();
     if (!context || !canEdit() || (event.button !== 0 && event.button !== 1)) return;
     if (canvasControl(event.target)) return;
     const cardId = cardTarget(event.target);

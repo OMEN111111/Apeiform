@@ -1,8 +1,10 @@
-export const MODE1_VIEWS = ['front', 'top', 'bottom', 'left', 'right'];
+export const BUILDING_VIEWS = ['front', 'back', 'left', 'right', 'top', 'left45', 'right45'];
+
+export const MODE1_VIEWS = ['front', 'back', 'left', 'right', 'top'];
 
 export const MODE2_VIEWS = [
-  'front', 'top', 'bottom', 'left', 'right',
-  'back', 'left45', 'right45', 'top45', 'bottom45',
+  ...BUILDING_VIEWS,
+  'top45', 'bottom', 'bottom45',
 ];
 
 export const ALL_VIEWS = MODE2_VIEWS;
@@ -13,7 +15,7 @@ export const MODE1_LAYOUT = [
   { view: 'left', col: 1, row: 2 },
   { view: 'front', col: 2, row: 2 },
   { view: 'right', col: 3, row: 2 },
-  { view: 'bottom', col: 2, row: 3 },
+  { view: 'back', col: 2, row: 3 },
 ];
 
 export const MODE2_LAYOUT = [
