@@ -45,11 +45,17 @@ export function createSettingsPane({
   saveSettings,
   getAppInfo,
   getProject,
-  openProvidersDialog,
   getProviderSummary,
+  onProvidersTabOpened,
   showNotice,
   onChannelsChanged,
 }) {
+  const compTemplate = byId('component-inline-template');
+  const compHost = byId('settings-component-confirm-host');
+  if (compTemplate?.content && compHost) {
+    compHost.replaceChildren(...[...compTemplate.content.children].map((node) => node.cloneNode(true)));
+    compTemplate.remove();
+  }
   const dialog = byId('settings-dialog');
   const navButtons = [...dialog.querySelectorAll('[data-settings-tab]')];
   const panes = [...dialog.querySelectorAll('[data-settings-pane]')];
@@ -95,7 +101,6 @@ export function createSettingsPane({
 
   // Providers summary elements
   const providerSummaryEl = byId('settings-providers-summary');
-  const openProvidersBtn = byId('settings-providers');
 
   // Storage & paths elements
   const ffmpegPathInput = byId('setting-ffmpeg-path');
@@ -112,7 +117,7 @@ export function createSettingsPane({
   const componentRefreshBtn = byId('settings-components-refresh');
 
   // Component confirm modal elements
-  const compDialog = byId('component-confirm-dialog');
+  const compDialog = byId('settings-component-confirm-host');
   const compTitleEl = byId('comp-confirm-title');
   const compSourceEl = byId('comp-confirm-source');
   const compCurrentVerEl = byId('comp-confirm-version');
@@ -161,6 +166,7 @@ export function createSettingsPane({
       void refreshBlenderStatus();
     } else if (tabId === 'providers') {
       renderProviderSummary();
+      onProvidersTabOpened?.();
     } else if (tabId === 'storage') {
       renderPaths();
       void refreshFfmpegStatus();
@@ -192,7 +198,7 @@ export function createSettingsPane({
 
   function renderAbout() {
     const info = getAppInfo?.() ?? {};
-    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.6.8'}`;
+    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.6.9'}`;
   }
 
   // ---- Blender 5.2 & Official Blender Lab MCP ----
@@ -583,7 +589,7 @@ export function createSettingsPane({
 
       const updateBtn = element('button', 'quiet settings-sm-btn', ch.installed ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       updateBtn.type = 'button';
-      updateBtn.addEventListener('click', () => void openComponentModal(ch.id, ch.installed ? 'update' : 'install'));
+      updateBtn.addEventListener('click', () => void openComponentModal(ch.id, ch.installed ? 'update' : 'install', updateBtn));
       actions.append(updateBtn);
 
       const removeBtn = element('button', 'quiet settings-sm-btn settings-ch-remove-btn', text('settingsChRemove'));
@@ -852,7 +858,7 @@ export function createSettingsPane({
       const compBtn = element('button', installed ? 'secondary settings-sm-btn' : 'primary settings-sm-btn',
         installed ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       compBtn.type = 'button';
-      compBtn.addEventListener('click', () => void openComponentModal(wizardChannelId, installed ? 'update' : 'install'));
+      compBtn.addEventListener('click', () => void openComponentModal(wizardChannelId, installed ? 'update' : 'install', compBtn));
       const reprobeBtn = element('button', 'quiet settings-sm-btn', text('settingsChReprobe'));
       reprobeBtn.type = 'button';
       reprobeBtn.addEventListener('click', () => void probeWizardChannel());
@@ -1081,7 +1087,7 @@ export function createSettingsPane({
       statusPill.dataset.status = ch.installed ? 'ready' : 'error';
       const btn = element('button', 'secondary settings-sm-btn', ch.installed ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       btn.type = 'button';
-      btn.addEventListener('click', () => void openComponentModal(ch.id, ch.installed ? 'update' : 'install'));
+      btn.addEventListener('click', () => void openComponentModal(ch.id, ch.installed ? 'update' : 'install', btn));
       actions.append(statusPill, btn);
       row.append(left, actions);
       componentTableEl.append(row);
@@ -1101,14 +1107,14 @@ export function createSettingsPane({
       statusPill.dataset.status = blenderStatus.mcpServerInstalled ? 'ready' : 'muted';
       const btn = element('button', 'secondary settings-sm-btn', blenderStatus.mcpServerInstalled ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       btn.type = 'button';
-      btn.addEventListener('click', () => void openComponentModal('blender-mcp', blenderStatus.mcpServerInstalled ? 'update' : 'install'));
+      btn.addEventListener('click', () => void openComponentModal('blender-mcp', blenderStatus.mcpServerInstalled ? 'update' : 'install', btn));
       actions.append(statusPill, btn);
       row.append(left, actions);
       componentTableEl.append(row);
     }
   }
 
-  async function openComponentModal(channelId, action) {
+  async function openComponentModal(channelId, action, trigger = null) {
     activePlan = null;
     compLogEl.hidden = true;
     compLogEl.textContent = '';
@@ -1127,7 +1133,15 @@ export function createSettingsPane({
       compNoteEl.textContent = plan.note || '';
       compRunBtn.disabled = !plan.allowed || !plan.canExecuteAutomatically;
       compDryRunCheck.disabled = !plan.allowed || !plan.canExecuteAutomatically;
-      openDialog(compDialog);
+      const triggerEl = trigger instanceof Element ? trigger : document.activeElement;
+      const mount = triggerEl?.closest('.settings-group')
+        ?? triggerEl?.closest('.settings-pane')
+        ?? dialog.querySelector('.settings-pane:not([hidden])');
+      if (compDialog && mount && compDialog.parentElement !== mount) mount.append(compDialog);
+      if (compDialog) {
+        compDialog.hidden = false;
+        compDialog.scrollIntoView({ block: 'nearest' });
+      }
     } catch (err) {
       showNotice?.(redactText(err?.message || text('genericError')), 'error');
     }
@@ -1175,6 +1189,9 @@ export function createSettingsPane({
   for (const btn of navButtons) {
     btn.addEventListener('click', () => setTab(btn.dataset.settingsTab));
   }
+  for (const btn of compDialog?.querySelectorAll('[data-comp-close]') ?? []) {
+    btn.addEventListener('click', () => { compDialog.hidden = true; });
+  }
 
   generalForm.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -1211,11 +1228,6 @@ export function createSettingsPane({
     }).catch((err) => showNotice?.(redactText(err?.message || text('genericError')), 'error'));
   });
   clearFfmpegBtn.addEventListener('click', () => { ffmpegPathInput.value = ''; });
-  openProvidersBtn.addEventListener('click', () => {
-    dialog.close();
-    openProvidersDialog?.();
-  });
-
   channelRefreshBtn.addEventListener('click', () => {
     void refreshChannels();
     void refreshMcpStatus();
@@ -1234,7 +1246,7 @@ export function createSettingsPane({
   blenderSaveBtn?.addEventListener('click', () => void saveBlenderConfig());
   blenderInstallMcpBtn?.addEventListener('click', () => {
     const action = blenderStatus?.mcpServerInstalled ? 'update' : 'install';
-    void openComponentModal('blender-mcp', action);
+    void openComponentModal('blender-mcp', action, blenderInstallMcpBtn);
   });
   mcpEnabledInput?.addEventListener('change', () => void handleToggleMcpEnabled(mcpEnabledInput.checked));
   mcpRevokeAllBtn?.addEventListener('click', () => void handleRevokeAllMcpGrants());
@@ -1261,6 +1273,7 @@ export function createSettingsPane({
       openDialog('settings-dialog');
     },
     refreshChannels,
+    refreshProviderSummary: renderProviderSummary,
     getChannels: () => channels,
     onLanguageChanged() {
       if (dialog.open) {

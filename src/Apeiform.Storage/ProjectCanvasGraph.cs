@@ -47,6 +47,7 @@ public sealed partial class ProjectStore
             if (indexed.Count != assets.Length || indexed.Contains(Guid.Empty) ||
                 graph.Nodes.Any(node => node.AssetId is Guid id && !indexed.Contains(id)) ||
                 graph.Nodes.Any(node => node.MultiView?.Slots?.Any(slot => slot?.AssetId is Guid mvId && !indexed.Contains(mvId)) == true) ||
+                graph.Nodes.Any(node => node.AgentResult?.PreviewAssetId is Guid previewId && !indexed.Contains(previewId)) ||
                 graph.Nodes.Any(node => node.Keyframes is { } kf &&
                     ((kf.FirstAssetId is Guid fId && !indexed.Contains(fId)) ||
                      (kf.LastAssetId is Guid lId && !indexed.Contains(lId)))))
@@ -76,7 +77,7 @@ public sealed partial class ProjectStore
         foreach (var node in graph.Nodes)
         {
             if (node is null || node.Id == Guid.Empty || !nodes.TryAdd(node.Id, node) ||
-                node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "keyframe-pair" or "director" or "task-output" or "manifest" or "stage" or "gate") ||
+                node.Kind is not ("text" or "asset" or "generator" or "group" or "multiview" or "keyframe-pair" or "director" or "task-output" or "agent" or "manifest" or "stage" or "gate") ||
                 !BoundedCoordinate(node.X) || !BoundedCoordinate(node.Y) ||
                 !BoundedCoordinate(node.Width) || node.Width <= 0 || !BoundedCoordinate(node.Height) || node.Height <= 0 ||
                 node.AssetId == Guid.Empty ||
@@ -89,11 +90,29 @@ public sealed partial class ProjectStore
                 (node.Kind != "manifest" && node.Manifest is not null) ||
                 (node.Kind != "stage" && node.Stage is not null) ||
                 (node.Kind != "gate" && node.Gate is not null) ||
+                (node.Kind != "agent" && node.Agent is not null) ||
+                (node.Kind == "agent" && node.Agent is null) ||
+                (node.AgentResult is not null && node.Kind is not ("asset" or "task-output")) ||
                 (node.Manifest is { } mf && mf.ManifestId == Guid.Empty) ||
                 (node.Stage is { } st && (!ManifestCatalog.IsValidStageType(st.StageType) ||
                     !ManifestCatalog.IsValidStageStatus(st.Status) || st.ManifestId == Guid.Empty || st.TemplateInstanceId == Guid.Empty)) ||
                 (node.Gate is { } gt && (!ManifestCatalog.GateCodes.Contains(gt.GateCode, StringComparer.Ordinal) ||
                     !ManifestCatalog.IsValidGateStatus(gt.Status) || gt.ManifestId == Guid.Empty || gt.TemplateInstanceId == Guid.Empty)) ||
+                (node.Agent is { } agent && (!AgentTaskCatalog.IsValidTaskType(agent.TaskType) ||
+                    !AgentTaskCatalog.IsValidStatus(agent.Status) ||
+                    agent.Progress is < 0 or > 100 ||
+                    agent.Instructions.Length > 16000 ||
+                    agent.ChannelId.Length > 128 || agent.ModelId.Length > 256 ||
+                    agent.Summary is { Length: > 4000 } || agent.Error is { Length: > 4000 } ||
+                    agent.SessionId == Guid.Empty || agent.TurnId == Guid.Empty ||
+                    agent.InternalManifestId == Guid.Empty || agent.RunId == Guid.Empty || agent.RunCount < 0)) ||
+                (node.AgentResult is { } agentResult && (!AgentTaskCatalog.IsValidTaskType(agentResult.TaskType) ||
+                    agentResult.PreviewAssetId == Guid.Empty ||
+                    agentResult.ExportRelativePath is { Length: > 512 } ||
+                    agentResult.Summary is { Length: > 4000 } ||
+                    agentResult.MeasuredLength is double length && (!double.IsFinite(length) || length <= 0) ||
+                    agentResult.MeasuredWidth is double width && (!double.IsFinite(width) || width <= 0) ||
+                    agentResult.MeasuredHeight is double height && (!double.IsFinite(height) || height <= 0))) ||
                 (node.StageTag is { Length: > 48 }) ||
                 (node.Keyframes is { } kf && (kf.FirstAssetId == Guid.Empty || kf.LastAssetId == Guid.Empty)) ||
                 (node.MultiView is { } mv && (mv.Mode is not ("mode1" or "mode2" or "all") || mv.Slots is null ||

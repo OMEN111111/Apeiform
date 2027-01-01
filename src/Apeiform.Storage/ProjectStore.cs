@@ -183,6 +183,7 @@ public sealed partial class ProjectStore : IDisposable
         foreach (var node in graph.Nodes)
         {
             if (node.AssetId is Guid assetId) yield return assetId;
+            if (node.AgentResult?.PreviewAssetId is Guid previewId) yield return previewId;
             if (node.MultiView?.Slots is { } slots)
             {
                 foreach (var slot in slots)

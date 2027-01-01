@@ -155,6 +155,60 @@ public sealed record BlenderRunModelingResult(
     AssetSnapshot? PreviewAsset,
     string Summary);
 
+public sealed record BlenderAssemblyPart(
+    Guid AssetId,
+    double[] Position,
+    double[] RotationDeg,
+    double[] Scale);
+
+public sealed record BlenderRunAssemblyRequest(
+    string ManifestPath,
+    Guid CanvasId,
+    BlenderAssemblyPart[] Parts,
+    Guid? AgentNodeId = null,
+    Guid? AgentRunId = null,
+    string? ReferenceNote = null,
+    string ExportFormat = "glb",
+    string? BlendRelativePath = null,
+    string? ExportRelativePath = null,
+    bool OverwriteExisting = false,
+    bool RenderPreview = true,
+    string? ResultTitle = null);
+
+public sealed record BlenderRunAssemblyResult(
+    BlenderModelingTaskRecord Task,
+    AssetSnapshot ExportedAsset,
+    AssetSnapshot? PreviewAsset,
+    string Summary);
+
+public sealed record BlenderMaterialTextureInput(string Kind, Guid AssetId);
+
+public sealed record BlenderRunMaterialRequest(
+    string ManifestPath,
+    Guid CanvasId,
+    Guid SourceModelAssetId,
+    string Prompt,
+    Guid? AgentNodeId = null,
+    Guid? AgentRunId = null,
+    Guid? ProviderId = null,
+    string? ModelId = null,
+    string[]? TextureKinds = null,
+    Guid[]? ReferenceAssetIds = null,
+    BlenderMaterialTextureInput[]? TextureAssets = null,
+    string ExportFormat = "glb",
+    string? BlendRelativePath = null,
+    string? ExportRelativePath = null,
+    bool OverwriteExisting = false,
+    bool RenderPreview = true,
+    string? ResultTitle = null);
+
+public sealed record BlenderRunMaterialResult(
+    BlenderModelingTaskRecord Task,
+    AssetSnapshot ExportedAsset,
+    AssetSnapshot? PreviewAsset,
+    AssetSnapshot[] TextureAssets,
+    string Summary);
+
 public sealed record BlenderTaskListRequest(
     string ManifestPath,
     Guid? CanvasId = null,

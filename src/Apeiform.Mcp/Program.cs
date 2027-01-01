@@ -158,7 +158,7 @@ public static class Program
                     !string.IsNullOrWhiteSpace(pv.GetString())
                     ? pv.GetString()!
                     : "2024-11-05";
-                string version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.6.8";
+                string version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.6.9";
                 return (new
                 {
                     protocolVersion = requestedVersion,
@@ -169,10 +169,10 @@ public static class Program
                     serverInfo = new
                     {
                         name = "apeiform",
-                        title = "Apeiform Canvas & Manifest MCP",
+                        title = "Apeiform Canvas MCP",
                         version,
                     },
-                    instructions = "Use apeiform_* tools to inspect and build canvas nodes, edges, workflow templates, and Manifest items for the bound Apeiform project. Confirmation gates can only be approved by the user in Apeiform desktop UI.",
+                    instructions = "Use apeiform_* tools to inspect and build the bound Apeiform canvas with text, image, model, video, generator, Agent, and group nodes. Blender modeling results are created and linked through the Agent node flow.",
                 }, null);
             }
 

@@ -28,6 +28,30 @@ public sealed record ConfirmationGateData(
     string? LastDecidedBy = null,
     Guid? TemplateInstanceId = null);
 
+public sealed record AgentTaskData(
+    string TaskType = "free",
+    string Instructions = "",
+    string ChannelId = "",
+    string ModelId = "",
+    string Status = "idle",
+    int Progress = 0,
+    string? Summary = null,
+    string? Error = null,
+    Guid? SessionId = null,
+    Guid? TurnId = null,
+    Guid? InternalManifestId = null,
+    int RunCount = 0,
+    Guid? RunId = null);
+
+public sealed record AgentResultData(
+    string TaskType,
+    Guid? PreviewAssetId = null,
+    string? ExportRelativePath = null,
+    double? MeasuredLength = null,
+    double? MeasuredWidth = null,
+    double? MeasuredHeight = null,
+    string? Summary = null);
+
 public sealed record CanvasEdge(Guid From, Guid To, string Kind = "workflow");
 
 public sealed record CanvasNode(Guid Id, string Kind, double X, double Y, double Width, double Height,
@@ -35,7 +59,7 @@ public sealed record CanvasNode(Guid Id, string Kind, double X, double Y, double
     bool Collapsed = false, GeneratorSettings? Generator = null, Guid? TaskId = null, string? TextRole = null,
     MultiViewData? MultiView = null, MultiViewGenData? MultiViewGen = null, KeyframesData? Keyframes = null,
     string? StageTag = null, ManifestNodeData? Manifest = null, WorkflowStageData? Stage = null,
-    ConfirmationGateData? Gate = null);
+    ConfirmationGateData? Gate = null, AgentTaskData? Agent = null, AgentResultData? AgentResult = null);
 
 public sealed record CanvasGraph(CanvasViewport Viewport, CanvasNode[] Nodes, Guid[] HiddenOutputIds,
     string EdgeFilter = "all", CanvasEdge[]? Edges = null);
@@ -59,4 +83,16 @@ public static class MultiViewCatalog
     };
 
     public static bool IsValidView(string? view) => view is not null && AllViews.Contains(view, StringComparer.Ordinal);
+}
+
+public static class AgentTaskCatalog
+{
+    public static readonly string[] TaskTypes = ["blender_model", "assembly", "material", "free"];
+    public static readonly string[] Statuses = ["idle", "running", "succeeded", "failed", "cancelled"];
+
+    public static bool IsValidTaskType(string? value) =>
+        value is not null && TaskTypes.Contains(value, StringComparer.Ordinal);
+
+    public static bool IsValidStatus(string? value) =>
+        value is not null && Statuses.Contains(value, StringComparer.Ordinal);
 }

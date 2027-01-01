@@ -10,10 +10,14 @@ internal sealed class ProviderRegistry(string dataDirectory)
     private readonly string directory = Path.Combine(dataDirectory, "providers");
     private string FilePath => Path.Combine(directory, "accounts.json");
 
-    internal ProviderProfile[] List() => Read().Select(entry => entry.Profile).ToArray();
+    internal ProviderProfile[] List() => Read().Select(entry => Normalize(entry).Profile).ToArray();
 
-    internal ProviderAccount Require(Guid id) => Read().SingleOrDefault(entry => entry.Profile.Id == id)
-        ?? throw new BackendException("provider-unavailable", "The selected channel or account does not exist.");
+    internal ProviderAccount Require(Guid id)
+    {
+        ProviderAccount entry = Read().SingleOrDefault(entry => entry.Profile.Id == id)
+            ?? throw new BackendException("provider-unavailable", "The selected channel or account does not exist.");
+        return Normalize(entry);
+    }
 
     internal ProviderAccount Require(FrozenProvider binding)
     {
@@ -36,7 +40,13 @@ internal sealed class ProviderRegistry(string dataDirectory)
         if (credential is not null && (credential.Length is < 1 or > 4096 || credential.Any(char.IsControl)))
             throw Invalid("The authentication header requires a single value.");
 
-        next = Validate(next, credential) with { Id = existing?.Profile.Id ?? Guid.NewGuid(), Revision = Guid.NewGuid(), HasCredential = credential is not null };
+        next = Validate(next with { Enabled = next.Enabled ?? true }, credential) with
+        {
+            Id = existing?.Profile.Id ?? Guid.NewGuid(),
+            Revision = Guid.NewGuid(),
+            HasCredential = credential is not null,
+            Enabled = next.Enabled ?? true,
+        };
         if (existing is not null)
         {
             var equivalent = next with { Revision = existing.Profile.Revision };
@@ -62,7 +72,7 @@ internal sealed class ProviderRegistry(string dataDirectory)
         ProviderProfile draft = string.IsNullOrWhiteSpace(request.Profile.Name)
             ? request.Profile with { Name = "Draft" }
             : request.Profile;
-        return new ProviderAccount(Validate(draft, credential), credential);
+        return Normalize(new ProviderAccount(Validate(draft with { Enabled = draft.Enabled ?? true }, credential), credential));
     }
 
     internal bool Delete(Guid id)
@@ -128,6 +138,9 @@ internal sealed class ProviderRegistry(string dataDirectory)
             throw Invalid("Managed ComfyUI requires an existing Python, a ComfyUI main.py, and an unauthenticated 127.0.0.1 HTTP address.");
         return profile with { Name = profile.Name.Trim(), Endpoint = endpoint.AbsoluteUri.TrimEnd('/') + "/" };
     }
+
+    private static ProviderAccount Normalize(ProviderAccount account) =>
+        account with { Profile = account.Profile with { Enabled = account.Profile.Enabled ?? true } };
 
     private ProviderAccount[] Read()
     {

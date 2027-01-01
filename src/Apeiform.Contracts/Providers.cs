@@ -29,7 +29,8 @@ public sealed record JsonApiMapping(string SubmitPath, string RequestTemplate, s
     string? BalanceValuePath = null, decimal? LowBalanceThreshold = null);
 
 public sealed record ProviderProfile(Guid Id, Guid Revision, string Name, string Kind, string Category, string Endpoint,
-    string? Header, bool HasCredential, ProviderModel[] Models, JsonApiMapping? Api = null, ManagedComfySettings? Managed = null);
+    string? Header, bool HasCredential, ProviderModel[] Models, JsonApiMapping? Api = null, ManagedComfySettings? Managed = null,
+    bool? Enabled = null);
 
 public sealed record ManagedComfySettings(string PythonPath, string EntryPoint, bool StartOnDemand, int IdleSeconds,
     bool Cpu = false, string? PackagesDirectory = null, string? ModelsConfig = null, bool Offline = false);

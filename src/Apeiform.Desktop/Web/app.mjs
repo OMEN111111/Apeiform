@@ -18,7 +18,9 @@ import { initDialogWindows, prepareDialogWindow } from './dialog-window.mjs';
 import { createAgentPane } from './agent-pane.mjs';
 import { createSettingsPane } from './settings-pane.mjs';
 import { createManifestPane } from './manifest-pane.mjs';
-import { buildModularWorkflowTemplate } from './workflow-template.mjs';
+import {
+  buildAgentPrompt, channelNodeAvailability, nextModelingItemCode, normalizeAgentTaskData, parseModelingInstructions, resultNodePlan,
+} from './agent-node.mjs';
 
 const byId = (id) => document.getElementById(id);
 const state = {
@@ -27,10 +29,9 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.6.8', dataDirectory: '' },
+  appInfo: { appVersion: '0.6.9', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
-let blenderTasksCache = [];
 const t = (key) => translate(state.settings.language, key);
 const current = () => state.project?.canvases.find(({ canvasId }) => canvasId === state.selectedCanvas);
 const panel = byId('asset-panel');
@@ -94,12 +95,17 @@ const tasks = createTasksPane({
   onShow: () => setAssetsVisible(false),
   onLocate: locateTask, onRestore: restoreTaskInputs, canRun: (task) => providers.canRun(task.provider), openDialog,
 });
+let settingsPane = null;
 const providers = createProvidersPane({
   byId,
   text: t,
   call,
   openDialog,
-  onChange: () => { tasks.render(); refreshNodes(); },
+  onChange: () => {
+    tasks.render();
+    refreshNodes();
+    settingsPane?.refreshProviderSummary?.();
+  },
   onBalanceChange: () => { refreshNodes(); },
 });
 const modelViewport = createModelViewportEngine({
@@ -136,11 +142,12 @@ const nodeEditor = createNodeEditor({ byId, stage, text: t, canEdit, profiles: p
   },
   onClearKeyframeSlot: clearKeyframeSlot,
   getManifestOverview: (manifestId) => manifestPane.getOverview(manifestId),
-  onOpenManifest: (node) => void handleOpenManifestNode(node),
-  onGateDecide: (node, decision, note) => void handleGateDecide(node, decision, note),
-  onOpenGateHistory: (node) => void manifestPane.openGateHistory(node),
-  getBlenderTasksForStage: (stageNodeId, manifestId) => getBlenderTasksForStage(stageNodeId, manifestId),
-  onRunBlenderModeling: (node, opts) => handleRunBlenderModeling(node, opts) });
+  getAgentChannels: () => agentPane?.getChannels?.() ?? [],
+  getCurrentAgentChannel: () => agentPane?.getCurrentChannelId?.() ?? '',
+  getCurrentAgentModel: () => agentPane?.getCurrentModelId?.() ?? '',
+  onRunAgentNode: (node) => void handleRunAgentNode(node),
+  onStopAgentNode: (node) => void handleStopAgentNode(node),
+});
 
 const manifestPane = createManifestPane({
   byId,
@@ -249,7 +256,6 @@ async function handleAgentCanvasMutated(change) {
         editor.setAgentHighlights(batch.added, batch.modified);
       }
       void manifestPane.refreshAll();
-      void refreshBlenderTasks();
     }
   } catch {
     // Non-fatal transient refresh error
@@ -284,7 +290,7 @@ function locateCanvasNodeById(nodeId) {
   editor.reveal(node, nodeControlZoom);
 }
 
-const settingsPane = createSettingsPane({
+settingsPane = createSettingsPane({
   byId,
   text: t,
   element,
@@ -308,12 +314,12 @@ const settingsPane = createSettingsPane({
   }),
   getAppInfo: () => state.appInfo,
   getProject: () => state.project,
-  openProvidersDialog: () => void providers.open().catch(showError),
   getProviderSummary: () => ({
     image: providers.available('image').length,
     model: providers.available('model').length,
     video: providers.available('video').length,
   }),
+  onProvidersTabOpened: () => void providers.refresh().catch(showError),
   showNotice: (msg, kind = 'info') => {
     if (kind === 'error') delete byId('notice').dataset.kind;
     else byId('notice').dataset.kind = kind;
@@ -377,81 +383,6 @@ function handleAudioToolAction(action, node) {
   if (!node) return;
   if (action === 'aud-inspect') void videoTools.openAudioInspector(node);
   else if (action === 'aud-convert') { if (canEdit()) videoTools.openMediaConvert(node, null, 'convert'); }
-}
-
-async function handleOpenManifestNode(node) {
-  if (!state.project || !node) return;
-  try {
-    let manifestId = node.manifest?.manifestId ?? null;
-    if (!manifestId) {
-      const existingCount = manifestPane.listCached().length;
-      const defaultTitle = node.title?.trim() || `${t('manifestDefaultName')} #${existingCount + 1}`;
-      const created = await manifestPane.createManifest(defaultTitle, state.selectedCanvas);
-      manifestId = created.manifestId;
-      editor.updateNode(node.id, { title: created.name, manifest: { manifestId } });
-    }
-    await manifestPane.openForManifest(manifestId);
-  } catch (err) {
-    showError(err);
-  }
-}
-
-async function handleGateDecide(node, decision, note) {
-  if (!state.project || !node || !canEdit()) return;
-  const gt = node.gate ?? { gateCode: 'G4', status: 'pending', manifestId: null, notes: '' };
-  await run(async () => {
-    if (isDirty()) await save();
-    const canvas = current();
-    if (!canvas) return;
-    const result = await call('manifest.gate.decide', {
-      manifestPath: state.project.manifestPath,
-      canvasId: canvas.canvasId,
-      expectedCanvasRevision: canvas.revision,
-      requestId: crypto.randomUUID(),
-      gateNodeId: node.id,
-      gateCode: gt.gateCode || 'G4',
-      decision,
-      note: note ?? '',
-    });
-    if (result?.project) {
-      loadProject(result.project, canvas.canvasId);
-    }
-    if (gt.manifestId) void manifestPane.refreshAll();
-    const noticeEl = byId('notice');
-    noticeEl.dataset.kind = decision === 'approve' ? 'success' : 'warning';
-    byId('notice-message').textContent = t(decision === 'approve' ? 'gateApprovedNotice' : 'gateRejectedNotice')
-      .replace('{code}', gt.gateCode || 'G4');
-    noticeEl.hidden = false;
-  });
-}
-
-async function instantiateModularWorkflowTemplate() {
-  if (!state.project || !canEdit()) return;
-  closeNodePicker();
-  await run(async () => {
-    const existingNodes = state.draft?.graph?.nodes ?? [];
-    const instanceIds = new Set(
-      existingNodes
-        .map((n) => n.stage?.templateInstanceId || n.gate?.templateInstanceId)
-        .filter(Boolean),
-    );
-    const instanceNumber = instanceIds.size + 1;
-    const manifestName = `${t('manifestDefaultName')} #${instanceNumber}`;
-    const created = await manifestPane.createManifest(manifestName, state.selectedCanvas);
-    const built = buildModularWorkflowTemplate({
-      manifestId: created.manifestId,
-      manifestName: created.name,
-      existingNodes,
-      instanceNumber,
-      text: t,
-    });
-    editor.addNodesWithEdges(built.nodes, built.edges, [built.groupId], true);
-    editor.fit(built.nodes.map((n) => n.id));
-    const noticeEl = byId('notice');
-    noticeEl.dataset.kind = 'success';
-    byId('notice-message').textContent = t('workflowTemplateCreated').replace('{index}', String(instanceNumber));
-    noticeEl.hidden = false;
-  });
 }
 
 function detachDeletedAsset(assetId) {
@@ -743,73 +674,405 @@ function loadProject(project, preferredCanvas) {
     agentPane.onProjectChanged();
     void manifestPane.refreshAll();
   }
-  void refreshBlenderTasks();
 }
 
-async function refreshBlenderTasks() {
-  const path = state.project?.manifestPath;
-  if (!path) {
-    blenderTasksCache = [];
-    return;
+function agentSourceNodes(agentNode) {
+  const graph = current()?.graph ?? state.draft?.graph;
+  const incomingIds = new Set((graph?.edges ?? []).filter((edge) => edge.to === agentNode.id).map((edge) => edge.from));
+  for (const node of chosenNodes ?? []) {
+    if (node?.id && node.id !== agentNode.id) incomingIds.add(node.id);
   }
-  try {
-    const res = await call('blender.tasks.list', {
-      manifestPath: path,
-      canvasId: state.selectedCanvas || null,
-      limit: 60,
-    });
-    blenderTasksCache = Array.isArray(res?.tasks) ? res.tasks : [];
-    refreshNodes();
-  } catch {
-    // Non-fatal
+  const allowed = new Set(['text', 'asset', 'task-output', 'multiview']);
+  return [...incomingIds]
+    .map((id) => editor.nodes().get(id))
+    .filter((node) => node && node.id !== agentNode.id && allowed.has(node.kind));
+}
+
+function ensureAgentEdges(agentNodeId, sourceNodes, targetIds = []) {
+  const existing = state.draft?.graph?.edges ?? [];
+  const seen = new Set(existing.map((edge) => `${edge.from}\n${edge.to}\n${edge.kind}`));
+  const next = [];
+  for (const source of sourceNodes) {
+    const kind = source.kind === 'text' ? 'text' : 'reference';
+    const key = `${source.id}\n${agentNodeId}\n${kind}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      next.push({ from: source.id, to: agentNodeId, kind });
+    }
   }
+  for (const targetId of targetIds) {
+    if (!targetId || targetId === agentNodeId) continue;
+    const key = `${agentNodeId}\n${targetId}\nworkflow`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      next.push({ from: agentNodeId, to: targetId, kind: 'workflow' });
+    }
+  }
+  if (next.length) editor.addNodesWithEdges([], next, [agentNodeId]);
 }
 
-function getBlenderTasksForStage(stageNodeId, manifestId) {
-  if (!blenderTasksCache.length) return [];
-  const exact = blenderTasksCache.filter((item) => item.stageNodeId === stageNodeId);
-  if (exact.length) return exact;
-  if (manifestId) return blenderTasksCache.filter((item) => item.manifestId === manifestId);
-  return [];
-}
-
-async function handleRunBlenderModeling(node, { itemId, templateType, exportFormat }) {
-  if (!state.project?.manifestPath || !node) return;
-  const manifestId = node.stage?.manifestId;
-  if (!manifestId) return;
-  const payload = {
-    manifestPath: state.project.manifestPath,
-    manifestId,
-    canvasId: state.selectedCanvas || null,
-    stageNodeId: node.id,
-    itemId,
-    templateType,
-    exportFormat,
-    overwriteExisting: false,
-    renderPreview: true,
-    writeBackManifest: true,
-  };
-  try {
-    let result;
+async function ensureInternalModelingData(task, sources, agentNode, modeling) {
+  const manifestPath = state.project.manifestPath;
+  let manifestId = task.internalManifestId;
+  if (manifestId) {
     try {
-      result = await call('blender.model.run', payload);
-    } catch (err) {
-      if (err?.code === 'blender_overwrite_confirmation_required') {
-        if (!window.confirm(t('blenderOverwriteConfirm'))) return;
-        result = await call('blender.model.run', { ...payload, overwriteExisting: true });
-      } else {
-        throw err;
+      await call('manifest.get', { manifestPath, manifestId });
+    } catch {
+      manifestId = null;
+    }
+  }
+  if (!manifestId) {
+    const manifest = await call('manifest.create', {
+      manifestPath,
+      name: `内部建模数据 · ${new Date().toLocaleString()}`,
+      canvasId: state.selectedCanvas,
+      gridUnitMeters: 0.25,
+      coordinatePreset: 'blender',
+      notes: '由 Agent 节点自动维护，仅用于保存 Blender 建模参数与结果，不对应画布节点。',
+      source: 'agent',
+    });
+    manifestId = manifest.manifestId;
+  }
+  const item = await call('manifest.item.create', {
+    manifestPath,
+    manifestId,
+    source: 'agent',
+    changeNote: 'Agent 节点发起 Blender 建模',
+    item: {
+      code: nextModelingItemCode(task.runCount),
+      name: modeling.name,
+      category: 'A',
+      subCategory: modeling.templateType,
+      dimensions: { length: modeling.length, width: modeling.width, height: modeling.height, unit: 'm' },
+      pivot: { convention: 'bottom_center' },
+      source: { route: 'custom_modeling', originNote: 'Agent 节点 Blender 参数化建模' },
+      status: 'modeling',
+      linkedNodeIds: sources.map((source) => source.id),
+      notes: task.instructions || '',
+    },
+  });
+  return { manifestId, itemId: item.itemId };
+}
+
+async function waitForAgentTurn(sessionId, turnId, scope, timeoutMs = 15 * 60 * 1000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (state.project?.manifestPath !== scope.manifestPath || state.selectedCanvas !== scope.canvasId) {
+      return { status: 'error', errorCode: 'project_changed', errorMessage: t('agentNodeProjectChanged'), contentMarkdown: '' };
+    }
+    const history = await call('agents.sessions.history', {
+      manifestPath: scope.manifestPath,
+      sessionId,
+    });
+    const message = (history.messages ?? []).find((item) => item.turnId === turnId && item.role === 'assistant');
+    if (message && !['streaming', 'waiting'].includes(message.status)) return message;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+  return { status: 'error', errorMessage: t('agentNodeTimeout'), contentMarkdown: '' };
+}
+
+async function handleStopAgentNode(node) {
+  const latest = editor.nodes().get(node.id) ?? node;
+  if (!latest) return;
+  const scope = { manifestPath: state.project?.manifestPath, canvasId: state.selectedCanvas };
+  const task = normalizeAgentTaskData(latest.agent);
+  if (task.sessionId) {
+    await agentPane.stopNodeTask(task.sessionId, task.turnId || null);
+  }
+  if (state.project?.manifestPath !== scope.manifestPath || state.selectedCanvas !== scope.canvasId) return;
+  editor.updateNode(latest.id, {
+    agent: { ...task, status: 'cancelled', progress: task.progress, error: null, summary: t('agentTaskStopped') },
+  });
+}
+
+async function handleRunAgentNode(node) {
+  if (!state.project?.manifestPath || !canEdit()) return;
+  const agentId = node.id;
+  const runProjectPath = state.project.manifestPath;
+  const runCanvasId = state.selectedCanvas;
+  const runScope = { manifestPath: runProjectPath, canvasId: runCanvasId };
+  let nextTask = null;
+  try {
+    let latest = editor.nodes().get(agentId) ?? node;
+    const task = normalizeAgentTaskData(latest.agent);
+    const channels = agentPane.getChannels?.() ?? [];
+    const channelId = task.channelId || agentPane.getCurrentChannelId?.() || channels.find((item) => item.isDefault)?.id || '';
+    const channel = channels.find((item) => item.id === channelId) ?? null;
+    const availability = channelNodeAvailability(channel);
+    if (!availability.available) throw new Error(availability.reason || t('agentCannotRunChannel'));
+    const modelId = task.modelId || agentPane.getCurrentModelId?.() || channel.defaultModelId
+      || channel.models?.find((item) => item.isDefault)?.modelId || channel.models?.[0]?.modelId || '';
+    if ((channel.models?.length ?? 0) > 0 && !modelId) throw new Error(t('agentNodeModelRequired'));
+    const sources = agentSourceNodes(latest);
+    const textSources = sources.filter((source) => source.kind === 'text').map((source) => source.text || '');
+    const instructions = [task.instructions, ...textSources].filter((value) => String(value || '').trim()).join('\n');
+    const hasImageSource = sources.some((source) => {
+      if (source.kind === 'multiview') return filledMultiViewSlots(source.multiView).length > 0;
+      return state.assetsById.get(source.assetId)?.kind === 'image';
+    });
+    if (task.taskType === 'blender_model' && !hasImageSource) throw new Error(t('agentNodeImageRequired'));
+
+    const runId = crypto.randomUUID();
+    ensureAgentEdges(agentId, sources);
+    nextTask = {
+      ...task,
+      status: 'running',
+      progress: 5,
+      summary: null,
+      error: null,
+      sessionId: null,
+      turnId: null,
+      runId,
+      runCount: task.runCount + 1,
+    };
+    editor.updateNode(agentId, { agent: nextTask });
+
+    let modeling = null;
+    let internal = null;
+    if (task.taskType === 'blender_model') {
+      modeling = parseModelingInstructions(instructions, latest.title || '模块');
+      internal = await ensureInternalModelingData(nextTask, sources, latest, modeling);
+      nextTask = { ...nextTask, internalManifestId: internal.manifestId, progress: 10 };
+      editor.updateNode(agentId, { agent: nextTask });
+    }
+
+    await save();
+    if (state.project?.manifestPath !== runProjectPath || state.selectedCanvas !== runCanvasId) {
+      throw new Error(t('agentNodeProjectChanged'));
+    }
+    latest = editor.nodes().get(agentId) ?? latest;
+    const prompt = buildAgentPrompt({
+      taskType: task.taskType,
+      instructions,
+      agentNodeId: agentId,
+      agentRunId: runId,
+      manifestId: internal?.manifestId,
+      itemId: internal?.itemId,
+      modeling,
+      sources: sources.map((source) => ({
+        id: source.id,
+        kind: source.kind,
+        title: source.title,
+        assetId: source.assetId,
+        assetKind: state.assetsById.get(source.assetId)?.kind || null,
+      })),
+    });
+    const runStartedAt = Date.now();
+    const started = await agentPane.runNodeTask({
+      channelId,
+      modelId,
+      prompt,
+      title: `${latest.title || t('node-agent')} · ${t(`agentTask_${task.taskType}`)}`,
+    });
+    if (!started) throw new Error(t('agentNodeStartFailed'));
+    nextTask = { ...nextTask, sessionId: started.sessionId, turnId: started.turnId, progress: 20 };
+    editor.updateNode(agentId, { agent: nextTask });
+
+    const message = await waitForAgentTurn(started.sessionId, started.turnId, runScope);
+    if (message.errorCode === 'project_changed') return;
+    if (message.status === 'cancelled') {
+      if (state.project?.manifestPath === runProjectPath && state.selectedCanvas === runCanvasId && editor.nodes().has(agentId)) {
+        editor.updateNode(agentId, { agent: { ...nextTask, status: 'cancelled', summary: t('agentTaskStopped') } });
+      }
+      return;
+    }
+    if (message.status !== 'completed') {
+      throw new Error(message.errorMessage || t('agentNodeTaskFailed'));
+    }
+
+    const canvasHistory = await call('agents.canvas.history', {
+      manifestPath: runProjectPath,
+      sessionId: started.sessionId,
+      turnId: started.turnId,
+      limit: 5,
+    });
+    const turn = (canvasHistory.turns ?? []).find((item) => item.turnId === started.turnId);
+    let resultIds = (turn?.createdNodeIds ?? []).filter(Boolean);
+    await reload();
+    if (state.project?.manifestPath !== runProjectPath || state.selectedCanvas !== runCanvasId) return;
+
+    const outputKinds = new Set(['asset', 'task-output', 'multiview', 'text', 'video']);
+    resultIds = resultIds.filter((id) => {
+      const resultNode = editor.nodes().get(id);
+      return resultNode && outputKinds.has(resultNode.kind);
+    });
+    const runIdCompact = runId.replaceAll('-', '');
+    const completedAfterRun = (item) => new Date(item.createdAt).getTime() >= runStartedAt;
+
+    if (!resultIds.length && task.taskType === 'blender_model' && internal?.manifestId) {
+      const listed = await call('blender.tasks.list', {
+        manifestPath: runProjectPath,
+        canvasId: runCanvasId,
+        manifestId: internal.manifestId,
+        limit: 50,
+      });
+      const blenderTask = (listed.tasks ?? []).find((item) =>
+        item.exportedAssetId && item.status === 'succeeded' &&
+        item.manifestItemId === internal.itemId && completedAfterRun(item));
+      const plans = resultNodePlan({
+        taskType: 'blender_model',
+        title: `${latest.title || t('node-agent')} · 模型`,
+        exportedAssetId: blenderTask?.exportedAssetId,
+        previewAssetId: blenderTask?.previewAssetId,
+        exportRelativePath: blenderTask?.exportRelativePath,
+        measuredLength: blenderTask?.measuredLength,
+        measuredWidth: blenderTask?.measuredWidth,
+        measuredHeight: blenderTask?.measuredHeight,
+        summary: blenderTask?.itemName || message.contentMarkdown || '',
+      });
+      if (plans.length) {
+        const currentAgent = editor.nodes().get(agentId) ?? latest;
+        const outputId = crypto.randomUUID();
+        editor.addNodesWithEdges([
+          {
+            id: outputId,
+            x: Math.round(currentAgent.x + currentAgent.width + 72),
+            y: Math.round(currentAgent.y),
+            width: 260,
+            height: 220,
+            ...plans[0],
+          },
+        ], [{ from: agentId, to: outputId, kind: 'workflow' }], [outputId]);
+        resultIds = [outputId];
       }
     }
-    const refreshed = await call('projects.open', { manifestPath: state.project.manifestPath });
-    loadProject(refreshed, state.selectedCanvas);
-    await manifestPane.refreshAll();
-    await refreshBlenderTasks();
+
+    if (!resultIds.length && task.taskType === 'assembly') {
+      const listed = await call('blender.tasks.list', {
+        manifestPath: runProjectPath,
+        canvasId: runCanvasId,
+        limit: 50,
+      });
+      const blenderTask = (listed.tasks ?? []).find((item) =>
+        item.exportedAssetId && item.status === 'succeeded' && item.templateType === 'assembly' &&
+        item.itemCode === runIdCompact && completedAfterRun(item));
+      const plans = resultNodePlan({
+        taskType: 'assembly',
+        title: `${latest.title || t('node-agent')} · 组装模型`,
+        exportedAssetId: blenderTask?.exportedAssetId,
+        previewAssetId: blenderTask?.previewAssetId,
+        exportRelativePath: blenderTask?.exportRelativePath,
+        measuredLength: blenderTask?.measuredLength,
+        measuredWidth: blenderTask?.measuredWidth,
+        measuredHeight: blenderTask?.measuredHeight,
+        summary: blenderTask?.itemName || message.contentMarkdown || '',
+      });
+      if (plans.length) {
+        const currentAgent = editor.nodes().get(agentId) ?? latest;
+        const outputId = crypto.randomUUID();
+        editor.addNodesWithEdges([
+          {
+            id: outputId,
+            x: Math.round(currentAgent.x + currentAgent.width + 72),
+            y: Math.round(currentAgent.y),
+            width: 260,
+            height: 220,
+            ...plans[0],
+          },
+        ], [{ from: agentId, to: outputId, kind: 'workflow' }], [outputId]);
+        resultIds = [outputId];
+      }
+    }
+
+    if (!resultIds.length && task.taskType === 'material') {
+      const listed = await call('blender.tasks.list', {
+        manifestPath: runProjectPath,
+        canvasId: runCanvasId,
+        limit: 50,
+      });
+      const blenderTask = (listed.tasks ?? []).find((item) =>
+        item.exportedAssetId && item.status === 'succeeded' && item.templateType === 'material' &&
+        item.itemCode === runIdCompact && completedAfterRun(item));
+      if (blenderTask) {
+        let textureAssets = [];
+        try {
+          textureAssets = JSON.parse(blenderTask.parametersJson || '{}').textureAssets ?? [];
+        } catch {
+          textureAssets = [];
+        }
+        const currentAgent = editor.nodes().get(agentId) ?? latest;
+        const modelId = crypto.randomUUID();
+        const textureNodes = textureAssets
+          .filter((item) => item?.assetId && state.assetsById.has(item.assetId))
+          .map((item, index) => ({
+            id: crypto.randomUUID(),
+            kind: 'asset',
+            x: Math.round(currentAgent.x),
+            y: Math.round(currentAgent.y + currentAgent.height + 64 + index * 180),
+            width: 220,
+            height: 170,
+            title: `${item.kind} 贴图`,
+            assetId: item.assetId,
+          }));
+        const modelNode = {
+          id: modelId,
+          kind: 'asset',
+          x: Math.round(currentAgent.x + currentAgent.width + 72),
+          y: Math.round(currentAgent.y),
+          width: 260,
+          height: 220,
+          title: `${latest.title || t('node-agent')} · 材质模型`,
+          assetId: blenderTask.exportedAssetId,
+          agentResult: {
+            taskType: 'material',
+            previewAssetId: blenderTask.previewAssetId || null,
+            exportRelativePath: blenderTask.exportRelativePath || null,
+            measuredLength: blenderTask.measuredLength ?? null,
+            measuredWidth: blenderTask.measuredWidth ?? null,
+            measuredHeight: blenderTask.measuredHeight ?? null,
+            summary: blenderTask.itemName || message.contentMarkdown || '',
+          },
+        };
+        const nodes = [...textureNodes, modelNode];
+        const edges = [
+          ...textureNodes.map((node) => ({ from: agentId, to: node.id, kind: 'workflow' })),
+          { from: agentId, to: modelId, kind: 'workflow' },
+          ...textureNodes.map((node) => ({ from: node.id, to: modelId, kind: 'reference' })),
+        ];
+        editor.addNodesWithEdges(nodes, edges, [modelId]);
+        resultIds = nodes.map((item) => item.id);
+      }
+    }
+
+    if (!resultIds.length && task.taskType === 'free' && (message.contentMarkdown || '').trim()) {
+      const currentAgent = editor.nodes().get(agentId) ?? latest;
+      const outputId = crypto.randomUUID();
+      editor.addNodesWithEdges([
+        {
+          id: outputId,
+          kind: 'text',
+          x: Math.round(currentAgent.x + currentAgent.width + 72),
+          y: Math.round(currentAgent.y),
+          width: 280,
+          height: 190,
+          title: `${latest.title || t('node-agent')} · 结果`,
+          text: message.contentMarkdown.trim().slice(0, 12000),
+        },
+      ], [{ from: agentId, to: outputId, kind: 'workflow' }], [outputId]);
+      resultIds = [outputId];
+    }
+
+    if (!resultIds.length) throw new Error(t('agentNodeNoResult'));
+    ensureAgentEdges(agentId, [], resultIds);
+    if (state.project?.manifestPath !== runProjectPath || state.selectedCanvas !== runCanvasId || !editor.nodes().has(agentId)) return;
+    const summary = (message.contentMarkdown || t('agentNodeCompleted')).trim().slice(0, 1200);
+    editor.updateNode(agentId, {
+      agent: { ...nextTask, status: 'succeeded', progress: 100, summary, error: null },
+    });
     byId('notice').dataset.kind = 'success';
-    byId('notice-message').textContent = t('blenderDoneNotice').replace('{summary}', result?.summary || '');
+    byId('notice-message').textContent = t('agentNodeCompletedNotice');
     byId('notice').hidden = false;
-  } catch (err) {
-    showError(err);
+  } catch (error) {
+    if (state.project?.manifestPath === runProjectPath && state.selectedCanvas === runCanvasId) {
+      const latest = editor.nodes().get(agentId);
+      if (latest) {
+        const task = normalizeAgentTaskData(latest.agent);
+        editor.updateNode(agentId, {
+          agent: { ...task, status: 'failed', error: error?.message || t('genericError'), progress: task.progress },
+        });
+      }
+      showError(error);
+    }
   }
 }
 
@@ -903,6 +1166,7 @@ function linkedAssets(graph) {
   const ids = new Set();
   for (const node of graph.nodes) {
     if (node.kind === 'asset' && node.assetId) ids.add(node.assetId);
+    if (node.agentResult?.previewAssetId) ids.add(node.agentResult.previewAssetId);
     if (node.kind === 'multiview') {
       for (const slot of node.multiView?.slots ?? []) {
         if (slot?.assetId) ids.add(slot.assetId);
@@ -1250,7 +1514,7 @@ function chooseNodeType(point = editor.center(), toolbar = false) {
     generator.append(element('strong', '', model.name),
       element('span', 'subtle', `${t(`generator-${profile.category}`)} · ${profile.name}`));
     generator.addEventListener('click', () => {
-      const data = newCanvasNode(profile.category);
+      const data = newCanvasNode(profile.category, t);
       const count = Math.min(8, Math.max(1, model.outputEndpoints?.length ?? model.outputs?.length ?? 1));
       const title = model.name.slice(0, 100).replace(/[\uD800-\uDBFF]$/u, '');
       insertNode({ ...data, title, generator: { ...data.generator, channel: 'provider', providerId: profile.id, model: model.id, count } });
@@ -1297,13 +1561,14 @@ function openNodeContextMenu(node, point, world = null) {
   contextNodeId = node?.id ?? null;
   contextWorldPoint = world;
   const hasNode = !!node;
-  contextMenu.querySelector('[data-node-action="copy"]').hidden = !hasNode;
-  contextMenu.querySelector('[data-node-action="cut"]').hidden = !hasNode;
+  const legacyNode = hasNode && ['manifest', 'stage', 'gate'].includes(node.kind);
+  contextMenu.querySelector('[data-node-action="copy"]').hidden = !hasNode || legacyNode;
+  contextMenu.querySelector('[data-node-action="cut"]').hidden = !hasNode || legacyNode;
   const pasteBtn = contextMenu.querySelector('[data-node-action="paste"]');
   pasteBtn.hidden = false;
   pasteBtn.disabled = !hasClipboard;
-  contextMenu.querySelector('[data-clipboard-divider]').hidden = !hasNode;
-  contextMenu.querySelector('[data-node-action="rename"]').hidden = !hasNode;
+  contextMenu.querySelector('[data-clipboard-divider]').hidden = !hasNode || legacyNode;
+  contextMenu.querySelector('[data-node-action="rename"]').hidden = !hasNode || legacyNode;
   contextMenu.querySelector('[data-node-action="delete"]').hidden = !hasNode;
   contextMenu.querySelector('.image-menu-divider:last-of-type').hidden = !hasNode;
   const toggleCollapse = contextMenu.querySelector('[data-node-action="toggle-collapse"]');
@@ -2113,21 +2378,10 @@ byId('collapse-group').addEventListener('click', () => {
 for (const option of document.querySelectorAll('[data-add-kind]')) {
   option.addEventListener('click', () => {
     const kind = option.dataset.addKind;
-    if (kind === 'manifest') {
-      closeNodePicker();
-      void run(async () => {
-        const count = manifestPane.listCached().length + 1;
-        const created = await manifestPane.createManifest(`${t('manifestDefaultName')} #${count}`, state.selectedCanvas);
-        const point = newNodePosition ?? editor.center();
-        const node = editor.addNode({ kind: 'manifest', title: created.name, stageTag: 'manifest', manifest: { manifestId: created.manifestId } }, point);
-        if (node) editor.reveal(node, nodeControlZoom);
-      });
-      return;
-    }
-    insertNode(newCanvasNode(kind));
+    const data = newCanvasNode(kind, t);
+    insertNode(data);
   });
 }
-byId('add-workflow-template')?.addEventListener('click', () => void instantiateModularWorkflowTemplate());
 document.addEventListener('pointerdown', (event) => {
   if (!(event.target instanceof Element)) return;
   if (!event.target.closest('#node-picker, #add-node')) closeNodePicker();
@@ -2292,7 +2546,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.8', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.9', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

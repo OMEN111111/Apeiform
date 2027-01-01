@@ -31,19 +31,16 @@ public static class McpToolCatalog
     public const int MaxTitleChars = 160;
 
     private static readonly string[] AllowedCreateNodeKinds =
-        ["text", "asset", "generator", "group", "multiview", "keyframe-pair", "manifest", "stage", "gate"];
+        ["text", "asset", "generator", "group", "multiview", "keyframe-pair"];
 
     private static readonly string[] AllowedEdgeKinds =
-        ["workflow", "gate", "reference", "text", "generator"];
+        ["workflow", "reference", "text", "generator"];
 
     private static readonly string[] AllowedTextRoles =
         ["normal", "positive", "negative"];
 
     private static readonly string[] AllowedGeneratorCategories =
         ["image", "model", "video"];
-
-    private static readonly string[] AllowedTemplatePresets =
-        ["modular_full", "modular_mini"];
 
     private static readonly Lazy<McpToolDefinition[]> CatalogLazy = new(BuildCatalog);
 
@@ -87,21 +84,18 @@ public static class McpToolCatalog
             "apeiform_get_canvas_overview" => ValidateKeys(obj, ["canvasId", "manifestPath"], ValidateCommonIds),
             "apeiform_list_nodes" => ValidateListNodes(obj),
             "apeiform_get_node_detail" => ValidateGetNodeDetail(obj),
-            "apeiform_list_stages_and_gates" => ValidateKeys(obj, ["canvasId", "manifestPath"], ValidateCommonIds),
-            "apeiform_manifest_list" => ValidateKeys(obj, ["manifestPath"], ValidateCommonIds),
-            "apeiform_manifest_get" => ValidateManifestGet(obj),
             "apeiform_list_tasks" => ValidateListTasks(obj),
             "apeiform_create_nodes" => ValidateCreateNodes(obj),
             "apeiform_update_node" => ValidateUpdateNode(obj),
             "apeiform_delete_nodes" => ValidateDeleteNodes(obj),
             "apeiform_connect_edges" => ValidateConnectEdges(obj),
             "apeiform_disconnect_edges" => ValidateDisconnectEdges(obj),
-            "apeiform_instantiate_workflow_template" => ValidateInstantiateTemplate(obj),
-            "apeiform_manifest_write_item" => ValidateManifestWriteItem(obj),
             "apeiform_blender_status" => ValidateKeys(obj, ["manifestPath"], ValidateCommonIds),
             "apeiform_blender_inspect_blend" => ValidateBlenderInspect(obj),
             "apeiform_blender_list_tasks" => ValidateBlenderListTasks(obj),
             "apeiform_blender_model_item" => ValidateBlenderModelItem(obj),
+            "apeiform_blender_assemble_models" => ValidateBlenderAssembly(obj),
+            "apeiform_blender_apply_materials" => ValidateBlenderApplyMaterials(obj),
             "apeiform_blender_execute_python" => ValidateBlenderExecutePython(obj),
             _ => McpValidationResult.Fail("mcp_unknown_tool", $"未支持的工具：{def.Name}。"),
         };
@@ -132,15 +126,13 @@ public static class McpToolCatalog
 
     private static McpValidationResult ValidateListNodes(JsonElement obj)
     {
-        McpValidationResult keyCheck = ValidateKeys(obj, ["canvasId", "manifestPath", "kind", "stageTag", "selectedOnly", "limit"], ValidateCommonIds);
+        McpValidationResult keyCheck = ValidateKeys(obj, ["canvasId", "manifestPath", "kind", "selectedOnly", "limit"], ValidateCommonIds);
         if (!keyCheck.Valid) return keyCheck;
         if (TryProp(obj, "kind", out JsonElement kindEl))
         {
-            if (kindEl.ValueKind != JsonValueKind.String || !AllowedCreateNodeKinds.Append("task-output").Append("director").Contains(kindEl.GetString(), StringComparer.Ordinal))
+            if (kindEl.ValueKind != JsonValueKind.String || !AllowedCreateNodeKinds.Append("agent").Append("task-output").Append("director").Contains(kindEl.GetString(), StringComparer.Ordinal))
                 return McpValidationResult.Fail("mcp_invalid_schema", "kind 必须是合法的画布节点类型。");
         }
-        if (TryProp(obj, "stageTag", out JsonElement tagEl) && (tagEl.ValueKind != JsonValueKind.String || !IsSafeShortText(tagEl.GetString(), 48)))
-            return McpValidationResult.Fail("mcp_invalid_schema", "stageTag 长度或字符非法。");
         if (TryProp(obj, "selectedOnly", out JsonElement selEl) && selEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             return McpValidationResult.Fail("mcp_invalid_schema", "selectedOnly 必须是布尔值。");
         if (TryProp(obj, "limit", out JsonElement limEl) && (!TryInt(limEl, out int lim) || lim is < 1 or > 500))
@@ -154,15 +146,6 @@ public static class McpToolCatalog
         if (!keyCheck.Valid) return keyCheck;
         if (!TryRequiredGuid(obj, "nodeId", out _))
             return McpValidationResult.Fail("mcp_invalid_schema", "nodeId 必须是有效的非空 GUID。");
-        return McpValidationResult.Ok;
-    }
-
-    private static McpValidationResult ValidateManifestGet(JsonElement obj)
-    {
-        McpValidationResult keyCheck = ValidateKeys(obj, ["manifestPath", "manifestId"], ValidateCommonIds);
-        if (!keyCheck.Valid) return keyCheck;
-        if (!TryRequiredGuid(obj, "manifestId", out _))
-            return McpValidationResult.Fail("mcp_invalid_schema", "manifestId 必须是有效的非空 GUID。");
         return McpValidationResult.Ok;
     }
 
@@ -194,7 +177,7 @@ public static class McpToolCatalog
                 return McpValidationResult.Fail("mcp_invalid_schema", $"nodes[{idx - 1}] 必须是对象。");
             McpValidationResult nKeys = ValidateKeys(node, [
                 "refKey", "kind", "title", "text", "textRole", "x", "y", "width", "height",
-                "groupId", "groupRefKey", "stageTag", "generator", "stage", "gate", "manifest", "assetId",
+                "groupId", "groupRefKey", "generator", "assetId",
             ]);
             if (!nKeys.Valid) return nKeys;
 
@@ -235,36 +218,11 @@ public static class McpToolCatalog
     {
         McpValidationResult keyCheck = ValidateKeys(obj, [
             "canvasId", "manifestPath", "nodeId", "title", "text", "textRole",
-            "x", "y", "width", "height", "groupId", "collapsed", "stageTag",
-            "generator", "stage", "gate",
+            "x", "y", "width", "height", "groupId", "collapsed", "generator",
         ], ValidateCommonIds);
         if (!keyCheck.Valid) return keyCheck;
         if (!TryRequiredGuid(obj, "nodeId", out _))
             return McpValidationResult.Fail("mcp_invalid_schema", "nodeId 必须是有效的非空 GUID。");
-
-        // Anti-gate-bypass guard: agent may only edit gate notes/manifestId, NEVER status / lastDecidedBy / lastDecidedAt.
-        if (TryProp(obj, "gate", out JsonElement gateEl))
-        {
-            if (gateEl.ValueKind != JsonValueKind.Object)
-                return McpValidationResult.Fail("mcp_invalid_schema", "gate 必须是对象。");
-            if (gateEl.TryGetProperty("status", out JsonElement statusEl) && statusEl.ValueKind == JsonValueKind.String)
-            {
-                string s = statusEl.GetString()!.Trim();
-                if (!string.Equals(s, "pending", StringComparison.OrdinalIgnoreCase))
-                    return McpValidationResult.Fail("gate_approval_ui_only", "确认门批准/退回仅允许用户在 Apeiform 桌面 UI 中操作，Agent 严禁修改确认门审批状态。");
-            }
-            if (gateEl.TryGetProperty("lastDecidedBy", out _) || gateEl.TryGetProperty("lastDecidedAt", out _))
-                return McpValidationResult.Fail("gate_approval_ui_only", "Agent 严禁伪造或修改确认门的审批人或审批时间。");
-            McpValidationResult gKeys = ValidateKeys(gateEl, ["gateCode", "status", "manifestId", "notes"]);
-            if (!gKeys.Valid) return gKeys;
-            if (TryProp(gateEl, "gateCode", out JsonElement codeEl) &&
-                (codeEl.ValueKind != JsonValueKind.String || !ManifestCatalog.GateCodes.Contains(codeEl.GetString(), StringComparer.Ordinal)))
-                return McpValidationResult.Fail("mcp_invalid_schema", "gate.gateCode 必须是 G1..G8。");
-            if (TryProp(gateEl, "manifestId", out JsonElement midEl) && !IsOptionalGuid(midEl))
-                return McpValidationResult.Fail("mcp_invalid_schema", "gate.manifestId 必须是有效 GUID 或 null。");
-            if (TryProp(gateEl, "notes", out JsonElement nEl) && !IsOptionalLongText(nEl, 2000))
-                return McpValidationResult.Fail("mcp_invalid_schema", "gate.notes 格式或长度无效。");
-        }
 
         return ValidateNodeCommonFields(obj, kind: null, isCreate: false);
     }
@@ -324,102 +282,6 @@ public static class McpToolCatalog
         return McpValidationResult.Ok;
     }
 
-    private static McpValidationResult ValidateInstantiateTemplate(JsonElement obj)
-    {
-        McpValidationResult keyCheck = ValidateKeys(obj, [
-            "canvasId", "manifestPath", "preset", "manifestName", "manifestId", "titlePrefix", "gridUnitMeters",
-        ], ValidateCommonIds);
-        if (!keyCheck.Valid) return keyCheck;
-        if (TryProp(obj, "preset", out JsonElement pEl) &&
-            (pEl.ValueKind != JsonValueKind.String || !AllowedTemplatePresets.Contains(pEl.GetString(), StringComparer.Ordinal)))
-        {
-            return McpValidationResult.Fail("mcp_invalid_schema", $"preset 仅支持：{string.Join(", ", AllowedTemplatePresets)}。");
-        }
-        if (TryProp(obj, "manifestName", out JsonElement nameEl) && (nameEl.ValueKind != JsonValueKind.String || !IsSafeShortText(nameEl.GetString(), MaxTitleChars)))
-            return McpValidationResult.Fail("mcp_invalid_schema", "manifestName 格式或长度非法。");
-        if (TryProp(obj, "titlePrefix", out JsonElement prefEl) && (prefEl.ValueKind != JsonValueKind.String || !IsSafeShortText(prefEl.GetString(), 80)))
-            return McpValidationResult.Fail("mcp_invalid_schema", "titlePrefix 格式或长度非法。");
-        if (TryProp(obj, "manifestId", out JsonElement midEl) && !IsOptionalGuid(midEl))
-            return McpValidationResult.Fail("mcp_invalid_schema", "manifestId 必须是有效 GUID。");
-        if (TryProp(obj, "gridUnitMeters", out JsonElement gridEl) &&
-            (!TryDouble(gridEl, out double grid) || !double.IsFinite(grid) || grid is <= 0 or > 100))
-        {
-            return McpValidationResult.Fail("mcp_invalid_schema", "gridUnitMeters 必须是 (0, 100] 内的有限正数。");
-        }
-        return McpValidationResult.Ok;
-    }
-
-    private static McpValidationResult ValidateManifestWriteItem(JsonElement obj)
-    {
-        McpValidationResult keyCheck = ValidateKeys(obj, [
-            "manifestPath", "canvasId", "action", "manifestId", "itemId", "expectedRevision", "changeNote", "item",
-        ], ValidateCommonIds);
-        if (!keyCheck.Valid) return keyCheck;
-
-        if (!TryProp(obj, "action", out JsonElement actEl) || actEl.ValueKind != JsonValueKind.String ||
-            actEl.GetString() is not ("create" or "update"))
-        {
-            return McpValidationResult.Fail("mcp_invalid_schema", "action 必须为 'create' 或 'update'。");
-        }
-        if (!TryRequiredGuid(obj, "manifestId", out _))
-            return McpValidationResult.Fail("mcp_invalid_schema", "manifestId 必须是有效的非空 GUID。");
-        if (actEl.GetString() == "update")
-        {
-            if (!TryRequiredGuid(obj, "itemId", out _))
-                return McpValidationResult.Fail("mcp_invalid_schema", "update 操作必须提供有效的 itemId。");
-            if (!TryProp(obj, "expectedRevision", out JsonElement revEl) || !TryLong(revEl, out long rev) || rev < 0)
-                return McpValidationResult.Fail("mcp_invalid_schema", "update 操作必须提供非负整数 expectedRevision。");
-        }
-        if (TryProp(obj, "changeNote", out JsonElement noteEl) && !IsOptionalLongText(noteEl, 800))
-            return McpValidationResult.Fail("mcp_invalid_schema", "changeNote 长度不能超过 800 字符。");
-        if (!TryProp(obj, "item", out JsonElement itemEl) || itemEl.ValueKind != JsonValueKind.Object)
-            return McpValidationResult.Fail("mcp_invalid_schema", "必须提供 item 对象。");
-
-        McpValidationResult itemKeys = ValidateKeys(itemEl, [
-            "code", "name", "category", "subCategory", "dimensions", "pivot", "materialSlots",
-            "source", "status", "dependsOnCodes", "transform", "linkedNodeIds", "assetId", "fileRefs", "notes",
-        ]);
-        if (!itemKeys.Valid) return itemKeys;
-
-        if (!TryProp(itemEl, "name", out JsonElement nameEl) || nameEl.ValueKind != JsonValueKind.String || !IsSafeShortText(nameEl.GetString(), 160))
-            return McpValidationResult.Fail("mcp_invalid_schema", "item.name 必填且长度 1..160 无控制字符。");
-        if (!TryProp(itemEl, "category", out JsonElement catEl) || catEl.ValueKind != JsonValueKind.String ||
-            !ManifestCatalog.Categories.Contains(catEl.GetString(), StringComparer.OrdinalIgnoreCase))
-            return McpValidationResult.Fail("mcp_invalid_schema", "item.category 必须是 A、B 或 M。");
-        if (TryProp(itemEl, "status", out JsonElement statusEl) &&
-            (statusEl.ValueKind != JsonValueKind.String || !ManifestCatalog.ItemStatuses.Contains(statusEl.GetString(), StringComparer.OrdinalIgnoreCase)))
-            return McpValidationResult.Fail("mcp_invalid_schema", "item.status 不是合法的清单条目状态。");
-
-        if (TryProp(itemEl, "dimensions", out JsonElement dimEl) && dimEl.ValueKind != JsonValueKind.Null)
-        {
-            if (dimEl.ValueKind != JsonValueKind.Object)
-                return McpValidationResult.Fail("mcp_invalid_schema", "item.dimensions 必须是对象。");
-            McpValidationResult dKeys = ValidateKeys(dimEl, ["length", "width", "height", "unit"]);
-            if (!dKeys.Valid) return dKeys;
-            foreach (string axis in new[] { "length", "width", "height" })
-            {
-                if (!TryProp(dimEl, axis, out JsonElement v) || !TryDouble(v, out double d) || !double.IsFinite(d) || d is <= 0 or > 10000)
-                    return McpValidationResult.Fail("mcp_invalid_schema", $"item.dimensions.{axis} 必须是 (0, 10000] 内的有限正数。");
-            }
-            if (TryProp(dimEl, "unit", out JsonElement uEl) &&
-                (uEl.ValueKind != JsonValueKind.String || !ManifestCatalog.Units.Contains(uEl.GetString(), StringComparer.OrdinalIgnoreCase)))
-                return McpValidationResult.Fail("mcp_invalid_schema", "item.dimensions.unit 必须是 m、cm 或 mm。");
-        }
-
-        if (TryProp(itemEl, "fileRefs", out JsonElement refsEl) && refsEl.ValueKind != JsonValueKind.Null)
-        {
-            if (refsEl.ValueKind != JsonValueKind.Array || refsEl.GetArrayLength() > 32)
-                return McpValidationResult.Fail("mcp_invalid_schema", "item.fileRefs 必须是长度不超过 32 的相对路径数组。");
-            foreach (JsonElement r in refsEl.EnumerateArray())
-            {
-                if (r.ValueKind != JsonValueKind.String || !IsSafeRelativeFileRef(r.GetString()))
-                    return McpValidationResult.Fail("mcp_path_traversal_blocked", $"检测到非法或越界文件路径引用：{r}（禁止绝对路径、.. 穿越、符号链接或 .apeiform/outputs 目录）。");
-            }
-        }
-
-        return McpValidationResult.Ok;
-    }
-
     private static McpValidationResult ValidateBlenderInspect(JsonElement obj)
     {
         McpValidationResult keyCheck = ValidateKeys(obj, ["manifestPath", "blendRelativePath", "useLiveBridge"], ValidateCommonIds);
@@ -443,12 +305,10 @@ public static class McpToolCatalog
 
     private static McpValidationResult ValidateBlenderListTasks(JsonElement obj)
     {
-        McpValidationResult keyCheck = ValidateKeys(obj, ["canvasId", "manifestPath", "manifestId", "stageNodeId", "limit"], ValidateCommonIds);
+        McpValidationResult keyCheck = ValidateKeys(obj, ["canvasId", "manifestPath", "manifestId", "limit"], ValidateCommonIds);
         if (!keyCheck.Valid) return keyCheck;
         if (TryProp(obj, "manifestId", out JsonElement midEl) && !IsOptionalGuid(midEl))
             return McpValidationResult.Fail("mcp_invalid_schema", "manifestId 必须是有效 GUID 或 null。");
-        if (TryProp(obj, "stageNodeId", out JsonElement sidEl) && !IsOptionalGuid(sidEl))
-            return McpValidationResult.Fail("mcp_invalid_schema", "stageNodeId 必须是有效 GUID 或 null。");
         if (TryProp(obj, "limit", out JsonElement limEl) && (!TryInt(limEl, out int lim) || lim is < 1 or > 200))
             return McpValidationResult.Fail("mcp_invalid_schema", "limit 必须是 1..200 的整数。");
         return McpValidationResult.Ok;
@@ -457,15 +317,18 @@ public static class McpToolCatalog
     private static McpValidationResult ValidateBlenderModelItem(JsonElement obj)
     {
         McpValidationResult keyCheck = ValidateKeys(obj, [
-            "canvasId", "manifestPath", "manifestId", "stageNodeId", "itemId", "itemCode",
+            "canvasId", "manifestPath", "manifestId", "itemId", "itemCode",
             "templateType", "parameters", "exportFormat", "blendRelativePath", "exportRelativePath",
-            "overwriteExisting", "renderPreview", "writeBackManifest",
+            "overwriteExisting", "renderPreview", "writeBackManifest", "agentNodeId", "resultTitle",
         ], ValidateCommonIds);
         if (!keyCheck.Valid) return keyCheck;
         if (!TryRequiredGuid(obj, "manifestId", out _))
             return McpValidationResult.Fail("mcp_invalid_schema", "manifestId 必须是有效的非空 GUID。");
-        if (TryProp(obj, "stageNodeId", out JsonElement sidEl) && !IsOptionalGuid(sidEl))
-            return McpValidationResult.Fail("mcp_invalid_schema", "stageNodeId 必须是有效 GUID 或 null。");
+        if (TryProp(obj, "agentNodeId", out JsonElement aidEl) && !IsOptionalGuid(aidEl))
+            return McpValidationResult.Fail("mcp_invalid_schema", "agentNodeId 必须是有效 GUID 或 null。");
+        if (TryProp(obj, "resultTitle", out JsonElement titleEl) &&
+            (titleEl.ValueKind != JsonValueKind.String || !IsSafeShortText(titleEl.GetString(), 100)))
+            return McpValidationResult.Fail("mcp_invalid_schema", "resultTitle 格式无效。");
 
         bool hasItemId = TryProp(obj, "itemId", out JsonElement iidEl) && iidEl.ValueKind != JsonValueKind.Null;
         bool hasItemCode = TryProp(obj, "itemCode", out JsonElement codeEl) && codeEl.ValueKind != JsonValueKind.Null;
@@ -535,6 +398,129 @@ public static class McpToolCatalog
 
         return McpValidationResult.Ok;
     }
+
+    private static McpValidationResult ValidateBlenderAssembly(JsonElement obj)
+    {
+        McpValidationResult keyCheck = ValidateKeys(obj, [
+            "canvasId", "manifestPath", "agentNodeId", "agentRunId", "parts", "referenceNote",
+            "exportFormat", "blendRelativePath", "exportRelativePath", "overwriteExisting",
+            "renderPreview", "resultTitle",
+        ], ValidateCommonIds);
+        if (!keyCheck.Valid) return keyCheck;
+        foreach (string key in new[] { "agentNodeId", "agentRunId" })
+        {
+            if (TryProp(obj, key, out JsonElement guidEl) && !IsOptionalGuid(guidEl))
+                return McpValidationResult.Fail("mcp_invalid_schema", $"{key} 必须是有效 GUID 或 null。");
+        }
+        if (!TryProp(obj, "parts", out JsonElement partsEl) || partsEl.ValueKind != JsonValueKind.Array ||
+            partsEl.GetArrayLength() is < 2 or > 32)
+            return McpValidationResult.Fail("mcp_invalid_schema", "parts 必须包含 2 到 32 个源模型。");
+        int index = 0;
+        foreach (JsonElement part in partsEl.EnumerateArray())
+        {
+            index++;
+            if (part.ValueKind != JsonValueKind.Object)
+                return McpValidationResult.Fail("mcp_invalid_schema", $"parts[{index - 1}] 必须是对象。");
+            McpValidationResult pKeys = ValidateKeys(part, ["assetId", "position", "rotationDeg", "scale"]);
+            if (!pKeys.Valid) return pKeys;
+            if (!TryRequiredGuid(part, "assetId", out _))
+                return McpValidationResult.Fail("mcp_invalid_schema", $"parts[{index - 1}].assetId 必须是有效 GUID。");
+            foreach ((string field, bool positive) in new[] { ("position", false), ("rotationDeg", false), ("scale", true) })
+            {
+                if (!TryProp(part, field, out JsonElement triple) || !IsFiniteTriple(triple, positive))
+                    return McpValidationResult.Fail("mcp_invalid_schema", $"parts[{index - 1}].{field} 必须是三个有限数值。");
+            }
+        }
+        if (TryProp(obj, "referenceNote", out JsonElement noteEl) &&
+            (noteEl.ValueKind != JsonValueKind.String || !IsOptionalLongText(noteEl, 2000)))
+            return McpValidationResult.Fail("mcp_invalid_schema", "referenceNote 格式或长度无效。");
+        McpValidationResult common = ValidateBlenderOutputOptions(obj);
+        return common.Valid ? McpValidationResult.Ok : common;
+    }
+
+    private static McpValidationResult ValidateBlenderApplyMaterials(JsonElement obj)
+    {
+        McpValidationResult keyCheck = ValidateKeys(obj, [
+            "canvasId", "manifestPath", "agentNodeId", "agentRunId", "sourceModelAssetId", "prompt",
+            "providerId", "modelId", "textureKinds", "referenceAssetIds", "textureAssets",
+            "exportFormat", "blendRelativePath", "exportRelativePath", "overwriteExisting",
+            "renderPreview", "resultTitle",
+        ], ValidateCommonIds);
+        if (!keyCheck.Valid) return keyCheck;
+        if (!TryRequiredGuid(obj, "sourceModelAssetId", out _))
+            return McpValidationResult.Fail("mcp_invalid_schema", "sourceModelAssetId 必须是有效 GUID。");
+        if (!TryProp(obj, "prompt", out JsonElement promptEl) || promptEl.ValueKind != JsonValueKind.String ||
+            !IsOptionalLongText(promptEl, 4000) || string.IsNullOrWhiteSpace(promptEl.GetString()))
+            return McpValidationResult.Fail("mcp_invalid_schema", "prompt 必须是 1..4000 字符。");
+        foreach (string key in new[] { "agentNodeId", "agentRunId", "providerId" })
+        {
+            if (TryProp(obj, key, out JsonElement guidEl) && !IsOptionalGuid(guidEl))
+                return McpValidationResult.Fail("mcp_invalid_schema", $"{key} 必须是有效 GUID 或 null。");
+        }
+        if (TryProp(obj, "modelId", out JsonElement modelEl) &&
+            (modelEl.ValueKind != JsonValueKind.String || !IsSafeShortText(modelEl.GetString(), 160, allowEmpty: true)))
+            return McpValidationResult.Fail("mcp_invalid_schema", "modelId 格式无效。");
+        if (TryProp(obj, "textureKinds", out JsonElement kindsEl))
+        {
+            if (kindsEl.ValueKind != JsonValueKind.Array || kindsEl.GetArrayLength() is < 1 or > 3 ||
+                kindsEl.EnumerateArray().Any(kind => kind.ValueKind != JsonValueKind.String ||
+                    kind.GetString() is not ("baseColor" or "normal" or "roughness")))
+                return McpValidationResult.Fail("mcp_invalid_schema", "textureKinds 仅支持 baseColor、normal、roughness。");
+        }
+        if (TryProp(obj, "referenceAssetIds", out JsonElement refsEl))
+        {
+            if (refsEl.ValueKind != JsonValueKind.Array || refsEl.GetArrayLength() > 8 ||
+                refsEl.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || !Guid.TryParse(item.GetString(), out Guid id) || id == Guid.Empty))
+                return McpValidationResult.Fail("mcp_invalid_schema", "referenceAssetIds 必须是最多 8 个有效 GUID。");
+        }
+        if (TryProp(obj, "textureAssets", out JsonElement texturesEl))
+        {
+            if (texturesEl.ValueKind != JsonValueKind.Array || texturesEl.GetArrayLength() is < 1 or > 3)
+                return McpValidationResult.Fail("mcp_invalid_schema", "textureAssets 必须包含 1 到 3 张贴图。");
+            foreach (JsonElement texture in texturesEl.EnumerateArray())
+            {
+                if (texture.ValueKind != JsonValueKind.Object)
+                    return McpValidationResult.Fail("mcp_invalid_schema", "textureAssets 条目必须是对象。");
+                McpValidationResult tKeys = ValidateKeys(texture, ["kind", "assetId"]);
+                if (!tKeys.Valid) return tKeys;
+                if (!TryProp(texture, "kind", out JsonElement kindEl) || kindEl.ValueKind != JsonValueKind.String ||
+                    kindEl.GetString() is not ("baseColor" or "normal" or "roughness") ||
+                    !TryRequiredGuid(texture, "assetId", out _))
+                    return McpValidationResult.Fail("mcp_invalid_schema", "textureAssets 需要合法 kind 与 assetId。");
+            }
+        }
+        McpValidationResult common = ValidateBlenderOutputOptions(obj);
+        return common.Valid ? McpValidationResult.Ok : common;
+    }
+
+    private static McpValidationResult ValidateBlenderOutputOptions(JsonElement obj)
+    {
+        if (TryProp(obj, "exportFormat", out JsonElement fmtEl) &&
+            (fmtEl.ValueKind != JsonValueKind.String || !BlenderModelingCatalog.IsValidExportFormat(fmtEl.GetString())))
+            return McpValidationResult.Fail("mcp_invalid_schema", "exportFormat 必须是 glb 或 fbx。");
+        foreach ((string key, string extension) in new[] { ("blendRelativePath", ".blend"), ("exportRelativePath", ".") })
+        {
+            if (!TryProp(obj, key, out JsonElement pathEl) || pathEl.ValueKind == JsonValueKind.Null) continue;
+            if (pathEl.ValueKind != JsonValueKind.String || !IsSafeRelativeFileRef(pathEl.GetString()))
+                return McpValidationResult.Fail("mcp_path_traversal_blocked", $"{key} 必须是项目内合法相对路径。");
+            if (key == "blendRelativePath" && !pathEl.GetString()!.Trim().EndsWith(".blend", StringComparison.OrdinalIgnoreCase))
+                return McpValidationResult.Fail("mcp_invalid_schema", "blendRelativePath 必须以 .blend 结尾。");
+        }
+        foreach (string key in new[] { "overwriteExisting", "renderPreview" })
+        {
+            if (TryProp(obj, key, out JsonElement flag) && flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return McpValidationResult.Fail("mcp_invalid_schema", $"{key} 必须是布尔值。");
+        }
+        if (TryProp(obj, "resultTitle", out JsonElement titleEl) &&
+            (titleEl.ValueKind != JsonValueKind.String || !IsSafeShortText(titleEl.GetString(), 100)))
+            return McpValidationResult.Fail("mcp_invalid_schema", "resultTitle 格式无效。");
+        return McpValidationResult.Ok;
+    }
+
+    private static bool IsFiniteTriple(JsonElement el, bool positive) =>
+        el.ValueKind == JsonValueKind.Array && el.GetArrayLength() == 3 &&
+        el.EnumerateArray().All(value => TryDouble(value, out double number) && double.IsFinite(number) &&
+            Math.Abs(number) <= 1_000_000 && (!positive || number is > 0.0001 and <= 1000));
 
     private static McpValidationResult ValidateBlenderExecutePython(JsonElement obj)
     {
@@ -789,7 +775,7 @@ public static class McpToolCatalog
     [
         new(
             "apeiform_get_canvas_overview",
-            "Read the bound Apeiform project overview: canvases, active canvas revision, node/edge counts, selected node IDs, and Manifest summaries.",
+            "Read the bound Apeiform project overview: canvases, active canvas revision, node/edge counts, and selected node IDs.",
             "L0",
             Schema("""
             {
@@ -802,7 +788,7 @@ public static class McpToolCatalog
             """)),
         new(
             "apeiform_list_nodes",
-            "List nodes on the bound project canvas with id, kind, title, coordinates, size, stage/gate/manifest summary, and whether each node is user-owned or agent-created.",
+            "List nodes on the bound project canvas with id, kind, title, coordinates, size, Agent task summary, and whether each node is user-owned or agent-created.",
             "L0",
             Schema("""
             {
@@ -810,8 +796,7 @@ public static class McpToolCatalog
               "additionalProperties": false,
               "properties": {
                 "canvasId": { "type": "string" },
-                "kind": { "type": "string", "enum": ["text","asset","generator","group","multiview","keyframe-pair","manifest","stage","gate","task-output","director"] },
-                "stageTag": { "type": "string", "maxLength": 48 },
+                "kind": { "type": "string", "enum": ["text","asset","generator","group","multiview","keyframe-pair","agent","task-output","director"] },
                 "selectedOnly": { "type": "boolean" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
               }
@@ -819,7 +804,7 @@ public static class McpToolCatalog
             """)),
         new(
             "apeiform_get_node_detail",
-            "Get full details of one canvas node by nodeId, including text, generator parameters, stage/gate/manifest payload, and connected edges.",
+            "Get full details of one canvas node by nodeId, including text, generator parameters, Agent task fields, and connected edges.",
             "L0",
             Schema("""
             {
@@ -829,44 +814,6 @@ public static class McpToolCatalog
               "properties": {
                 "canvasId": { "type": "string" },
                 "nodeId": { "type": "string", "description": "Target node UUID." }
-              }
-            }
-            """)),
-        new(
-            "apeiform_list_stages_and_gates",
-            "Read all production stage nodes (reference/concept/orthographic/modular_split/asset_production/material/assembly_preview) and confirmation gate nodes (G1-G8) with their current statuses and recent audit entries.",
-            "L0",
-            Schema("""
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "canvasId": { "type": "string" }
-              }
-            }
-            """)),
-        new(
-            "apeiform_manifest_list",
-            "List all modular asset Manifests in the bound project with A/B/M category counts and pending approval counts.",
-            "L0",
-            Schema("""
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {}
-            }
-            """)),
-        new(
-            "apeiform_manifest_get",
-            "Read full details of a modular asset Manifest by manifestId, including all A/B/M items, revisions, dimensions, pivots, material slots, and approval flags.",
-            "L0",
-            Schema("""
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["manifestId"],
-              "properties": {
-                "manifestId": { "type": "string", "description": "Manifest UUID." }
               }
             }
             """)),
@@ -886,7 +833,7 @@ public static class McpToolCatalog
             """)),
         new(
             "apeiform_create_nodes",
-            "Create 1 to 24 nodes (text, generator, stage, gate, manifest, group, multiview, keyframe-pair, asset) and optional edges in a single atomic batch. Gate nodes always start as pending (only desktop UI can approve gates). All changes are audited and one-click undoable.",
+            "Create 1 to 24 nodes (text, image/model/video asset, generator, group, multiview, keyframe-pair) and optional edges in a single atomic batch. All changes are audited and one-click undoable.",
             "L1",
             Schema("""
             {
@@ -905,7 +852,7 @@ public static class McpToolCatalog
                     "required": ["kind"],
                     "properties": {
                       "refKey": { "type": "string", "description": "Optional batch-local alias so edges in this call can reference this new node." },
-                      "kind": { "type": "string", "enum": ["text","asset","generator","group","multiview","keyframe-pair","manifest","stage","gate"] },
+                      "kind": { "type": "string", "enum": ["text","asset","generator","group","multiview","keyframe-pair"] },
                       "title": { "type": "string", "maxLength": 160 },
                       "text": { "type": "string", "maxLength": 8000 },
                       "textRole": { "type": "string", "enum": ["normal","positive","negative"] },
@@ -915,7 +862,6 @@ public static class McpToolCatalog
                       "height": { "type": "number", "minimum": 80, "maximum": 4000 },
                       "groupId": { "type": "string" },
                       "groupRefKey": { "type": "string" },
-                      "stageTag": { "type": "string", "maxLength": 48 },
                       "assetId": { "type": "string" },
                       "generator": {
                         "type": "object",
@@ -928,35 +874,6 @@ public static class McpToolCatalog
                           "count": { "type": "integer", "minimum": 1, "maximum": 8 },
                           "parameters": { "type": "string", "maxLength": 4000 },
                           "scenario": { "type": "string" }
-                        }
-                      },
-                      "stage": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "stageType": { "type": "string", "enum": ["reference","concept","orthographic","modular_split","asset_production","material","assembly_preview"] },
-                          "status": { "type": "string", "enum": ["pending","in_progress","awaiting_review","completed","blocked"] },
-                          "manifestId": { "type": "string" },
-                          "notes": { "type": "string", "maxLength": 2000 }
-                        }
-                      },
-                      "gate": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "gateCode": { "type": "string", "enum": ["G1","G2","G3","G4","G5","G6","G7","G8"] },
-                          "status": { "type": "string", "enum": ["pending"] },
-                          "manifestId": { "type": "string" },
-                          "notes": { "type": "string", "maxLength": 2000 }
-                        }
-                      },
-                      "manifest": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "manifestId": { "type": "string" },
-                          "manifestName": { "type": "string", "maxLength": 160 },
-                          "gridUnitMeters": { "type": "number" }
                         }
                       }
                     }
@@ -972,7 +889,7 @@ public static class McpToolCatalog
                     "properties": {
                       "from": { "type": "string" },
                       "to": { "type": "string" },
-                      "kind": { "type": "string", "enum": ["workflow","gate","reference","text","generator"] }
+                      "kind": { "type": "string", "enum": ["workflow","reference","text","generator"] }
                     }
                   }
                 }
@@ -981,7 +898,7 @@ public static class McpToolCatalog
             """)),
         new(
             "apeiform_update_node",
-            "Update an existing canvas node's title, text, position, size, stageTag, generator parameters, or stage notes/status. Cannot approve or reject confirmation gates (UI-only).",
+            "Update an existing canvas node's title, text, position, size, or generator parameters.",
             "L1",
             Schema("""
             {
@@ -1000,7 +917,6 @@ public static class McpToolCatalog
                 "height": { "type": "number", "minimum": 80, "maximum": 4000 },
                 "groupId": { "type": ["string","null"] },
                 "collapsed": { "type": "boolean" },
-                "stageTag": { "type": "string", "maxLength": 48 },
                 "generator": {
                   "type": "object",
                   "additionalProperties": false,
@@ -1012,25 +928,6 @@ public static class McpToolCatalog
                     "count": { "type": "integer", "minimum": 1, "maximum": 8 },
                     "parameters": { "type": "string", "maxLength": 4000 },
                     "scenario": { "type": "string" }
-                  }
-                },
-                "stage": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "stageType": { "type": "string", "enum": ["reference","concept","orthographic","modular_split","asset_production","material","assembly_preview"] },
-                    "status": { "type": "string", "enum": ["pending","in_progress","awaiting_review","completed","blocked"] },
-                    "manifestId": { "type": ["string","null"] },
-                    "notes": { "type": "string", "maxLength": 2000 }
-                  }
-                },
-                "gate": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "gateCode": { "type": "string", "enum": ["G1","G2","G3","G4","G5","G6","G7","G8"] },
-                    "manifestId": { "type": ["string","null"] },
-                    "notes": { "type": "string", "maxLength": 2000 }
                   }
                 }
               }
@@ -1059,7 +956,7 @@ public static class McpToolCatalog
             """)),
         new(
             "apeiform_connect_edges",
-            "Add explicit edges (workflow/gate/reference/text/generator) between existing canvas nodes.",
+            "Add explicit edges (workflow/reference/text/generator) between existing canvas nodes.",
             "L1",
             Schema("""
             {
@@ -1079,7 +976,7 @@ public static class McpToolCatalog
                     "properties": {
                       "from": { "type": "string" },
                       "to": { "type": "string" },
-                      "kind": { "type": "string", "enum": ["workflow","gate","reference","text","generator"] }
+                      "kind": { "type": "string", "enum": ["workflow","reference","text","generator"] }
                     }
                   }
                 }
@@ -1108,105 +1005,8 @@ public static class McpToolCatalog
                     "properties": {
                       "from": { "type": "string" },
                       "to": { "type": "string" },
-                      "kind": { "type": "string", "enum": ["workflow","gate","reference","text","generator"] }
+                      "kind": { "type": "string", "enum": ["workflow","reference","text","generator"] }
                     }
-                  }
-                }
-              }
-            }
-            """)),
-        new(
-            "apeiform_instantiate_workflow_template",
-            "Instantiate a complete modular workflow template on the canvas with non-overlapping layout, a linked Manifest, production stages, confirmation gates (all pending), and edges. Presets: modular_full (7 stages + G1/G2/G3/G4/G6/G7 + Manifest) or modular_mini (Reference -> Concept -> Manifest -> G4 gate).",
-            "L1",
-            Schema("""
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "canvasId": { "type": "string" },
-                "preset": { "type": "string", "enum": ["modular_full","modular_mini"] },
-                "manifestName": { "type": "string", "maxLength": 160 },
-                "manifestId": { "type": "string" },
-                "titlePrefix": { "type": "string", "maxLength": 80 },
-                "gridUnitMeters": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 }
-              }
-            }
-            """)),
-        new(
-            "apeiform_manifest_write_item",
-            "Create or update an A/B/M item in a project Manifest. Modifying an already confirmed item requires a user permission card AND automatically transitions the item to pendingApproval (review) until a human confirms it in desktop UI.",
-            "L1",
-            Schema("""
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["action","manifestId","item"],
-              "properties": {
-                "canvasId": { "type": "string" },
-                "action": { "type": "string", "enum": ["create","update"] },
-                "manifestId": { "type": "string" },
-                "itemId": { "type": "string" },
-                "expectedRevision": { "type": "integer", "minimum": 0 },
-                "changeNote": { "type": "string", "maxLength": 800 },
-                "item": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["name","category"],
-                  "properties": {
-                    "code": { "type": "string" },
-                    "name": { "type": "string", "maxLength": 160 },
-                    "category": { "type": "string", "enum": ["A","B","M"] },
-                    "subCategory": { "type": "string" },
-                    "dimensions": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": ["length","width","height"],
-                      "properties": {
-                        "length": { "type": "number", "exclusiveMinimum": 0 },
-                        "width": { "type": "number", "exclusiveMinimum": 0 },
-                        "height": { "type": "number", "exclusiveMinimum": 0 },
-                        "unit": { "type": "string", "enum": ["m","cm","mm"] }
-                      }
-                    },
-                    "pivot": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "properties": {
-                        "convention": { "type": "string", "enum": ["bottom_center","bottom_left_back","center","origin","custom"] },
-                        "offset": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
-                      }
-                    },
-                    "materialSlots": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["slotName"],
-                        "properties": {
-                          "slotName": { "type": "string" },
-                          "mode": { "type": "string", "enum": ["tileable","trim_sheet","unique"] },
-                          "linkedCode": { "type": ["string","null"] },
-                          "uvScaleMeters": { "type": ["number","null"] }
-                        }
-                      }
-                    },
-                    "source": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "properties": {
-                        "route": { "type": "string", "enum": ["local_library","online","cc0","custom_modeling","image_to_3d"] },
-                        "originNote": { "type": ["string","null"] },
-                        "licenseType": { "type": ["string","null"] },
-                        "author": { "type": ["string","null"] },
-                        "licenseUrl": { "type": ["string","null"] },
-                        "sourceUrl": { "type": ["string","null"] }
-                      }
-                    },
-                    "status": { "type": "string", "enum": ["planned","concept","orthographic","generating","modeling","review","approved","assembled","exported"] },
-                    "dependsOnCodes": { "type": "array", "items": { "type": "string" } },
-                    "fileRefs": { "type": "array", "items": { "type": "string" } },
-                    "notes": { "type": ["string","null"] }
                   }
                 }
               }
@@ -1248,7 +1048,6 @@ public static class McpToolCatalog
               "properties": {
                 "canvasId": { "type": "string" },
                 "manifestId": { "type": ["string","null"] },
-                "stageNodeId": { "type": ["string","null"] },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
               }
             }
@@ -1265,7 +1064,8 @@ public static class McpToolCatalog
               "properties": {
                 "canvasId": { "type": "string" },
                 "manifestId": { "type": "string" },
-                "stageNodeId": { "type": ["string","null"] },
+                "agentNodeId": { "type": ["string","null"], "description": "Optional Agent canvas node. When present, the generated model node is created and linked from this Agent node in the same undoable turn." },
+                "resultTitle": { "type": ["string","null"], "maxLength": 100 },
                 "itemId": { "type": ["string","null"] },
                 "itemCode": { "type": ["string","null"], "maxLength": 16 },
                 "templateType": { "type": "string", "enum": ["wall_segment","arch_wall","pillar","steps","window_wall","box_block"] },
@@ -1297,6 +1097,87 @@ public static class McpToolCatalog
                 "overwriteExisting": { "type": "boolean" },
                 "renderPreview": { "type": "boolean" },
                 "writeBackManifest": { "type": "boolean" }
+              }
+            }
+            """)),
+        new(
+            "apeiform_blender_assemble_models",
+            "Assemble multiple existing project model assets in isolated headless Blender using per-part position/rotation/scale transforms, preserve imported hierarchy, export GLB/FBX, render a preview, import the result into the project asset library, and optionally create and connect a model result node with AgentResult to an Agent node.",
+            "L1",
+            Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["parts"],
+              "properties": {
+                "canvasId": { "type": "string" },
+                "agentNodeId": { "type": ["string","null"] },
+                "agentRunId": { "type": ["string","null"] },
+                "parts": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["assetId","position","rotationDeg","scale"],
+                    "properties": {
+                      "assetId": { "type": "string" },
+                      "position": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                      "rotationDeg": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                      "scale": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number", "exclusiveMinimum": 0 } }
+                    }
+                  }
+                },
+                "referenceNote": { "type": ["string","null"], "maxLength": 2000 },
+                "exportFormat": { "type": "string", "enum": ["glb","fbx"] },
+                "blendRelativePath": { "type": ["string","null"] },
+                "exportRelativePath": { "type": ["string","null"] },
+                "overwriteExisting": { "type": "boolean" },
+                "renderPreview": { "type": "boolean" },
+                "resultTitle": { "type": ["string","null"], "maxLength": 100 }
+              }
+            }
+            """)),
+        new(
+            "apeiform_blender_apply_materials",
+            "Create PBR material textures through the configured image generation provider when textureAssets are omitted (at least baseColor; normal/roughness optional), import texture assets, bind them to a source model in isolated headless Blender, export GLB/FBX, render a preview, import the result into the project asset library, create texture image nodes plus a model result node with AgentResult, and connect them to an Agent node.",
+            "L2",
+            Schema("""
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sourceModelAssetId","prompt"],
+              "properties": {
+                "canvasId": { "type": "string" },
+                "agentNodeId": { "type": ["string","null"] },
+                "agentRunId": { "type": ["string","null"] },
+                "sourceModelAssetId": { "type": "string" },
+                "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+                "providerId": { "type": ["string","null"] },
+                "modelId": { "type": ["string","null"], "maxLength": 160 },
+                "textureKinds": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "enum": ["baseColor","normal","roughness"] } },
+                "referenceAssetIds": { "type": "array", "maxItems": 8, "items": { "type": "string" } },
+                "textureAssets": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind","assetId"],
+                    "properties": {
+                      "kind": { "type": "string", "enum": ["baseColor","normal","roughness"] },
+                      "assetId": { "type": "string" }
+                    }
+                  }
+                },
+                "exportFormat": { "type": "string", "enum": ["glb","fbx"] },
+                "blendRelativePath": { "type": ["string","null"] },
+                "exportRelativePath": { "type": ["string","null"] },
+                "overwriteExisting": { "type": "boolean" },
+                "renderPreview": { "type": "boolean" },
+                "resultTitle": { "type": ["string","null"], "maxLength": 100 }
               }
             }
             """)),

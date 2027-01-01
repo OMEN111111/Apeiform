@@ -104,6 +104,7 @@
   --node-cat-stage: #7AA2FF;
   --node-cat-gate: #E6B055;
   --node-cat-dcc: #DC9264;
+  --node-cat-agent: #7AA2FF;
 
   --manifest-cat-a: #7AA2FF;
   --manifest-cat-a-bg: rgba(91, 138, 245, 0.14);
@@ -1283,12 +1284,229 @@ input[type="range"]:disabled {
 .canvas-node-card[data-kind="manifest"] { --node-cat: var(--node-cat-manifest); }
 .canvas-node-card[data-kind="stage"] { --node-cat: var(--node-cat-stage); }
 .canvas-node-card[data-kind="gate"] { --node-cat: var(--node-cat-gate); }
+.canvas-node-card[data-kind="agent"] { --node-cat: var(--node-cat-agent); }
 .canvas-node-card[data-kind="dcc-task"],
 .canvas-node-card[data-kind="assembly"] { --node-cat: var(--node-cat-dcc); }
 .canvas-node-card[data-workflow-status="completed"],
 .canvas-node-card[data-workflow-status="approved"] { border-color: var(--success-border); }
 .canvas-node-card[data-workflow-status="blocked"],
 .canvas-node-card[data-workflow-status="rejected"] { border-color: var(--error-border); }
+
+.agent-node-body,
+.agent-result-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.agent-node-body[hidden],
+.agent-result-fields[hidden],
+.legacy-node-note[hidden] {
+  display: none;
+}
+
+.agent-node-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.agent-node-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.agent-node-progress[hidden] {
+  display: none;
+}
+
+.agent-node-progress progress {
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: var(--bg-3);
+  accent-color: var(--accent);
+}
+
+.agent-node-progress progress::-webkit-progress-bar {
+  background: var(--bg-3);
+  border-radius: var(--radius-full);
+}
+
+.agent-node-progress progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--radius-full);
+}
+
+.agent-node-progress progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: var(--radius-full);
+}
+
+.agent-node-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
+  background: var(--bg-3);
+  font-size: 12px;
+}
+
+.agent-node-status[data-status="running"] {
+  color: var(--info-text);
+  border-color: var(--info-border);
+  background: var(--info-bg);
+}
+
+.agent-node-status[data-status="succeeded"] {
+  color: var(--success-text);
+  border-color: var(--success-border);
+  background: var(--success-bg);
+}
+
+.agent-node-status[data-status="failed"],
+.agent-node-status[data-status="cancelled"] {
+  color: var(--error-text);
+  border-color: var(--error-border);
+  background: var(--error-bg);
+}
+
+.agent-node-summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-result-fields {
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+}
+
+.agent-result-fields img {
+  width: 100%;
+  max-height: 132px;
+  object-fit: contain;
+  border-radius: var(--radius-xs);
+  background: var(--bg-media);
+}
+
+.agent-result-metrics {
+  line-height: 1.4;
+}
+
+.agent-result-path {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.legacy-node-note {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-xs);
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  line-height: 1.4;
+}
+
+.settings-group {
+  margin: 12px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+}
+
+.settings-group > summary,
+.settings-provider-inline > summary {
+  cursor: pointer;
+  padding: 12px 14px;
+  color: var(--text-primary);
+  font-weight: 600;
+  list-style-position: inside;
+}
+
+.settings-group[open] > summary,
+.settings-provider-inline[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-group > summary:focus-visible,
+.settings-provider-inline > summary:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+}
+
+.settings-group > :not(summary),
+.settings-provider-inline > :not(summary) {
+  padding: 12px 14px;
+}
+
+.settings-provider-inline-host,
+.settings-component-confirm-host {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-provider-inline-host > * {
+  min-width: 0;
+}
+
+.settings-component-confirm-host[hidden] {
+  display: none;
+}
+
+.settings-component-confirm-host {
+  padding: 14px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+}
+
+.settings-provider-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: 8px 0;
+  min-width: 0;
+}
+
+.settings-provider-info {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-provider-info .channel-entry {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.settings-provider-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 0 0 auto;
+}
 .canvas-node-card[data-workflow-status="in_progress"] { border-color: var(--accent-border); }
 .canvas-node-card[data-workflow-status="awaiting_review"] { border-color: var(--warning-border); }
 .canvas-node-card[data-kind="group"] {
@@ -4891,8 +5109,9 @@ label.checkbox-field input[type="checkbox"], .checkbox-field input[type="checkbo
   border-top: var(--border-width) solid var(--border-subtle);
 }
 .settings-ch-remove-btn {
-  margin-left: auto;
   color: var(--error-text);
+  border-color: var(--error-border);
+  background: var(--bg-2);
 }
 .settings-ch-remove-btn:hover:not(:disabled) {
   background: var(--error-bg);
@@ -5393,7 +5612,7 @@ label.checkbox-field input[type="checkbox"], .checkbox-field input[type="checkbo
 }
 
 /* ==========================================================================
- * v0.6.8 Blender 5.2 Modeling Node Panel & Settings Section
+ * v0.6.9 Blender 5.2 Modeling Node Panel & Settings Section
  * Strictly uses Design System v21 tokens — zero hardcoded colors.
  * ========================================================================== */
 .blender-stage-panel {

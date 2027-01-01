@@ -553,6 +553,408 @@ result = inspect()
 print(MARKER + json.dumps(result, ensure_ascii=False))
 """;
 
+    public const string AssemblyScript = """
+import bpy
+import hashlib
+import json
+import math
+import os
+import sys
+from mathutils import Vector
+
+MARKER = "__APEIFORM_BLENDER_JSON__"
+
+def file_sha256(path):
+    if not path or not os.path.exists(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def read_config():
+    argv = sys.argv
+    idx = argv.index("--")
+    with open(argv[idx + 1], "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+def clear_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.unit_settings.system = 'METRIC'
+    scene.unit_settings.scale_length = 1.0
+
+def import_source(spec):
+    path = spec["path"]
+    name = str(spec.get("name") or os.path.splitext(os.path.basename(path))[0])
+    before = set(bpy.data.objects)
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".glb", ".gltf"):
+        bpy.ops.import_scene.gltf(filepath=path)
+    elif ext == ".fbx":
+        bpy.ops.import_scene.fbx(filepath=path)
+    else:
+        raise RuntimeError(f"Unsupported source model format: {ext}")
+    new_objects = [obj for obj in bpy.data.objects if obj not in before]
+    if not new_objects:
+        raise RuntimeError(f"Source model contains no importable objects: {path}")
+    root = bpy.data.objects.new(f"{name}_ROOT", None)
+    bpy.context.scene.collection.objects.link(root)
+    for obj in new_objects:
+        if obj.parent is None:
+            obj.parent = root
+    loc = spec.get("position") or [0.0, 0.0, 0.0]
+    rot = spec.get("rotationDeg") or [0.0, 0.0, 0.0]
+    scale = spec.get("scale") or [1.0, 1.0, 1.0]
+    root.location = Vector((float(loc[0]), float(loc[1]), float(loc[2])))
+    root.rotation_euler = (math.radians(float(rot[0])), math.radians(float(rot[1])), math.radians(float(rot[2])))
+    root.scale = (float(scale[0]), float(scale[1]), float(scale[2]))
+    return root, new_objects
+
+def bbox_for(objects):
+    meshes = [obj for obj in objects if obj.type == 'MESH' and obj.data is not None]
+    if not meshes:
+        raise RuntimeError("Assembly produced no mesh objects.")
+    corners = []
+    for obj in meshes:
+        for corner in obj.bound_box:
+            corners.append(obj.matrix_world @ Vector(corner))
+    bmin = [min(v.x for v in corners), min(v.y for v in corners), min(v.z for v in corners)]
+    bmax = [max(v.x for v in corners), max(v.y for v in corners), max(v.z for v in corners)]
+    return bmin, bmax, meshes
+
+def setup_preview(objects, preview_path):
+    bmin, bmax, _ = bbox_for(objects)
+    center = Vector(((bmin[0] + bmax[0]) * 0.5, (bmin[1] + bmax[1]) * 0.5, (bmin[2] + bmax[2]) * 0.5))
+    diag = max((Vector(bmax) - Vector(bmin)).length, 0.5)
+    scene = bpy.context.scene
+    world = bpy.data.worlds.new("ApeiformAssemblyWorld")
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg is not None:
+        bg.inputs["Color"].default_value = (0.06, 0.065, 0.08, 1.0)
+        bg.inputs["Strength"].default_value = 0.8
+    def add_light(name, loc, energy, color, size):
+        data = bpy.data.lights.new(name=name, type='AREA')
+        data.energy = energy
+        data.color = color
+        data.size = size
+        obj = bpy.data.objects.new(name=name, object_data=data)
+        scene.collection.objects.link(obj)
+        obj.location = loc
+        obj.rotation_euler = (center - obj.location).to_track_quat('-Z', 'Y').to_euler()
+        return obj
+    lights = [
+        add_light("KeyLight", center + Vector((diag * 1.4, -diag * 1.6, diag * 1.4)), 240.0 * diag, (1.0, 0.96, 0.92), diag * 0.8),
+        add_light("FillLight", center + Vector((-diag * 1.5, -diag * 1.0, diag * 0.8)), 90.0 * diag, (0.78, 0.86, 1.0), diag),
+        add_light("RimLight", center + Vector((-diag * 0.6, diag * 1.6, diag * 1.1)), 120.0 * diag, (0.85, 0.92, 1.0), diag * 0.6),
+    ]
+    bpy.ops.mesh.primitive_plane_add(size=diag * 6.0, location=(center.x, center.y, bmin[2] - 0.002))
+    ground = bpy.context.active_object
+    ground.name = "_ApeiformAssemblyGround"
+    ground_mat = bpy.data.materials.new("_ApeiformAssemblyGroundMat")
+    ground_mat.use_nodes = True
+    ground_bsdf = ground_mat.node_tree.nodes.get("Principled BSDF")
+    if ground_bsdf is not None:
+        ground_bsdf.inputs["Base Color"].default_value = (0.09, 0.10, 0.12, 1.0)
+        ground_bsdf.inputs["Roughness"].default_value = 0.85
+    ground.data.materials.append(ground_mat)
+    camera_data = bpy.data.cameras.new("AssemblyPreviewCamera")
+    camera_data.lens = 42.0
+    camera = bpy.data.objects.new("AssemblyPreviewCamera", camera_data)
+    scene.collection.objects.link(camera)
+    dist = diag * 1.45
+    camera.location = center + Vector((dist * 0.72, -dist * 0.92, dist * 0.48))
+    camera.rotation_euler = (center - camera.location).to_track_quat('-Z', 'Y').to_euler()
+    scene.camera = camera
+    scene.render.resolution_x = 640
+    scene.render.resolution_y = 480
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.filepath = preview_path
+    try:
+        scene.render.engine = 'BLENDER_EEVEE'
+        bpy.ops.render.render(write_still=True)
+    except Exception:
+        scene.render.engine = 'BLENDER_WORKBENCH'
+        bpy.ops.render.render(write_still=True)
+    for helper in [*lights, ground, camera]:
+        bpy.data.objects.remove(helper, do_unlink=True)
+
+def main():
+    cfg = read_config()
+    clear_scene()
+    all_objects = []
+    source_roots = []
+    for spec in cfg.get("sources") or []:
+        root, objects = import_source(spec)
+        source_roots.append(root)
+        all_objects.extend(objects)
+    if not all_objects:
+        raise RuntimeError("At least one source model is required.")
+    bpy.context.view_layer.update()
+    bmin, bmax, meshes = bbox_for(all_objects)
+    measured = [round(bmax[i] - bmin[i], 5) for i in range(3)]
+    tri_count = 0
+    for obj in meshes:
+        obj.data.calc_loop_triangles()
+        tri_count += len(obj.data.loop_triangles)
+    export_path = cfg["exportPath"]
+    blend_path = cfg["blendPath"]
+    preview_path = cfg.get("previewPath")
+    export_format = str(cfg.get("exportFormat") or "glb").lower()
+    os.makedirs(os.path.dirname(export_path), exist_ok=True)
+    os.makedirs(os.path.dirname(blend_path), exist_ok=True)
+    bpy.ops.object.select_all(action='DESELECT')
+    for obj in all_objects + source_roots:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    if export_format == "fbx":
+        bpy.ops.export_scene.fbx(filepath=export_path, use_selection=True, apply_unit_scale=True)
+    else:
+        bpy.ops.export_scene.gltf(filepath=export_path, export_format='GLB', use_selection=True, export_materials='EXPORT')
+    preview_written = False
+    if preview_path:
+        os.makedirs(os.path.dirname(preview_path), exist_ok=True)
+        setup_preview(all_objects, preview_path)
+        preview_written = os.path.exists(preview_path) and os.path.getsize(preview_path) > 0
+    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+    print(MARKER + json.dumps({
+        "ok": True,
+        "taskId": str(cfg.get("taskId") or ""),
+        "sourceCount": len(source_roots),
+        "objectCount": len(all_objects),
+        "meshCount": len(meshes),
+        "triangleCount": tri_count,
+        "measuredLength": measured[0],
+        "measuredWidth": measured[1],
+        "measuredHeight": measured[2],
+        "previewWritten": preview_written,
+        "previewSha256": file_sha256(preview_path) if preview_written else None,
+        "exportExists": os.path.exists(export_path),
+        "exportSha256": file_sha256(export_path),
+        "blendExists": os.path.exists(blend_path),
+        "blendSha256": file_sha256(blend_path),
+    }, ensure_ascii=False))
+
+if __name__ == "__main__":
+    main()
+""";
+
+    public const string MaterialBindScript = """
+import bpy
+import hashlib
+import json
+import math
+import os
+import sys
+from mathutils import Vector
+
+MARKER = "__APEIFORM_BLENDER_JSON__"
+
+def file_sha256(path):
+    if not path or not os.path.exists(path):
+        return None
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def read_config():
+    argv = sys.argv
+    idx = argv.index("--")
+    with open(argv[idx + 1], "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+def clear_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.unit_settings.system = 'METRIC'
+    scene.unit_settings.scale_length = 1.0
+
+def import_model(path):
+    before = set(bpy.data.objects)
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".glb", ".gltf"):
+        bpy.ops.import_scene.gltf(filepath=path)
+    elif ext == ".fbx":
+        bpy.ops.import_scene.fbx(filepath=path)
+    else:
+        raise RuntimeError(f"Unsupported source model format: {ext}")
+    objects = [obj for obj in bpy.data.objects if obj not in before]
+    meshes = [obj for obj in objects if obj.type == 'MESH' and obj.data is not None]
+    if not meshes:
+        raise RuntimeError("Source model contains no mesh objects.")
+    return objects, meshes
+
+def load_texture(path, colorspace):
+    image = bpy.data.images.load(path, check_existing=True)
+    image.colorspace_settings.name = colorspace
+    return image
+
+def build_material(textures):
+    material = bpy.data.materials.new("M_Apeiform_PBR")
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    links = material.node_tree.links
+    bsdf = nodes.get("Principled BSDF")
+    if bsdf is None:
+        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+        output = nodes.get("Material Output") or nodes.new("ShaderNodeOutputMaterial")
+        links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+    if textures.get("baseColor"):
+        node = nodes.new("ShaderNodeTexImage")
+        node.name = "Apeiform BaseColor"
+        node.image = load_texture(textures["baseColor"], "sRGB")
+        links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
+    if textures.get("roughness"):
+        node = nodes.new("ShaderNodeTexImage")
+        node.name = "Apeiform Roughness"
+        node.image = load_texture(textures["roughness"], "Non-Color")
+        links.new(node.outputs["Color"], bsdf.inputs["Roughness"])
+    if textures.get("normal"):
+        node = nodes.new("ShaderNodeTexImage")
+        node.name = "Apeiform Normal"
+        node.image = load_texture(textures["normal"], "Non-Color")
+        normal = nodes.new("ShaderNodeNormalMap")
+        links.new(node.outputs["Color"], normal.inputs["Color"])
+        links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
+    return material
+
+def bbox_for(objects):
+    meshes = [obj for obj in objects if obj.type == 'MESH' and obj.data is not None]
+    corners = []
+    for obj in meshes:
+        for corner in obj.bound_box:
+            corners.append(obj.matrix_world @ Vector(corner))
+    bmin = [min(v.x for v in corners), min(v.y for v in corners), min(v.z for v in corners)]
+    bmax = [max(v.x for v in corners), max(v.y for v in corners), max(v.z for v in corners)]
+    return bmin, bmax, meshes
+
+def setup_preview(objects, preview_path):
+    bmin, bmax, _ = bbox_for(objects)
+    center = Vector(((bmin[0] + bmax[0]) * 0.5, (bmin[1] + bmax[1]) * 0.5, (bmin[2] + bmax[2]) * 0.5))
+    diag = max((Vector(bmax) - Vector(bmin)).length, 0.5)
+    scene = bpy.context.scene
+    world = bpy.data.worlds.new("ApeiformMaterialWorld")
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg is not None:
+        bg.inputs["Color"].default_value = (0.06, 0.065, 0.08, 1.0)
+        bg.inputs["Strength"].default_value = 0.8
+    def add_light(name, loc, energy, color, size):
+        data = bpy.data.lights.new(name=name, type='AREA')
+        data.energy = energy
+        data.color = color
+        data.size = size
+        obj = bpy.data.objects.new(name=name, object_data=data)
+        scene.collection.objects.link(obj)
+        obj.location = loc
+        obj.rotation_euler = (center - obj.location).to_track_quat('-Z', 'Y').to_euler()
+        return obj
+    lights = [
+        add_light("KeyLight", center + Vector((diag * 1.4, -diag * 1.6, diag * 1.4)), 240.0 * diag, (1.0, 0.96, 0.92), diag * 0.8),
+        add_light("FillLight", center + Vector((-diag * 1.5, -diag * 1.0, diag * 0.8)), 90.0 * diag, (0.78, 0.86, 1.0), diag),
+        add_light("RimLight", center + Vector((-diag * 0.6, diag * 1.6, diag * 1.1)), 120.0 * diag, (0.85, 0.92, 1.0), diag * 0.6),
+    ]
+    bpy.ops.mesh.primitive_plane_add(size=diag * 6.0, location=(center.x, center.y, bmin[2] - 0.002))
+    ground = bpy.context.active_object
+    ground.name = "_ApeiformMaterialGround"
+    ground_mat = bpy.data.materials.new("_ApeiformMaterialGroundMat")
+    ground_mat.use_nodes = True
+    ground_bsdf = ground_mat.node_tree.nodes.get("Principled BSDF")
+    if ground_bsdf is not None:
+        ground_bsdf.inputs["Base Color"].default_value = (0.09, 0.10, 0.12, 1.0)
+        ground_bsdf.inputs["Roughness"].default_value = 0.85
+    ground.data.materials.append(ground_mat)
+    camera_data = bpy.data.cameras.new("MaterialPreviewCamera")
+    camera_data.lens = 42.0
+    camera = bpy.data.objects.new("MaterialPreviewCamera", camera_data)
+    scene.collection.objects.link(camera)
+    dist = diag * 1.45
+    camera.location = center + Vector((dist * 0.72, -dist * 0.92, dist * 0.48))
+    camera.rotation_euler = (center - camera.location).to_track_quat('-Z', 'Y').to_euler()
+    scene.camera = camera
+    scene.render.resolution_x = 640
+    scene.render.resolution_y = 480
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.filepath = preview_path
+    try:
+        scene.render.engine = 'BLENDER_EEVEE'
+        bpy.ops.render.render(write_still=True)
+    except Exception:
+        scene.render.engine = 'BLENDER_WORKBENCH'
+        bpy.ops.render.render(write_still=True)
+    for helper in [*lights, ground, camera]:
+        bpy.data.objects.remove(helper, do_unlink=True)
+
+def main():
+    cfg = read_config()
+    clear_scene()
+    objects, meshes = import_model(cfg["modelPath"])
+    textures = cfg.get("textures") or {}
+    if not textures:
+        raise RuntimeError("At least one material texture is required.")
+    material = build_material(textures)
+    for obj in meshes:
+        obj.data.materials.clear()
+        obj.data.materials.append(material)
+        for polygon in obj.data.polygons:
+            polygon.material_index = 0
+    bpy.context.view_layer.update()
+    bmin, bmax, _ = bbox_for(objects)
+    measured = [round(bmax[i] - bmin[i], 5) for i in range(3)]
+    tri_count = 0
+    for obj in meshes:
+        obj.data.calc_loop_triangles()
+        tri_count += len(obj.data.loop_triangles)
+    export_path = cfg["exportPath"]
+    blend_path = cfg["blendPath"]
+    preview_path = cfg.get("previewPath")
+    export_format = str(cfg.get("exportFormat") or "glb").lower()
+    os.makedirs(os.path.dirname(export_path), exist_ok=True)
+    os.makedirs(os.path.dirname(blend_path), exist_ok=True)
+    bpy.ops.object.select_all(action='DESELECT')
+    for obj in objects:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    if export_format == "fbx":
+        bpy.ops.export_scene.fbx(filepath=export_path, use_selection=True, apply_unit_scale=True)
+    else:
+        bpy.ops.export_scene.gltf(filepath=export_path, export_format='GLB', use_selection=True, export_materials='EXPORT')
+    preview_written = False
+    if preview_path:
+        os.makedirs(os.path.dirname(preview_path), exist_ok=True)
+        setup_preview(objects, preview_path)
+        preview_written = os.path.exists(preview_path) and os.path.getsize(preview_path) > 0
+    bpy.ops.wm.save_as_mainfile(filepath=blend_path)
+    print(MARKER + json.dumps({
+        "ok": True,
+        "taskId": str(cfg.get("taskId") or ""),
+        "meshCount": len(meshes),
+        "triangleCount": tri_count,
+        "materialName": material.name,
+        "textureKinds": sorted(textures.keys()),
+        "measuredLength": measured[0],
+        "measuredWidth": measured[1],
+        "measuredHeight": measured[2],
+        "previewWritten": preview_written,
+        "previewSha256": file_sha256(preview_path) if preview_written else None,
+        "exportExists": os.path.exists(export_path),
+        "exportSha256": file_sha256(export_path),
+        "blendExists": os.path.exists(blend_path),
+        "blendSha256": file_sha256(blend_path),
+    }, ensure_ascii=False))
+
+if __name__ == "__main__":
+    main()
+""";
+
     public const string ControlledPythonRunnerScript = """
 import bpy
 import io

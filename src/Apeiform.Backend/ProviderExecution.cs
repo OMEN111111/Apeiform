@@ -18,6 +18,8 @@ internal sealed class ProviderExecution(string dataDirectory, ProviderRegistry r
         if (settings.Channel != "provider" || settings.ProviderId is not Guid accountId)
             throw new BackendException("invalid-task-settings", "Select an available channel for this generator.");
         var profile = registry.Require(accountId).Profile;
+        if (profile.Enabled != true)
+            throw new BackendException("provider-disabled", "This generation channel is disabled. Enable it in Settings before running.");
         if (profile.Category != settings.Category)
             throw new BackendException("provider-media-mismatch", "This account is configured for another media type.");
         var model = SelectModel(profile, settings.Model);

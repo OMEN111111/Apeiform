@@ -540,6 +540,11 @@ internal sealed partial class GenerationScheduler
             throw Error("invalid-task-settings", "Choose a generator and a supported output quantity.");
         if (settings.Channel == "provider")
         {
+            if (settings.ProviderId is not Guid providerId)
+                throw Error("invalid-task-settings", "Select an available generation channel.");
+            ProviderAccount account = providers.Require(providerId);
+            if (account.Profile.Enabled != true)
+                throw Error("provider-disabled", "This generation channel is disabled. Enable it in Settings before running.");
             var frozen = providerExecution.Freeze(settings);
             if (inputs is not null)
             {

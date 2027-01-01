@@ -1,5 +1,23 @@
 # 更新日志
 
+## v0.6.9
+
+- **节点体系简化**：画布添加菜单只保留文本、图片、图片生成器、多视图、多视图生成器、三维生成器、模型、视频、视频生成器、Agent、分组 11 个用户语言入口；移除 `stage`（生产阶段）、`gate`（人工确认门）、`manifest`（资产清单）节点和“一键创建模板”的 UI 创建路径，旧节点禁止复制/粘贴生成新实例。
+- **新增 Agent 节点**：节点内提供任务类型（Blender 建模 / 模块组装 / 材质制作 / 自由任务）、任务说明、本地 Agent 渠道与模型选择、运行/停止、状态进度和结果摘要；输入来自连入或选中的图片/多视图/模型/文本源节点，运行后自动新建并连接现有图片/模型/视频/文本结果节点，源节点不被修改；重跑保留旧结果节点。
+- **Blender 建模改由 Agent 节点触发**：通过现有会话渠道适配器和 Apeiform MCP 调用 `apeiform_blender_model_item`，内部自动创建并维护隐藏的 Manifest 数据条目（仅保存模板参数、尺寸、导出与预览引用，不再作为画布节点展示）；模型结果节点显示预览图、导出路径与实测尺寸，继续复用 Blender 5.2 参数化模板、隔离执行、备份、审计、权限卡与回合撤销。
+- **MCP 目录同步收紧**：停用并移除 `apeiform_list_stages_and_gates`、`apeiform_manifest_list`、`apeiform_manifest_get`、`apeiform_instantiate_workflow_template`、`apeiform_manifest_write_item` 的可达入口；`apeiform_create_nodes` 不再允许 `stage` / `gate` / `manifest`，新边不再允许 `gate`；Blender 建模工具新增 `agentNodeId` 用于在同一回合内新建并连接模型结果节点，保留 L1/L2 覆盖与 L3 任意 Python 权限卡边界。
+- **旧项目兼容策略**：不迁移、不删除旧项目中的 `stage` / `gate` / `manifest` 节点及其字段；打开时以“旧版节点（只读）”展示，隐藏创建/审批/清单编辑入口，原数据完整保留。Manifest 后端表和审计继续保留，作为 Blender 建模内部参数与结果存储。
+- **模块组装/材质制作真实工具链**：新增 `apeiform_blender_assemble_models` 与 `apeiform_blender_apply_materials`。组装在隔离无头 Blender 中导入多个源模型、保留层级并施加每件位置/旋转/缩放、导出 GLB/FBX、渲染预览、入库并新建 `AgentResult` 模型节点；材质复用现有图片生成渠道生成 PBR 贴图（或接收已有贴图资产），贴图入库后创建图片节点组，再经 Blender Principled BSDF 真实绑定、导出、入库并新建模型节点。无渠道/生成失败/Blender 失败均诚实报错，不伪造节点；覆盖已有目标升 L2 权限卡。
+- **设置中心扁平化**：五分类内容均使用展开/折叠分组；生成渠道/API 的列表、添加、编辑、删除、启停直接在“生成渠道 / API”面板内联完成；本地 Agent 渠道与 Blender 组件同样内联管理，移除生成渠道和组件确认的二级对话框（保留原生确认与文件选择器）。
+- **生成渠道启停与实机修复**：`ProviderProfile` 新增 `Enabled`（旧配置缺省迁移为启用），列表提供内联编辑/启停/删除，停用渠道拒绝新任务；providers 概览初始化和刷新必渲染，打开生成渠道标签/展开区时刷新，内联区默认展开；组件确认面板按触发表单动态挂载到当前 Tab/分组，Tab 2 与 Tab 5 均立即可见。
+- **Agent 运行可靠性与旧节点只读**：运行前强制保存 Agent 节点、源连线、内部 Manifest 与 `runId`，重跑兜底严格按 `itemId` + 完成时间（建模）或 `runId` + 模板类型（组装/材质）过滤，严禁复用历史导出；停止/取消与项目切换不再跨画布回写；渠道/模型新增“跟随会话面板（默认）”，运行不覆写面板选择。旧 `stage/gate/manifest` 节点右键禁用复制/剪切/重命名、`beginRename` 拦截、MCP `update_node` 拒绝修改，旧 Manifest 卡片和回合摘要移除失效引导与清单术语。
+- **MCP 清理与单次日志**：移除全部停用工具的定义、校验器和 Handler，`list_nodes` 返回 `agent`/`agentResult`，画布概览不再返回 manifests；`blender_model_item` 单次调用只写一条 opLog；并发删除 Agent 节点使用 `FirstOrDefault` 安全处理；版本兜底全部改为 `0.6.9`。
+- **命名与文案**：主菜单、Agent 节点、旧节点降级提示、设置分组和渠道不可用原因统一为用户语言；T3 Code / Antigravity / DSH / OpenCode / Claude Code 按实际能力标注不可用原因，只有支持每会话 MCP 注入且已就绪的渠道可选运行。
+- **返工第 2 轮（前端与通知）**：`providers.available/canRun/localWorkflows` 过滤已停用渠道，设置统计卡即时刷新且不再计入停用渠道；生成器渠道下拉与已注册工作流不再出现停用渠道；概览删除首次提示写入可见 `#provider-list-feedback`，删除按钮取消右推并改为柔和危险次级按钮；编辑/启停按钮改为带边框次级按钮；修复“多视图生成器”命名、Agent 空闲进度条隐藏与原生白色轨道、默认节点标题接入 locale；清理 `apeiform_create_nodes` 旧节点不可达分支，并为组装/材质建结果节点补发 `canvas.saved` 实时事件。
+- **验证**：`dotnet build Apeiform.slnx -c Release` 0 警告 0 错误；`node --check` 全部 Web ES 模块通过；`scripts/verify-v069.ps1 -RunSynthetic` 通过，覆盖 11 项菜单断言、旧项目 `stage/gate/manifest` 节点重开不丢数据、旧 provider 默认启用迁移、Agent 节点持久化、MCP 移除/新增目录断言、设置无二级入口断言；`scripts/verify-v069-blender.ps1 -RunBlenderSynthetic` **真实 Blender 通过**：两个合成 GLB 实际组装导出入库并建 Agent 连线模型节点，三张合成贴图实际绑定 Principled BSDF、导出、入库并建贴图节点组+模型节点。实机 `REAL` 截图均为整窗 `1270×810` 存 `Design_Docs/ui-0.6.9/`，旧 `SYNTHETIC` 与失败截图已删除。
+- **真实冒烟（总预算 4/2，已用 4/4，第 4 回合通过）**：前两次独立 harness 回合因未启动后台服务/旧 Debug MCP 失败；第 3 个回合因内部条码 `MYCN...` 非法失败（已修为 `A####`）。返工第 2 轮协调者追加第 4 个受控回合，先在真实应用中完成零额度预检：后台命名管道存活、`Apeiform.Mcp.exe` initialize/tools/list 返回 0.6.9 工具目录、临时项目图片+文本源节点连入 Agent 节点、渠道固定 Codex `gpt-6-luna`、权限模式 Auto-Safe；运行前 `await save()` 生效并生成合法条码 `A4869`。Codex 实际调用 `apeiform_blender_model_item(agentNodeId=...)` → Blender 5.2 导出 `modeling/modules/A4869/A4869.glb` 与预览图 → 自动创建并连接模型结果节点（预览、导出路径、实测 `2×0.4×3.5m` 可见）→ Agent 节点状态“已完成”；`scripts/smoke-v069.ps1 -ConfirmValidation` 输出 `SMOKE_VALIDATION_PASS`（result node `ace02dfe-3449-40da-afc5-75f1808b605d`）。预算超支 2 回合已如实记录，临时项目验完清理。
+- **遗留**：模块组装/材质制作已由本地真实 Blender 合成验证通过，但尚未执行真实 Agent 回合；真实冒烟预算已耗尽，不再追加。
+
 ## v0.6.8
 
 > 终审加固（Kimi 3.1 Pro 终审 3 项恢复日志加固全闭环，**0 新增真实模型回合**，全量零额度合成验证扩充至 **30/30** 通过）：

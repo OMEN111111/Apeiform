@@ -409,8 +409,17 @@ export function formatProviderBalance(balance, profile, text) {
   return `${label} ${sym}${num.toFixed(2)} ${code}`;
 }
 
-export function createProvidersPane({ byId, text, call, openDialog, onChange, onBalanceChange }) {
+export function createProvidersPane({ byId, text, call, onChange, onBalanceChange }) {
+  const providerDialog = byId('providers-inline-template');
+  const inlineHost = byId('settings-providers-inline-host');
+  if (providerDialog && inlineHost) {
+    const source = providerDialog.content ?? providerDialog;
+    const moved = [...source.children].filter((child) => !child.matches('.channel-header'));
+    inlineHost.replaceChildren(...moved);
+    providerDialog.remove();
+  }
   let profiles = [], editing, pending = false, discovered = [], confirmingDelete = false;
+  let pendingDeleteId = null;
   let workflows = [], workflowId = null;
   let category = 'image', method = null, nameAuto = false;
   const balanceCache = new Map();
@@ -481,6 +490,9 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
   function renderProfiles() {
     const rows = profiles.filter((profile) => profile.category === category).map((profile) => {
       const item = document.createElement('li');
+      item.className = 'settings-provider-row';
+      const info = document.createElement('div');
+      info.className = 'settings-provider-info';
       const button = document.createElement('button');
       const title = document.createElement('strong');
       const description = document.createElement('span');
@@ -492,11 +504,69 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
         profile.kind === 'comfy-v2' ? 'comfyCloudTrial' : 'apiKeyChannel');
       button.append(title, description);
       button.addEventListener('click', () => showEditor(profile.kind === 'comfyui' ? 'comfy' : 'api', profile.id));
-      item.append(button);
+      info.append(button);
+      if (profile.enabled === false) {
+        const badge = document.createElement('span');
+        badge.className = 'agent-status-pill';
+        badge.dataset.status = 'muted';
+        badge.textContent = text('providerDisabledBadge');
+        info.append(badge);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'settings-provider-actions';
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'secondary settings-sm-btn';
+      edit.textContent = text('editNode');
+      edit.addEventListener('click', () => showEditor(profile.kind === 'comfyui' ? 'comfy' : 'api', profile.id));
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'secondary settings-sm-btn';
+      toggle.textContent = profile.enabled === false ? text('settingsChEnableToggle') : text('providerDisableBtn');
+      toggle.addEventListener('click', () => void toggleProvider(profile));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'secondary settings-sm-btn settings-ch-remove-btn';
+      remove.textContent = text('removeProvider');
+      remove.addEventListener('click', () => {
+        if (pendingDeleteId === profile.id) {
+          pendingDeleteId = null;
+          void deleteProvider(profile);
+          return;
+        }
+        pendingDeleteId = profile.id;
+        remove.textContent = text('confirmRemoveProvider');
+        const listFeedback = get('list-feedback');
+        listFeedback.textContent = text('deleteProviderHint');
+        listFeedback.hidden = false;
+      });
+      actions.append(edit, toggle, remove);
+      item.append(info, actions);
       return item;
     });
     get('list').replaceChildren(...rows);
     get('empty').hidden = !!rows.length;
+  }
+
+  async function toggleProvider(profile) {
+    await io(async () => {
+      await call('providers.save', {
+        profile: { ...profile, enabled: profile.enabled === false },
+        credential: null,
+        clearCredential: false,
+      });
+      await refresh();
+      showOverview(text(profile.enabled === false ? 'providerEnabledNotice' : 'providerDisabledNotice')
+        .replace('{name}', profile.name));
+    });
+  }
+
+  async function deleteProvider(profile) {
+    await io(async () => {
+      await call('providers.delete', { id: profile.id });
+      await refresh();
+      showOverview(text('providerDeleted'));
+    });
   }
 
   function showMethods(visible) {
@@ -1101,7 +1171,11 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
     if (!current.bindingVersion) current.bindingVersion = bindings.length ? 1 : 2;
   }
 
-  async function refresh() { profiles = await call('providers.list'); onChange?.(); }
+  async function refresh() {
+    profiles = await call('providers.list');
+    onChange?.();
+    if (get('overview') && !get('overview').hidden) renderProfiles();
+  }
 
   for (const tab of categories) tab.addEventListener('click', () => {
     if (pending || category === tab.dataset.channelCategory) return;
@@ -1366,7 +1440,8 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
     const header = val('header').trim() || (entered && method === 'api' ? 'Authorization' : null);
     const profile = { id: editing?.id ?? empty, revision: editing?.revision ?? empty,
       name: val('name').trim(), kind, category, endpoint: val('url').trim(),
-      header, hasCredential: editing?.hasCredential ?? false, models, api, managed };
+      header, hasCredential: editing?.hasCredential ?? false, models, api, managed,
+      enabled: editing?.enabled ?? true };
     const bearer = kind === 'comfy-v2' || (method === 'api' && header?.toLowerCase() === 'authorization');
     const credential = entered && bearer && !/^(Bearer|Basic|Token)\s+/i.test(entered) ? `Bearer ${entered}` : entered || null;
     return { profile, credential, clearCredential: get('clear-secret').checked };
@@ -1394,6 +1469,12 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
       feedback(text('providerSaved'));
     });
   });
+
+  byId('settings-providers-inline')?.addEventListener('toggle', (event) => {
+    if (event.target.open) void refresh().catch((error) => feedback(error.message || text('genericError'), true));
+  });
+
+  void refresh().catch((error) => feedback(error.message || text('genericError'), true));
 
   get('discover-models').addEventListener('click', () => void io(async () => {
     if (!val('url').trim()) throw new Error(text('discoverNeedsUrl'));
@@ -1448,8 +1529,6 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
     showOverview(text('providerDeleted'));
     get('add').focus();
   }));
-  byId('providers-dialog').addEventListener('close', () => { get('credential').value = ''; });
-
   return {
     refresh: async () => {
       balanceCache.clear();
@@ -1457,15 +1536,20 @@ export function createProvidersPane({ byId, text, call, openDialog, onChange, on
     },
     getBalanceState,
     ensureBalance,
-    canRun: (binding) => !binding || profiles.some((profile) => profile.id === binding.id && profile.revision === binding.revision),
-    available: (category) => profiles.filter((profile) => profile.category === category),
-    localWorkflows: () => profiles.filter((profile) => profile.kind === 'comfyui')
+    canRun: (binding) => !binding || profiles.some((profile) => profile.enabled !== false && profile.id === binding.id && profile.revision === binding.revision),
+    available: (category) => profiles.filter((profile) => profile.category === category && profile.enabled !== false),
+    localWorkflows: () => profiles.filter((profile) => profile.enabled !== false && profile.kind === 'comfyui')
       .flatMap((profile) => profile.models.map((model) => ({ profile, model }))),
     open: async () => {
       await refresh();
       category = 'image';
       showOverview();
-      openDialog('providers-dialog');
+      const details = byId('settings-providers-inline');
+      if (details) {
+        details.open = true;
+        details.scrollIntoView({ block: 'nearest' });
+      }
+      get('credential').value = '';
     },
   };
 }

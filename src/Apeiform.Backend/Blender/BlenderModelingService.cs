@@ -120,6 +120,7 @@ public sealed partial class BlenderModelingService : IDisposable
     private const int RecoveryJournalSchemaVersion = 1;
     private readonly AgentChannelRegistryStore? _registry;
     private readonly AgentSessionManager? _agents;
+    private readonly GenerationScheduler? _generation;
     private readonly string _dataDirectory;
     private readonly SemaphoreSlim _blenderGate = new(1, 1);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _recoveryLocks = new(StringComparer.OrdinalIgnoreCase);
@@ -161,11 +162,24 @@ public sealed partial class BlenderModelingService : IDisposable
         new("box_block", "灰盒体块 (Box Block)", "精确尺寸的模块化体块占位或基础几何件。", ["bevelWidth"]),
     ];
 
-    public BlenderModelingService(string dataDirectory, AgentChannelRegistryStore? sharedRegistry = null, AgentSessionManager? sharedAgents = null)
+    public BlenderModelingService(
+        string dataDirectory,
+        AgentChannelRegistryStore? sharedRegistry = null,
+        AgentSessionManager? sharedAgents = null)
+        : this(dataDirectory, sharedRegistry, sharedAgents, generation: null)
+    {
+    }
+
+    internal BlenderModelingService(
+        string dataDirectory,
+        AgentChannelRegistryStore? sharedRegistry,
+        AgentSessionManager? sharedAgents,
+        GenerationScheduler? generation)
     {
         _dataDirectory = Path.GetFullPath(dataDirectory);
         _registry = sharedRegistry;
         _agents = sharedAgents;
+        _generation = generation;
     }
 
     private Task<T> WithProjectAsync<T>(string manifestPath, Func<ProjectStore, T> action, CancellationToken ct)
@@ -1942,6 +1956,520 @@ public sealed partial class BlenderModelingService : IDisposable
         finally
         {
             _blenderGate.Release();
+        }
+    }
+
+    private static (string BlendRel, string ExportRel, string? PreviewRel) ComputeAgentArtifactPaths(
+        string taskKind,
+        Guid taskId,
+        string exportFormat,
+        bool renderPreview)
+    {
+        string folder = taskKind == "assembly" ? "assemblies" : "materials";
+        string prefix = $"modeling/agent-tasks/{folder}/{taskId:N}";
+        return (
+            $"{prefix}/model.blend",
+            $"{prefix}/model.{exportFormat}",
+            renderPreview ? $"{prefix}/preview.png" : null);
+    }
+
+    private static void ValidateAgentTransform(double[] values, string label, bool positive = false)
+    {
+        if (values is not { Length: 3 } || values.Any(value => !double.IsFinite(value)) ||
+            values.Any(value => Math.Abs(value) > 1_000_000) ||
+            (positive && values.Any(value => value <= 0.0001 || value > 1000)))
+        {
+            throw new BackendException("blender_invalid_transform", $"{label} 必须是三个有限数值。");
+        }
+    }
+
+    private static (string BlendRel, string ExportRel, string? PreviewRel, bool TargetExists) PrepareAgentArtifactTargets(
+        ProjectStore store,
+        string taskKind,
+        Guid taskId,
+        string exportFormat,
+        string? blendArg,
+        string? exportArg,
+        bool renderPreview,
+        bool overwriteExisting)
+    {
+        (string defBlend, string defExport, string? defPreview) = ComputeAgentArtifactPaths(taskKind, taskId, exportFormat, renderPreview);
+        string blendRel = store.ValidateRelativeProjectFilePath(string.IsNullOrWhiteSpace(blendArg) ? defBlend : blendArg);
+        string exportRel = store.ValidateRelativeProjectFilePath(string.IsNullOrWhiteSpace(exportArg) ? defExport : exportArg);
+        if (!blendRel.EndsWith(".blend", StringComparison.OrdinalIgnoreCase))
+            throw new BackendException("blender_invalid_path", "Blender 源文件必须以 .blend 结尾。");
+        if (!exportRel.EndsWith("." + exportFormat, StringComparison.OrdinalIgnoreCase))
+            throw new BackendException("blender_invalid_path", $"导出文件扩展名必须与导出格式 .{exportFormat} 匹配。");
+        string? previewRel = renderPreview ? store.ValidateRelativeProjectFilePath(defPreview!) : null;
+        bool exists = new[] { blendRel, exportRel, previewRel }
+            .Where(path => path is not null)
+            .Any(path => File.Exists(store.ResolveValidatedRelativeProjectFilePath(path!)));
+        if (exists && !overwriteExisting)
+        {
+            throw new BackendException(
+                "blender_overwrite_confirmation_required",
+                "目标模型文件已存在，覆盖已有资产需要显式确认（overwriteExisting=true）并经权限卡确认。");
+        }
+        return (blendRel, exportRel, previewRel, exists);
+    }
+
+    private static void PromoteAgentArtifacts(
+        ProjectStore store,
+        Guid taskId,
+        IEnumerable<(string StagedAbs, string FinalRel)> files)
+    {
+        var promoted = new List<(string FinalAbs, string? BackupRel)>();
+        try
+        {
+            foreach ((string stagedAbs, string finalRel) in files)
+            {
+                string finalAbs = store.ResolveValidatedRelativeProjectFilePath(finalRel);
+                string? backupRel = File.Exists(finalAbs)
+                    ? BackupFileCreateNew(store, finalRel, taskId).BackupRelPath
+                    : null;
+                AtomicPromoteFile(stagedAbs, finalAbs);
+                promoted.Add((finalAbs, backupRel));
+            }
+        }
+        catch
+        {
+            foreach ((string finalAbs, string? backupRel) in promoted.AsEnumerable().Reverse())
+            {
+                try
+                {
+                    if (backupRel is not null)
+                        File.Copy(store.ResolveValidatedRelativeProjectFilePath(backupRel), finalAbs, overwrite: true);
+                    else if (File.Exists(finalAbs))
+                        File.Delete(finalAbs);
+                }
+                catch
+                {
+                }
+            }
+            throw;
+        }
+    }
+
+    private static AssetSnapshot RequireAssetSnapshot(ProjectSnapshot snapshot, Guid assetId, string? requiredKind, string label)
+    {
+        AssetSnapshot asset = snapshot.Assets.FirstOrDefault(item => item.AssetId == assetId)
+            ?? throw new BackendException("blender_asset_missing", $"{label}不存在：{assetId:D}。");
+        if (asset.Missing)
+            throw new BackendException("blender_asset_missing", $"{label}文件缺失：{asset.Name}。");
+        if (requiredKind is not null && !string.Equals(asset.Kind, requiredKind, StringComparison.OrdinalIgnoreCase))
+            throw new BackendException("blender_asset_kind_mismatch", $"{label}必须是 {requiredKind} 资产。");
+        return asset;
+    }
+
+    public async Task<BlenderRunAssemblyResult> RunAssemblyAsync(
+        BlenderRunAssemblyRequest request,
+        string actorSource,
+        Action<string, string, Guid?>? onProjectEvent = null,
+        CancellationToken ct = default)
+    {
+        if (request.Parts is not { Length: >= 2 and <= 32 })
+            throw new BackendException("blender_assembly_parts", "模块组装需要 2 到 32 个源模型。");
+        foreach (BlenderAssemblyPart part in request.Parts)
+        {
+            if (part.AssetId == Guid.Empty)
+                throw new BackendException("blender_assembly_parts", "每个组装源都必须指定模型资产。");
+            ValidateAgentTransform(part.Position, "位置");
+            ValidateAgentTransform(part.RotationDeg, "旋转");
+            ValidateAgentTransform(part.Scale, "缩放", positive: true);
+        }
+        string exportFormat = string.IsNullOrWhiteSpace(request.ExportFormat) ? "glb" : request.ExportFormat.Trim().ToLowerInvariant();
+        if (!BlenderModelingCatalog.IsValidExportFormat(exportFormat))
+            throw new BackendException("blender_invalid_format", "导出格式仅支持 glb 或 fbx。");
+        BlenderStatusInfo status = await DetectStatusAsync(ct).ConfigureAwait(false);
+        if (!status.Installed || string.IsNullOrWhiteSpace(status.ExecutablePath))
+            throw new BackendException("blender_not_installed", "未检测到本机 Blender 5.2。");
+
+        string manifestPath = Path.GetFullPath(request.ManifestPath.Trim());
+        await RecoverPendingJournalsAsync(manifestPath, ct).ConfigureAwait(false);
+        string cleanActor = string.Equals(actorSource, "agent", StringComparison.OrdinalIgnoreCase) ? "agent" : "ui";
+        Guid taskId = Guid.NewGuid();
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        string itemCode = request.AgentRunId is Guid runId && runId != Guid.Empty ? runId.ToString("N") : taskId.ToString("N");
+        string itemName = string.IsNullOrWhiteSpace(request.ResultTitle) ? "模块组装" : request.ResultTitle.Trim();
+        string blendRel = string.Empty, exportRel = string.Empty;
+        string? previewRel = null;
+        bool targetExists = false;
+        string stagingDir = Path.Combine(_dataDirectory, "blender-temp", $"agent-assembly-{taskId:N}");
+        string stagedBlend = Path.Combine(stagingDir, "model.blend");
+        string stagedExport = Path.Combine(stagingDir, $"model.{exportFormat}");
+        string? stagedPreview = request.RenderPreview ? Path.Combine(stagingDir, "preview.png") : null;
+        var parametersJson = JsonSerializer.Serialize(new
+        {
+            parts = request.Parts,
+            referenceNote = request.ReferenceNote,
+            agentRunId = request.AgentRunId,
+        }, Json);
+
+        await WithProjectAsync(manifestPath, store =>
+        {
+            ProjectSnapshot snapshot = store.GetSnapshot();
+            if (!snapshot.Canvases.Any(canvas => canvas.CanvasId == request.CanvasId))
+                throw new BackendException("blender_canvas_missing", "组装目标画布不存在。");
+            foreach (BlenderAssemblyPart part in request.Parts)
+                RequireAssetSnapshot(snapshot, part.AssetId, "model", "组装源模型");
+            (blendRel, exportRel, previewRel, targetExists) = PrepareAgentArtifactTargets(
+                store, "assembly", taskId, exportFormat, request.BlendRelativePath, request.ExportRelativePath,
+                request.RenderPreview, request.OverwriteExisting);
+            store.SaveBlenderModelingTask(new BlenderModelingTaskRecord(
+                TaskId: taskId,
+                CanvasId: request.CanvasId,
+                StageNodeId: null,
+                ManifestId: null,
+                ManifestItemId: null,
+                ItemCode: itemCode,
+                ItemName: itemName,
+                TemplateType: "assembly",
+                ParametersJson: parametersJson,
+                Status: "running",
+                ExecutionBackend: "blender_headless_assembly",
+                BlendRelativePath: blendRel,
+                BackupRelativePath: null,
+                BackupSha256: null,
+                ExportRelativePath: exportRel,
+                ExportFormat: exportFormat,
+                PreviewRelativePath: previewRel,
+                ExportedAssetId: null,
+                PreviewAssetId: null,
+                MeasuredLength: null,
+                MeasuredWidth: null,
+                MeasuredHeight: null,
+                MeasuredPivot: null,
+                TriangleCount: null,
+                MaterialSlots: [],
+                DimensionsWithinTolerance: false,
+                PivotVerified: false,
+                ErrorCode: null,
+                ErrorMessage: null,
+                ActorSource: cleanActor,
+                CreatedAt: startedAt,
+                UpdatedAt: startedAt));
+            return true;
+        }, ct).ConfigureAwait(false);
+
+        try
+        {
+            Directory.CreateDirectory(stagingDir);
+            var sources = new List<object>();
+            await WithProjectAsync(manifestPath, store =>
+            {
+                ProjectSnapshot snapshot = store.GetSnapshot();
+                foreach (BlenderAssemblyPart part in request.Parts)
+                {
+                    AssetSnapshot asset = RequireAssetSnapshot(snapshot, part.AssetId, "model", "组装源模型");
+                    string relative = store.ValidateRelativeProjectFilePath(asset.RelativePath);
+                    sources.Add(new
+                    {
+                        path = store.ResolveValidatedRelativeProjectFilePath(relative),
+                        name = asset.Name,
+                        position = part.Position,
+                        rotationDeg = part.RotationDeg,
+                        scale = part.Scale,
+                    });
+                }
+                return true;
+            }, ct).ConfigureAwait(false);
+            string configJson = JsonSerializer.Serialize(new
+            {
+                taskId = taskId.ToString("N"),
+                sources,
+                exportPath = stagedExport,
+                blendPath = stagedBlend,
+                previewPath = stagedPreview,
+                exportFormat,
+            }, Json);
+            await _blenderGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                (bool ok, JsonElement? report, string? errorCode, string? errorMessage) =
+                    await RunIsolatedBlenderScriptAsync(status.ExecutablePath!, BlenderTemplateScripts.AssemblyScript, configJson, null, ct).ConfigureAwait(false);
+                bool scriptOk = ok && report is JsonElement r && r.TryGetProperty("ok", out JsonElement okEl) && okEl.ValueKind == JsonValueKind.True;
+                if (!scriptOk)
+                    throw new BackendException(errorCode ?? "blender_assembly_failed", errorMessage ?? "Blender 模块组装失败。");
+                int triangleCount = report!.Value.TryGetProperty("triangleCount", out JsonElement triEl) && triEl.TryGetInt32(out int tri) ? tri : 0;
+                double length = report.Value.TryGetProperty("measuredLength", out JsonElement lEl) ? lEl.GetDouble() : 0;
+                double width = report.Value.TryGetProperty("measuredWidth", out JsonElement wEl) ? wEl.GetDouble() : 0;
+                double height = report.Value.TryGetProperty("measuredHeight", out JsonElement hEl) ? hEl.GetDouble() : 0;
+
+                BlenderRunAssemblyResult result = await WithProjectAsync(manifestPath, store =>
+                {
+                    var files = new List<(string, string)> { (stagedBlend, blendRel), (stagedExport, exportRel) };
+                    if (previewRel is not null && stagedPreview is not null) files.Add((stagedPreview, previewRel));
+                    PromoteAgentArtifacts(store, taskId, files);
+                    AssetSnapshot exported = store.ImportAssetWithMode(store.ResolveValidatedRelativeProjectFilePath(exportRel), "model", "clone");
+                    AssetSnapshot? preview = previewRel is null ? null : store.ImportAssetWithMode(store.ResolveValidatedRelativeProjectFilePath(previewRel), "image", "clone");
+                    var finalTask = new BlenderModelingTaskRecord(
+                        taskId, request.CanvasId, null, null, null, itemCode, itemName, "assembly", parametersJson,
+                        "succeeded", "blender_headless_assembly", blendRel, null, null, exportRel, exportFormat, previewRel,
+                        exported.AssetId, preview?.AssetId, length, width, height, [0, 0, 0], triangleCount, [],
+                        true, true, null, null, cleanActor, startedAt, DateTimeOffset.UtcNow);
+                    store.SaveBlenderModelingTask(finalTask);
+                    store.AppendBlenderModelingAudit(taskId, null, itemCode, "assemble_models", cleanActor, "blender_headless_assembly",
+                        exportRel, null, null, "succeeded", $"组装 {request.Parts.Length} 个源模型并导出 {exportRel}", request.CanvasId);
+                    return new BlenderRunAssemblyResult(finalTask, exported, preview,
+                        $"已组装 {request.Parts.Length} 个源模型，导出 {exportRel}。");
+                }, ct).ConfigureAwait(false);
+                onProjectEvent?.Invoke("canvas.saved", manifestPath, request.CanvasId);
+                return result;
+            }
+            finally
+            {
+                _blenderGate.Release();
+            }
+        }
+        catch (Exception error)
+        {
+            await PersistAgentBlenderFailureAsync(manifestPath, taskId, cleanActor, request.CanvasId, itemCode, itemName,
+                "assembly", parametersJson, blendRel, exportRel, previewRel, exportFormat, "blender_headless_assembly",
+                "assemble_models", error).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    public async Task<BlenderRunMaterialResult> RunMaterialAsync(
+        BlenderRunMaterialRequest request,
+        string actorSource,
+        Action<string, string, Guid?>? onProjectEvent = null,
+        CancellationToken ct = default)
+    {
+        string exportFormat = string.IsNullOrWhiteSpace(request.ExportFormat) ? "glb" : request.ExportFormat.Trim().ToLowerInvariant();
+        if (!BlenderModelingCatalog.IsValidExportFormat(exportFormat))
+            throw new BackendException("blender_invalid_format", "导出格式仅支持 glb 或 fbx。");
+        if (string.IsNullOrWhiteSpace(request.Prompt))
+            throw new BackendException("material_prompt_required", "材质制作需要说明贴图风格或材质要求。");
+        BlenderStatusInfo status = await DetectStatusAsync(ct).ConfigureAwait(false);
+        if (!status.Installed || string.IsNullOrWhiteSpace(status.ExecutablePath))
+            throw new BackendException("blender_not_installed", "未检测到本机 Blender 5.2。");
+
+        string manifestPath = Path.GetFullPath(request.ManifestPath.Trim());
+        await RecoverPendingJournalsAsync(manifestPath, ct).ConfigureAwait(false);
+        string cleanActor = string.Equals(actorSource, "agent", StringComparison.OrdinalIgnoreCase) ? "agent" : "ui";
+        Guid taskId = Guid.NewGuid();
+        DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+        string itemCode = request.AgentRunId is Guid runId && runId != Guid.Empty ? runId.ToString("N") : taskId.ToString("N");
+        string itemName = string.IsNullOrWhiteSpace(request.ResultTitle) ? "材质模型" : request.ResultTitle.Trim();
+        BlenderMaterialTextureInput[] textureInputs;
+        Guid? generatedProviderId = request.ProviderId;
+        string? generatedModelId = request.ModelId;
+
+        if (request.TextureAssets is { Length: > 0 })
+        {
+            textureInputs = request.TextureAssets;
+            if (textureInputs.Any(item => item.AssetId == Guid.Empty ||
+                item.Kind is not ("baseColor" or "normal" or "roughness")))
+                throw new BackendException("material_texture_invalid", "贴图必须指定 baseColor、normal 或 roughness 以及有效资产。");
+            if (!textureInputs.Any(item => item.Kind == "baseColor"))
+                throw new BackendException("material_texture_basecolor_required", "材质制作至少需要一张 baseColor 贴图。");
+        }
+        else
+        {
+            if (_generation is null)
+                throw new BackendException("material_image_provider_missing", "当前后台未启用图片生成服务，无法生成材质贴图。");
+            (Guid providerId, string modelId) = _generation.ResolveImageProvider(request.ProviderId, request.ModelId);
+            generatedProviderId = providerId;
+            generatedModelId = modelId;
+            string[] kinds = (request.TextureKinds is { Length: > 0 } ? request.TextureKinds : ["baseColor"])
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (kinds.Length == 0 || kinds.Any(kind => kind is not ("baseColor" or "normal" or "roughness")))
+                throw new BackendException("material_texture_invalid", "贴图类型仅支持 baseColor、normal、roughness。");
+            var generated = new List<BlenderMaterialTextureInput>();
+            FrozenInput[] inputs = await BuildMaterialGenerationInputsAsync(manifestPath, request).ConfigureAwait(false);
+            foreach (string kind in kinds)
+            {
+                GeneratorSettings settings = new("image", "provider", modelId, 1, "success", providerId, null);
+                string prompt = $"{request.Prompt.Trim()}\n生成用于三维模型的 PBR {kind} 贴图，无缝平铺、无文字、无边框、正面平铺。";
+                GenerationTask generatedTask = await _generation.RunProviderImageTaskAsync(
+                    manifestPath, request.CanvasId, settings,
+                    [new FrozenInput(Guid.NewGuid(), "text", prompt, TextRole: "positive", Slot: "material-texture-prompt"), .. inputs],
+                    ct).ConfigureAwait(false);
+                if (generatedTask.Status != "succeeded" || generatedTask.Outputs.FirstOrDefault()?.AssetId is not Guid textureAssetId)
+                {
+                    throw new BackendException("material_image_generation_failed",
+                        generatedTask.Error ?? "图片生成渠道未返回可用的材质贴图。");
+                }
+                generated.Add(new BlenderMaterialTextureInput(kind, textureAssetId));
+            }
+            textureInputs = [.. generated];
+        }
+
+        string blendRel = string.Empty, exportRel = string.Empty;
+        string? previewRel = null;
+        bool targetExists = false;
+        string stagingDir = Path.Combine(_dataDirectory, "blender-temp", $"agent-material-{taskId:N}");
+        string stagedBlend = Path.Combine(stagingDir, "model.blend");
+        string stagedExport = Path.Combine(stagingDir, $"model.{exportFormat}");
+        string? stagedPreview = request.RenderPreview ? Path.Combine(stagingDir, "preview.png") : null;
+        string parametersJson = JsonSerializer.Serialize(new
+        {
+            textureAssets = textureInputs,
+            providerId = generatedProviderId,
+            modelId = generatedModelId,
+            agentRunId = request.AgentRunId,
+            prompt = request.Prompt,
+        }, Json);
+
+        await WithProjectAsync(manifestPath, store =>
+        {
+            ProjectSnapshot snapshot = store.GetSnapshot();
+            RequireAssetSnapshot(snapshot, request.SourceModelAssetId, "model", "源模型");
+            foreach (BlenderMaterialTextureInput texture in textureInputs)
+                RequireAssetSnapshot(snapshot, texture.AssetId, "image", $"{texture.Kind} 贴图");
+            (blendRel, exportRel, previewRel, targetExists) = PrepareAgentArtifactTargets(
+                store, "material", taskId, exportFormat, request.BlendRelativePath, request.ExportRelativePath,
+                request.RenderPreview, request.OverwriteExisting);
+            store.SaveBlenderModelingTask(new BlenderModelingTaskRecord(
+                taskId, request.CanvasId, null, null, null, itemCode, itemName, "material", parametersJson,
+                "running", "blender_headless_material", blendRel, null, null, exportRel, exportFormat, previewRel,
+                null, null, null, null, null, null, null, [], false, false, null, null, cleanActor, startedAt, startedAt));
+            return true;
+        }, ct).ConfigureAwait(false);
+
+        try
+        {
+            Directory.CreateDirectory(stagingDir);
+            (string modelAbs, Dictionary<string, string> textureMap) = await WithProjectAsync(manifestPath, store =>
+            {
+                ProjectSnapshot snapshot = store.GetSnapshot();
+                AssetSnapshot source = RequireAssetSnapshot(snapshot, request.SourceModelAssetId, "model", "源模型");
+                string sourceAbs = store.ResolveValidatedRelativeProjectFilePath(store.ValidateRelativeProjectFilePath(source.RelativePath));
+                var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (BlenderMaterialTextureInput texture in textureInputs)
+                {
+                    AssetSnapshot asset = RequireAssetSnapshot(snapshot, texture.AssetId, "image", $"{texture.Kind} 贴图");
+                    paths[texture.Kind] = store.ResolveValidatedRelativeProjectFilePath(store.ValidateRelativeProjectFilePath(asset.RelativePath));
+                }
+                return (sourceAbs, paths);
+            }, ct).ConfigureAwait(false);
+            string configJson = JsonSerializer.Serialize(new
+            {
+                taskId = taskId.ToString("N"),
+                modelPath = modelAbs,
+                textures = textureMap,
+                exportPath = stagedExport,
+                blendPath = stagedBlend,
+                previewPath = stagedPreview,
+                exportFormat,
+            }, Json);
+            await _blenderGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                (bool ok, JsonElement? report, string? errorCode, string? errorMessage) =
+                    await RunIsolatedBlenderScriptAsync(status.ExecutablePath!, BlenderTemplateScripts.MaterialBindScript, configJson, null, ct).ConfigureAwait(false);
+                bool scriptOk = ok && report is JsonElement r && r.TryGetProperty("ok", out JsonElement okEl) && okEl.ValueKind == JsonValueKind.True;
+                if (!scriptOk)
+                    throw new BackendException(errorCode ?? "blender_material_failed", errorMessage ?? "Blender 材质绑定失败。");
+                int triangleCount = report!.Value.TryGetProperty("triangleCount", out JsonElement triEl) && triEl.TryGetInt32(out int tri) ? tri : 0;
+                double length = report.Value.TryGetProperty("measuredLength", out JsonElement lEl) ? lEl.GetDouble() : 0;
+                double width = report.Value.TryGetProperty("measuredWidth", out JsonElement wEl) ? wEl.GetDouble() : 0;
+                double height = report.Value.TryGetProperty("measuredHeight", out JsonElement hEl) ? hEl.GetDouble() : 0;
+
+                BlenderRunMaterialResult result = await WithProjectAsync(manifestPath, store =>
+                {
+                    var files = new List<(string, string)> { (stagedBlend, blendRel), (stagedExport, exportRel) };
+                    if (previewRel is not null && stagedPreview is not null) files.Add((stagedPreview, previewRel));
+                    PromoteAgentArtifacts(store, taskId, files);
+                    AssetSnapshot exported = store.ImportAssetWithMode(store.ResolveValidatedRelativeProjectFilePath(exportRel), "model", "clone");
+                    AssetSnapshot? preview = previewRel is null ? null : store.ImportAssetWithMode(store.ResolveValidatedRelativeProjectFilePath(previewRel), "image", "clone");
+                    ProjectSnapshot snapshot = store.GetSnapshot();
+                    AssetSnapshot[] textures = textureInputs
+                        .Select(item => snapshot.Assets.First(asset => asset.AssetId == item.AssetId))
+                        .ToArray();
+                    var finalTask = new BlenderModelingTaskRecord(
+                        taskId, request.CanvasId, null, null, null, itemCode, itemName, "material", parametersJson,
+                        "succeeded", "blender_headless_material", blendRel, null, null, exportRel, exportFormat, previewRel,
+                        exported.AssetId, preview?.AssetId, length, width, height, [0, 0, 0], triangleCount,
+                        textureInputs.Select(item => item.Kind).ToArray(), true, true, null, null, cleanActor, startedAt, DateTimeOffset.UtcNow);
+                    store.SaveBlenderModelingTask(finalTask);
+                    store.AppendBlenderModelingAudit(taskId, null, itemCode, "bind_materials", cleanActor, "blender_headless_material",
+                        exportRel, null, null, "succeeded", $"绑定 {textureInputs.Length} 张贴图并导出 {exportRel}", request.CanvasId);
+                    return new BlenderRunMaterialResult(finalTask, exported, preview, textures,
+                        $"已绑定 {textureInputs.Length} 张贴图并导出 {exportRel}。");
+                }, ct).ConfigureAwait(false);
+                onProjectEvent?.Invoke("canvas.saved", manifestPath, request.CanvasId);
+                return result;
+            }
+            finally
+            {
+                _blenderGate.Release();
+            }
+        }
+        catch (Exception error)
+        {
+            await PersistAgentBlenderFailureAsync(manifestPath, taskId, cleanActor, request.CanvasId, itemCode, itemName,
+                "material", parametersJson, blendRel, exportRel, previewRel, exportFormat, "blender_headless_material",
+                "bind_materials", error).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private async Task<FrozenInput[]> BuildMaterialGenerationInputsAsync(string manifestPath, BlenderRunMaterialRequest request)
+    {
+        return await WithProjectAsync(manifestPath, store =>
+        {
+            ProjectSnapshot snapshot = store.GetSnapshot();
+            var inputs = new List<FrozenInput>();
+            if (request.ReferenceAssetIds is { Length: > 0 })
+            {
+                foreach (Guid assetId in request.ReferenceAssetIds.Distinct())
+                {
+                    AssetSnapshot asset = RequireAssetSnapshot(snapshot, assetId, null, "材质参考图");
+                    inputs.Add(new FrozenInput(Guid.NewGuid(), "asset", AssetId: assetId, AssetHash: asset.Sha256,
+                        AssetKind: asset.Kind, Slot: "material-reference"));
+                }
+            }
+            return inputs.ToArray();
+        }, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task PersistAgentBlenderFailureAsync(
+        string manifestPath,
+        Guid taskId,
+        string actor,
+        Guid canvasId,
+        string itemCode,
+        string itemName,
+        string taskType,
+        string parametersJson,
+        string blendRel,
+        string exportRel,
+        string? previewRel,
+        string exportFormat,
+        string backend,
+        string action,
+        Exception error)
+    {
+        try
+        {
+            await WithProjectAsync(manifestPath, store =>
+            {
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                store.SaveBlenderModelingTask(new BlenderModelingTaskRecord(
+                    taskId, canvasId, null, null, null, itemCode, itemName, taskType, parametersJson,
+                    "failed", backend, string.IsNullOrWhiteSpace(blendRel) ? "(none)" : blendRel, null, null,
+                    exportRel, exportFormat, previewRel, null, null, null, null, null, null, null, [],
+                    false, false, error is BackendException be ? be.Code : "blender_agent_tool_failed",
+                    error.Message, actor, now, now));
+                store.AppendBlenderModelingAudit(taskId, null, itemCode, action, actor, backend,
+                    exportRel, null, null, "failed", error.Message, canvasId);
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
         }
     }
 

@@ -122,6 +122,7 @@ function readCanvasTokens() {
       manifest: v('--node-cat-manifest'),
       stage: v('--node-cat-stage') || v('--node-cat-dcc'),
       gate: v('--node-cat-gate') || v('--warning-text'),
+      agent: v('--node-cat-agent') || v('--accent'),
       'dcc-task': v('--node-cat-dcc'),
       assembly: v('--node-cat-dcc'),
     },
@@ -341,7 +342,7 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
     for (const [node, rect] of visible) {
       const { x, y, width: w, height: h } = rect;
       const rank = selection.get(node.id);
-      const status = node.outputStatus ?? node.taskStatus ?? node.stage?.status ?? node.gate?.status;
+      const status = node.outputStatus ?? node.taskStatus ?? node.agent?.status ?? node.stage?.status ?? node.gate?.status;
       const failed = FAILED_STATES.has(status) || status === 'rejected' || status === 'blocked';
       const warning = WARNING_STATES.has(status) || status === 'awaiting_review' || (node.kind === 'gate' && status === 'pending');
       const running = RUNNING_STATES.has(status) || status === 'in_progress';
@@ -403,7 +404,9 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
         ? text(status ? `status-${status}` : 'node-task-output')
         : node.kind === 'asset' && kind ? text(`kind${kind[0].toUpperCase() + kind.slice(1)}`)
           : text(node.kind === 'generator' ? (node.generator?.providerId ? 'channel' : 'simulation') : `node-${node.kind}`);
-      const title = node.title || asset?.name || (node.kind === 'generator' ? text(node.multiViewGen ? 'generator-multiview' : `generator-${kind}`)
+      const legacyNode = node.kind === 'manifest' || node.kind === 'stage' || node.kind === 'gate';
+      const title = legacyNode ? text('legacyNodeTitle')
+        : node.title || asset?.name || (node.kind === 'generator' ? text(node.multiViewGen ? 'generator-multiview' : `generator-${kind}`)
         : node.kind === 'task-output' ? text(`kind${kind ? kind[0].toUpperCase() + kind.slice(1) : 'Image'}`)
           : text(`node-${node.kind}`));
       const inset = Math.min(12, w * 0.12);

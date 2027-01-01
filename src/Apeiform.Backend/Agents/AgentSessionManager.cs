@@ -1670,7 +1670,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
             {
                 string srcMcp = Path.Combine(dir.FullName, "src", "Apeiform.Mcp", "bin");
                 if (!Directory.Exists(srcMcp)) continue;
-                foreach (string cfg in new[] { "Debug", "Release" })
+                foreach (string cfg in new[] { "Release", "Debug" })
                 {
                     string devExe = Path.Combine(srcMcp, cfg, "net10.0", "Apeiform.Mcp.exe");
                     if (File.Exists(devExe)) return (devExe, []);

@@ -49,7 +49,7 @@ internal sealed class ServiceState : IAsyncDisposable
             : Path.GetFullPath(authorizedAgentProjectPath.Trim());
         _stagingDirectory = Path.Combine(dataDirectory, "asset-staging");
         _generation = new(dataDirectory, _providers, managed, lifetime);
-        _blender = new(dataDirectory, _agents.Registry, _agents);
+        _blender = new(dataDirectory, _agents.Registry, _agents, _generation);
         _mcpExecutor = new McpToolExecutor(_agents, _generation, _blender);
     }
 

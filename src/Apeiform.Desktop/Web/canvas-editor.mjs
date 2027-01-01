@@ -26,7 +26,7 @@ function isCardScrollbar(event) {
   const localY = (event.clientY - rect.top) / (scaleY || 1);
   return (hasVertical && localX >= el.clientWidth) || (hasHorizontal && localY >= el.clientHeight);
 }
-const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], 'keyframe-pair': [260, 176], manifest: [280, 200], stage: [216, 150], gate: [224, 170], group: [180, 90] };
+const minSizes = { text: [160, 100], asset: [140, 110], 'task-output': [140, 110], generator: [180, 130], multiview: [280, 280], 'keyframe-pair': [260, 176], agent: [300, 320], manifest: [280, 200], stage: [216, 150], gate: [224, 170], group: [180, 90] };
 
 export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, text, canEdit, onChange, onSelection, onAdd, onFrame, onContextMenu, onDropAsset, onDropFiles, onAssignMultiViewSlot, onAssignKeyframeSlot }) {
   const renderer = createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, onFrame);
@@ -149,6 +149,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
   function addNode(data, point = worldPoint(center(), graph.viewport)) {
     if (!canEdit()) return;
     const width = data.kind === 'multiview' ? 480
+      : data.kind === 'agent' ? 340
       : data.kind === 'manifest' ? 336
       : data.kind === 'stage' ? 248
       : data.kind === 'gate' ? 256
@@ -156,6 +157,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 316 : data.generator?.category === 'video' ? 336 : 296)
       : data.kind === 'text' ? 256 : 224;
     const height = data.kind === 'multiview' ? 372
+      : data.kind === 'agent' ? 376
       : data.kind === 'manifest' ? 252
       : data.kind === 'stage' ? 186
       : data.kind === 'gate' ? 214
@@ -218,6 +220,8 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       ...(node.manifest ? { manifest: JSON.parse(JSON.stringify(node.manifest)) } : {}),
       ...(node.stage ? { stage: JSON.parse(JSON.stringify(node.stage)) } : {}),
       ...(node.gate ? { gate: JSON.parse(JSON.stringify(node.gate)) } : {}),
+      ...(node.agent ? { agent: JSON.parse(JSON.stringify(node.agent)) } : {}),
+      ...(node.agentResult ? { agentResult: JSON.parse(JSON.stringify(node.agentResult)) } : {}),
     };
     return copy;
   }
@@ -229,6 +233,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
     for (const id of allIds) {
       const node = scene.nodes.get(id);
       if (!node) continue;
+      if (node.kind === 'manifest' || node.kind === 'stage' || node.kind === 'gate') continue;
       if (node.kind === 'task-output' && !node.assetId) continue;
       items.push(node);
     }
@@ -281,6 +286,8 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
         ...(rest.manifest ? { manifest: JSON.parse(JSON.stringify(rest.manifest)) } : {}),
         ...(rest.stage ? { stage: JSON.parse(JSON.stringify(rest.stage)) } : {}),
         ...(rest.gate ? { gate: JSON.parse(JSON.stringify(rest.gate)) } : {}),
+        ...(rest.agent ? { agent: JSON.parse(JSON.stringify(rest.agent)) } : {}),
+        ...(rest.agentResult ? { agentResult: JSON.parse(JSON.stringify(rest.agentResult)) } : {}),
         id: idMap.get(sourceId),
         x: rounded(rest.x + dx),
         y: rounded(rest.y + dy),

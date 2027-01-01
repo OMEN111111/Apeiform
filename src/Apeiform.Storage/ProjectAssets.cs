@@ -374,6 +374,7 @@ public sealed partial class ProjectStore
                 foreach (var node in graph.Nodes)
                 {
                     if (node.Kind == "asset" && node.AssetId == assetId) count++;
+                    if (node.AgentResult?.PreviewAssetId == assetId) count++;
                     if (node.MultiView?.Slots is { } slots)
                         count += slots.Count(s => s?.AssetId == assetId);
                     if (node.Keyframes is { } kf)
@@ -417,6 +418,7 @@ public sealed partial class ProjectStore
                 .ToHashSet();
             bool hasInGraph = doc.Graph?.Nodes.Any(n =>
                 n.AssetId == assetId ||
+                n.AgentResult?.PreviewAssetId == assetId ||
                 n.MultiView?.Slots?.Any(s => s?.AssetId == assetId) == true ||
                 n.Keyframes?.FirstAssetId == assetId ||
                 n.Keyframes?.LastAssetId == assetId ||
@@ -433,6 +435,13 @@ public sealed partial class ProjectStore
                 if (node.Kind == "asset" && node.AssetId == assetId) continue;
                 if (node.Kind == "task-output" && matchingOutputs.Contains(node.Id)) continue;
                 var nextNode = node;
+                if (node.AgentResult?.PreviewAssetId == assetId)
+                {
+                    nextNode = nextNode with
+                    {
+                        AgentResult = nextNode.AgentResult! with { PreviewAssetId = null },
+                    };
+                }
                 if (node.Kind == "multiview" && node.MultiView is { } mv)
                 {
                     var nextSlots = mv.Slots.Where(s => s?.AssetId != assetId).ToArray();

@@ -70,13 +70,10 @@ function inferToolRisk(toolName, title) {
   const name = String(toolName ?? '').trim();
   if (name === 'apeiform_blender_execute_python') return 'L3';
   if (name === 'apeiform_delete_nodes') return 'L2';
-  if (name === 'apeiform_manifest_write_item' && String(title ?? '').includes('已确认')) return 'L2';
   if (name === 'apeiform_blender_model_item' && (String(title ?? '').includes('覆盖') || String(title ?? '').includes('已确认'))) return 'L2';
   if (
     name.startsWith('apeiform_get_')
     || name.startsWith('apeiform_list_')
-    || name === 'apeiform_manifest_list'
-    || name === 'apeiform_manifest_get'
     || name === 'apeiform_blender_status'
     || name === 'apeiform_blender_inspect_blend'
     || name === 'apeiform_blender_list_tasks'
@@ -952,11 +949,13 @@ export function createAgentPane({
 
   // ---- Turn Execution, Event Polling & Cancellation ----
 
-  async function sendPrompt(overridePrompt = null) {
+  async function sendPrompt(overridePrompt = null, options = {}) {
     const project = getProject();
     if (!project?.manifestPath || sending) return;
 
-    const provider = getSelectedProvider();
+    const provider = options.channelId
+      ? channels.find((item) => item.id === options.channelId) ?? null
+      : getSelectedProvider();
     if (!isChannelRunnable(provider)) {
       showNotice?.(provider?.warnings?.[0] || text('agentCannotRunChannel'), 'warning');
       return;
@@ -971,8 +970,8 @@ export function createAgentPane({
       if (!session) return;
     }
 
-    const attachedContextJson = overridePrompt === null ? serializeAttachedContext(attachedNodes) : null;
-    const modelOverride = modelSelect.disabled ? null : (modelSelect.value || null);
+    const attachedContextJson = overridePrompt === null && !options.channelId ? serializeAttachedContext(attachedNodes) : null;
+    const modelOverride = options.modelId ?? (modelSelect.disabled ? null : (modelSelect.value || null));
     const channelOverride = provider.id;
 
     sending = true;
@@ -1053,8 +1052,10 @@ export function createAgentPane({
       renderPermissions();
       updateEntryBadges();
       startPolling(session.sessionId);
+      return { sessionId: session.sessionId, turnId: res.turnId };
     } catch (err) {
       showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+      return null;
     } finally {
       sending = false;
       renderComposerState();
@@ -2201,6 +2202,52 @@ export function createAgentPane({
     if (!open) setOpen(true);
   }
 
+  async function runNodeTask({ channelId, modelId = '', prompt, title = '' }) {
+    const project = getProject();
+    const channel = channels.find((item) => item.id === channelId);
+    if (!project?.manifestPath || !channel || !isChannelRunnable(channel) || !channel.supportsMcpInjection) return null;
+    const resolvedModelId = modelId || channel.defaultModelId || channel.models?.find((item) => item.isDefault)?.modelId || channel.models?.[0]?.modelId || '';
+    try {
+      const created = await call('agents.sessions.create', {
+        manifestPath: project.manifestPath,
+        channelId,
+        title: title || `${channel.displayName} · Agent 节点`,
+        canvasId: getCanvasId?.() || null,
+        modelId: resolvedModelId,
+        permissionMode: permModeSelect.value || 'ask',
+      });
+      sessions = [created, ...sessions];
+      activeSessionId = created.sessionId;
+      messages = [];
+      lastSequenceBySession.set(created.sessionId, 0);
+      renderSessionControls();
+      renderMessages();
+      renderPermissions();
+      renderComposerState();
+      setOpen(true);
+      return await sendPrompt(prompt, { channelId, modelId: resolvedModelId });
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+      return null;
+    }
+  }
+
+  async function stopNodeTask(sessionId, turnId = null) {
+    const project = getProject();
+    if (!project?.manifestPath || !sessionId) return false;
+    try {
+      await call('agents.sessions.cancel', {
+        manifestPath: project.manifestPath,
+        sessionId,
+        turnId,
+      });
+      return true;
+    } catch (err) {
+      showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
+      return false;
+    }
+  }
+
   return {
     isOpen: () => open,
     setOpen,
@@ -2208,6 +2255,12 @@ export function createAgentPane({
     applyWidth,
     refreshProviders: refreshChannels,
     setChannels: applyChannelsList,
+    getChannels: () => channels,
+    getCurrentChannelId: () => selectedChannelId,
+    getCurrentModelId: () => selectedModelId,
+    getCurrentPermissionMode: () => permModeSelect.value || 'ask',
+    runNodeTask,
+    stopNodeTask,
     attachManifestItems,
     onProjectChanged: () => {
       attachedNodes = [];
