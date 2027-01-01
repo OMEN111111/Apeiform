@@ -207,6 +207,8 @@ export function createNodeEditor({
     const agentInstructions = field('agent-instructions'), agentRunBtn = field('agent-run-btn');
     const agentStopBtn = field('agent-stop-btn'), agentProgressWrap = field('agent-progress-wrap'), agentProgress = field('agent-progress');
     const agentProgressText = field('agent-progress-text'), agentSummary = field('agent-summary');
+    const agentBatchHint = field('agent-batch-hint'), agentBatchList = field('agent-batch-list');
+    const agentBatchSummary = field('agent-batch-summary'), agentBatchItems = field('agent-batch-items');
     const agentError = field('agent-error');
     const agentResultFields = field('agent-result-fields'), agentResultPreview = field('agent-result-preview');
     const agentResultMetrics = field('agent-result-metrics'), agentResultPath = field('agent-result-path');
@@ -714,6 +716,45 @@ export function createNodeEditor({
       if (agentInstructions && composing !== agentInstructions && agentInstructions.value !== task.instructions) {
         agentInstructions.value = task.instructions;
       }
+      const batchMode = task.taskType === 'blender_model_batch';
+      const batchItems = Array.isArray(task.batchItems) ? task.batchItems : [];
+      if (agentBatchHint) agentBatchHint.hidden = !batchMode;
+      if (agentBatchList) {
+        agentBatchList.hidden = !batchMode || batchItems.length === 0;
+        if (!agentBatchList.hidden) {
+          const succeeded = batchItems.filter((item) => item.status === 'succeeded').length;
+          if (agentBatchSummary) agentBatchSummary.textContent = `${succeeded}/${batchItems.length}`;
+          const signature = JSON.stringify(batchItems.map((item) => [
+            item.code, item.name, item.status, item.attempts, item.exportRelativePath, item.error,
+          ]));
+          if (agentBatchItems && agentBatchItems.dataset.signature !== signature) {
+            agentBatchItems.dataset.signature = signature;
+            const rows = batchItems.map((item) => {
+              const row = document.createElement('div');
+              row.className = 'agent-batch-row';
+              row.dataset.status = item.status;
+              row.setAttribute('role', 'listitem');
+              row.title = item.exportRelativePath || item.error || '';
+              const code = document.createElement('span');
+              code.className = 'agent-batch-code';
+              code.textContent = item.code;
+              const name = document.createElement('span');
+              name.className = 'agent-batch-name';
+              name.textContent = item.name;
+              const state = document.createElement('span');
+              state.className = 'agent-batch-state';
+              const statusKey = `agentBatch${item.status.charAt(0).toUpperCase()}${item.status.slice(1)}`;
+              state.textContent = text(statusKey);
+              const attempts = document.createElement('span');
+              attempts.className = 'agent-batch-attempts';
+              attempts.textContent = item.attempts > 0 ? text('agentBatchAttempts').replace('{count}', String(item.attempts)) : '';
+              row.append(code, name, state, attempts);
+              return row;
+            });
+            agentBatchItems.replaceChildren(...rows);
+          }
+        }
+      }
 
       const channels = getAgentChannels?.() ?? [];
       const currentChannelId = getCurrentAgentChannel?.() ?? '';
@@ -818,7 +859,11 @@ export function createNodeEditor({
       const result = node.agentResult;
       if (!result) return;
       const preview = result.previewAssetId ? assetMap.get(result.previewAssetId) : null;
-      const previewUrl = preview && !preview.missing ? buildMediaUrl(preview.assetId, preview.sha256) : null;
+      const resultAsset = node.assetId ? assetMap.get(node.assetId) : null;
+      const hasModelViewport = !!resultAsset && !resultAsset.missing && resultAsset.kind === 'model';
+      const previewUrl = preview && !preview.missing && !hasModelViewport
+        ? buildMediaUrl(preview.assetId, preview.sha256)
+        : null;
       if (agentResultPreview) {
         agentResultPreview.hidden = !previewUrl;
         if (previewUrl) agentResultPreview.src = previewUrl;
@@ -835,8 +880,13 @@ export function createNodeEditor({
         ].filter(Boolean).join(' · ');
       }
       if (agentResultPath) {
-        agentResultPath.textContent = result.exportRelativePath || '';
-        agentResultPath.hidden = !result.exportRelativePath;
+        const exportLines = [];
+        if (result.glbRelativePath) exportLines.push(`GLB · ${result.glbRelativePath}`);
+        else if (result.exportRelativePath) exportLines.push(`GLB · ${result.exportRelativePath}`);
+        if (result.fbxRelativePath) exportLines.push(`FBX · ${result.fbxRelativePath}`);
+        if (result.blendRelativePath) exportLines.push(`BLEND · ${result.blendRelativePath}`);
+        agentResultPath.textContent = exportLines.join('\n');
+        agentResultPath.hidden = !exportLines.length;
       }
       if (agentResultSummary) {
         agentResultSummary.textContent = result.summary || '';
@@ -860,7 +910,11 @@ export function createNodeEditor({
       if (kind.textContent !== caption) kind.textContent = caption;
       card.setAttribute('aria-label', caption);
       if (!renaming && title.value.trim() !== (node.title ?? '')) title.value = node.title ?? '';
-      title.placeholder = info?.name || caption;
+      const outputKind = mediaKind ?? 'image';
+      const defaultTitle = node.kind === 'task-output'
+        ? `${text(`kind${outputKind[0].toUpperCase()}${outputKind.slice(1)}`)}${node.outputIndex != null ? ` ${node.outputIndex + 1}` : ''}`
+        : info?.name || caption;
+      title.placeholder = defaultTitle;
       updateTitleDisplay();
       let mvFilled = 0;
       if (multiviewNode) mvFilled = syncMultiViewNode(node, assetMap);
@@ -1678,7 +1732,14 @@ export function createNodeEditor({
         const latest = getNode(id) ?? current;
         if (!latest) return;
         const task = normalizeAgentTaskData(latest.agent);
-        updateNode(id, { agent: { ...task, taskType: agentTaskType.value } });
+        updateNode(id, {
+          agent: {
+            ...task,
+            taskType: agentTaskType.value,
+            batchItems: agentTaskType.value === 'blender_model_batch' ? task.batchItems : null,
+          },
+          height: Math.max(latest.height, 600),
+        });
       });
       agentChannel?.addEventListener('change', () => {
         const latest = getNode(id) ?? current;

@@ -362,8 +362,10 @@
                 <div class="node-field-pair">
                   <label><span data-i18n="agentTaskType"></span><select data-node-control="agent-task-type">
                     <option value="blender_model" data-i18n="agentTask_blender_model"></option>
+                    <option value="blender_model_batch" data-i18n="agentTask_blender_model_batch"></option>
                     <option value="assembly" data-i18n="agentTask_assembly"></option>
                     <option value="material" data-i18n="agentTask_material"></option>
+                    <option value="acceptance" data-i18n="agentTask_acceptance"></option>
                     <option value="free" data-i18n="agentTask_free"></option>
                   </select></label>
                   <div class="field"><span data-i18n="agentStatus"></span><span data-node-control="agent-status" class="agent-node-status" role="status" aria-live="polite"></span></div>
@@ -373,6 +375,14 @@
                   <label><span data-i18n="model"></span><select data-node-control="agent-model"></select></label>
                 </div>
                 <label><span data-i18n="agentInstructions"></span><textarea data-node-control="agent-instructions" rows="3" maxlength="4000" data-placeholder="agentInstructionsPlaceholder"></textarea></label>
+                <p data-node-control="agent-batch-hint" class="subtle" data-i18n="agentBatchHint" hidden></p>
+                <div data-node-control="agent-batch-list" class="agent-batch" hidden>
+                  <div class="agent-batch-head">
+                    <span data-i18n="agentBatchQueue"></span>
+                    <span data-node-control="agent-batch-summary" class="subtle"></span>
+                  </div>
+                  <div data-node-control="agent-batch-items" class="agent-batch-items" role="list"></div>
+                </div>
                 <div class="agent-node-actions">
                   <button type="button" class="primary" data-node-control="agent-run-btn" data-i18n="agentRunTask"></button>
                   <button type="button" class="danger" data-node-control="agent-stop-btn" data-i18n="agentStopTask" hidden></button>
@@ -917,7 +927,7 @@
         <section class="settings-pane" data-settings-pane="about" hidden>
           <div class="settings-pane-head settings-pane-head-row">
             <div>
-              <h3 id="settings-about-version">Apeiform v0.6.9</h3>
+              <h3 id="settings-about-version">Apeiform v0.7.0</h3>
               <p class="subtle" data-i18n="settingsAboutDesc"></p>
             </div>
             <button id="settings-components-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Apeiform.Backend.Agents;
 using Apeiform.Backend.Blender;
 using Apeiform.Contracts;
@@ -111,8 +112,10 @@ public sealed class McpToolExecutor
                 "apeiform_blender_inspect_blend" => await HandleBlenderInspectAsync(grant, args, ct).ConfigureAwait(false),
                 "apeiform_blender_list_tasks" => await HandleBlenderListTasksAsync(grant, session, args, ct).ConfigureAwait(false),
                 "apeiform_blender_model_item" => await HandleBlenderModelItemAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
+                "apeiform_blender_model_items" => await HandleBlenderModelItemsAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
                 "apeiform_blender_assemble_models" => await HandleBlenderAssembleModelsAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
                 "apeiform_blender_apply_materials" => await HandleBlenderApplyMaterialsAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
+                "apeiform_blender_acceptance_export" => await HandleBlenderAcceptanceExportAsync(grant, session, mode, turnId, callId, redactedArgs, args, onProjectEvent, ct).ConfigureAwait(false),
                 "apeiform_blender_execute_python" => await HandleBlenderExecutePythonAsync(grant, session, mode, turnId, callId, redactedArgs, args, ct).ConfigureAwait(false),
                 _ => McpFailure("mcp_unknown_tool", $"未知工具：{request.ToolName}"),
             };
@@ -805,7 +808,8 @@ public sealed class McpToolExecutor
 
     private async Task<McpToolCallResponse> HandleBlenderModelItemAsync(
         McpSessionGrant grant, AgentSession session, string mode, Guid turnId, string callId,
-        string redactedArgs, JsonElement args, Action<string, string, Guid?>? onProjectEvent, CancellationToken ct)
+        string redactedArgs, JsonElement args, Action<string, string, Guid?>? onProjectEvent, CancellationToken ct,
+        bool emitResult = true, bool emitEvents = true)
     {
         BlenderModelingService blender = RequireBlenderService();
         Guid manifestId = Guid.Parse(args.GetProperty("manifestId").GetString()!);
@@ -884,7 +888,8 @@ public sealed class McpToolExecutor
                 : $"Blender 参数化建模 {targetItem.Code}「{targetItem.Name}」({templateType} → {exportRel})";
 
         (bool allowed, string decision, string? denyCode, string? denyMsg) = await AuthorizeMutationAsync(
-            grant, mode, turnId, callId, "apeiform_blender_model_item", risk, label, redactedArgs, args, ct).ConfigureAwait(false);
+            grant, mode, turnId, callId, "apeiform_blender_model_item", risk, label, redactedArgs, args, ct,
+            emitEvents).ConfigureAwait(false);
         if (!allowed)
             return McpFailure(denyCode!, denyMsg!);
 
@@ -933,13 +938,22 @@ public sealed class McpToolExecutor
                 if (agentNode is null)
                     return (canvas, [], 0, false);
                 Guid resultNodeId = Guid.NewGuid();
+                int priorResultCount = graph.Nodes.Count(candidate =>
+                    candidate.AgentResult is not null &&
+                    (graph.Edges ?? []).Any(edge => edge.From == aidNode && edge.To == candidate.Id));
+                (double resultX, double resultY) = FindFreeNodePosition(
+                    graph.Nodes,
+                    agentNode.X + agentNode.Width + 72,
+                    agentNode.Y + priorResultCount * 384,
+                    260,
+                    360);
                 var resultNode = new CanvasNode(
                     resultNodeId,
                     "asset",
-                    agentNode.X + agentNode.Width + 72,
-                    agentNode.Y,
+                    resultX,
+                    resultY,
                     260,
-                    220,
+                    360,
                     Title: string.IsNullOrWhiteSpace(resultTitle) ? $"{agentNode.Title ?? "Agent"} · 模型" : resultTitle!.Trim(),
                     AssetId: exportedAsset.AssetId,
                     AgentResult: new AgentResultData(
@@ -995,8 +1009,210 @@ public sealed class McpToolExecutor
             result.UpdatedManifestItem is not null ? 1 : 0,
             addedNodeIds.Length > 0 ? $"{result.Summary}；已新建并连接模型节点。" : result.Summary,
             updatedCanvas?.Revision);
-        EmitToolResult(grant, turnId, callId, "apeiform_blender_model_item", "completed", redactedArgs, JsonSerializer.Serialize(result, Json), mutation);
+        if (emitResult)
+            EmitToolResult(grant, turnId, callId, "apeiform_blender_model_item", "completed", redactedArgs, JsonSerializer.Serialize(result, Json), mutation);
         return McpSuccess(result, mutation);
+    }
+
+    private async Task<McpToolCallResponse> HandleBlenderModelItemsAsync(
+        McpSessionGrant grant, AgentSession session, string mode, Guid turnId, string callId,
+        string redactedArgs, JsonElement args, Action<string, string, Guid?>? onProjectEvent, CancellationToken ct)
+    {
+        Guid manifestId = Guid.Parse(args.GetProperty("manifestId").GetString()!);
+        Guid? agentNodeId = TryGuid(args, "agentNodeId");
+        string exportFormat = (TryString(args, "exportFormat") ?? "glb").Trim().ToLowerInvariant();
+        bool overwriteRequested = TryBool(args, "overwriteExisting") == true;
+        bool renderPreview = TryBool(args, "renderPreview") ?? true;
+        bool writeBackManifest = TryBool(args, "writeBackManifest") ?? true;
+        bool retryFailed = TryBool(args, "retryFailed") ?? true;
+        JsonElement items = args.GetProperty("items");
+        Guid boundCanvasId = await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+        {
+            ProjectSnapshot snap = store.GetSnapshot();
+            CanvasSnapshot canvas = ResolveBoundCanvas(snap, args, grant, session);
+            store.RequireManifestOwnedByCanvas(manifestId, canvas.CanvasId);
+            return canvas.CanvasId;
+        }, ct).ConfigureAwait(false);
+        if (mode == AgentPermissionModes.Plan)
+        {
+            const string planMessage = "Plan 模式为只读规划模式，批量建模不会入队或写入画布/Manifest。";
+            EmitToolResult(grant, turnId, callId, "apeiform_blender_model_items", "denied", redactedArgs,
+                JsonSerializer.Serialize(new { denied = true, reason = planMessage }, Json));
+            await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+                store.AppendAgentCanvasOpLog(grant.SessionId, turnId, boundCanvasId, "apeiform_blender_model_items",
+                    "L1", "policy_deny", "[Plan只读拦截] 批量 Blender 建模", redactedArgs), ct).ConfigureAwait(false);
+            return McpFailure("mcp_plan_readonly", planMessage);
+        }
+        Dictionary<Guid, string> manifestNames = await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+        {
+            ManifestDocument? document = store.GetManifest(manifestId);
+            return document is null
+                ? new Dictionary<Guid, string>()
+                : document.Items.ToDictionary(item => item.ItemId, item => item.Name);
+        }, ct).ConfigureAwait(false);
+        var results = new List<object>();
+        var addedNodeIds = new List<Guid>();
+        var modifiedNodeIds = new List<Guid>();
+        var deletedNodeIds = new List<Guid>();
+        int addedEdges = 0;
+        int removedEdges = 0;
+        int manifestItemsChanged = 0;
+        long? latestRevision = null;
+        Guid canvasId = boundCanvasId;
+        int succeeded = 0;
+        int failed = 0;
+        int index = 0;
+        foreach (JsonElement item in items.EnumerateArray())
+        {
+            index++;
+            var itemArgs = new JsonObject
+            {
+                ["manifestPath"] = grant.ManifestPath,
+                ["manifestId"] = manifestId,
+                ["agentNodeId"] = agentNodeId,
+                ["exportFormat"] = exportFormat,
+                ["overwriteExisting"] = overwriteRequested,
+                ["renderPreview"] = renderPreview,
+                ["writeBackManifest"] = writeBackManifest,
+            };
+            if (TryGuid(args, "canvasId") is Guid requestedCanvas)
+                itemArgs["canvasId"] = requestedCanvas;
+            foreach (string key in new[] { "itemId", "itemCode", "templateType", "parameters", "resultTitle" })
+            {
+                if (!item.TryGetProperty(key, out JsonElement value) || value.ValueKind == JsonValueKind.Null)
+                    continue;
+                itemArgs[key] = JsonNode.Parse(value.GetRawText());
+            }
+            if (!itemArgs.ContainsKey("resultTitle"))
+            {
+                Guid? itemId = TryGuid(item, "itemId");
+                string? code = TryString(item, "itemCode");
+                string? name = itemId is Guid knownId && manifestNames.TryGetValue(knownId, out string? knownName)
+                    ? knownName
+                    : null;
+                itemArgs["resultTitle"] = $"{code ?? "模块"} · {name ?? "模型"}";
+            }
+            JsonElement itemArguments = JsonSerializer.SerializeToElement(itemArgs, Json);
+            string itemCallId = $"{callId}-{index}";
+            string label = $"{TryString(item, "itemCode") ?? $"#{index}"} / {TryString(item, "templateType") ?? "model"}";
+            async Task<McpToolCallResponse> InvokeItemAsync(string callIdForItem)
+            {
+                try
+                {
+                    return await HandleBlenderModelItemAsync(
+                        grant, session, mode, turnId, callIdForItem, redactedArgs, itemArguments, onProjectEvent, ct,
+                        emitResult: false, emitEvents: false).ConfigureAwait(false);
+                }
+                catch (ProjectException ex)
+                {
+                    return McpFailure(ex.Code, ex.Message);
+                }
+                catch (BackendException ex)
+                {
+                    return McpFailure(ex.Code, ex.Message);
+                }
+            }
+            McpToolCallResponse response = await InvokeItemAsync(itemCallId);
+            int attempts = 1;
+            bool retryable = response.ErrorCode is not (
+                "mcp_plan_readonly" or
+                "mcp_permission_denied" or
+                "mcp_canvas_mismatch" or
+                "manifest_missing" or
+                "manifest_item_missing" or
+                "node_missing" or
+                "blender_overwrite_confirmation_required");
+            if (!response.Ok && retryFailed && retryable)
+            {
+                attempts++;
+                response = await InvokeItemAsync($"{itemCallId}-retry");
+            }
+            if (response.Ok)
+            {
+                succeeded++;
+                if (response.CanvasChange is { } change)
+                {
+                    canvasId = change.CanvasId;
+                    latestRevision = change.NewCanvasRevision ?? latestRevision;
+                    addedNodeIds.AddRange(change.AddedNodeIds);
+                    modifiedNodeIds.AddRange(change.ModifiedNodeIds);
+                    deletedNodeIds.AddRange(change.DeletedNodeIds);
+                    addedEdges += change.AddedEdges;
+                    removedEdges += change.RemovedEdges;
+                    manifestItemsChanged += change.ManifestItemsChanged;
+                }
+            }
+            else
+            {
+                failed++;
+            }
+            Guid? exportedAssetId = null;
+            Guid? taskId = null;
+            string? exportPath = null;
+            if (response.Result is { } result &&
+                result.TryGetProperty("task", out JsonElement taskNode) &&
+                taskNode.ValueKind == JsonValueKind.Object)
+            {
+                if (TryGuid(taskNode, "taskId") is Guid parsedTaskId) taskId = parsedTaskId;
+                if (TryGuid(taskNode, "exportedAssetId") is Guid parsedAssetId) exportedAssetId = parsedAssetId;
+                exportPath = TryString(taskNode, "exportRelativePath");
+            }
+            results.Add(new
+            {
+                label,
+                itemId = TryGuid(item, "itemId"),
+                itemCode = TryString(item, "itemCode"),
+                attempts,
+                ok = response.Ok,
+                errorCode = response.ErrorCode,
+                errorMessage = response.ErrorMessage,
+                taskId,
+                exportedAssetId,
+                exportPath,
+            });
+            if (!response.Ok && (response.ErrorCode is "mcp_plan_readonly" or "mcp_permission_denied"))
+            {
+                var deniedSummary = new
+                {
+                    succeeded,
+                    failed,
+                    retryFailed,
+                    items = results,
+                };
+                var deniedSummaryJson = JsonSerializer.SerializeToElement(deniedSummary, Json);
+                EmitToolResult(grant, turnId, callId, "apeiform_blender_model_items", "denied",
+                    redactedArgs, JsonSerializer.Serialize(deniedSummary, Json));
+                return new McpToolCallResponse(
+                    false,
+                    response.ErrorCode,
+                    response.ErrorMessage ?? "批量建模被权限策略拒绝。",
+                    deniedSummaryJson);
+            }
+        }
+        var aggregated = new AgentCanvasMutationSummary(
+            canvasId, turnId, [.. addedNodeIds], [.. modifiedNodeIds], [.. deletedNodeIds],
+            addedEdges, removedEdges, manifestItemsChanged,
+            $"批量建模完成 {succeeded} 个，失败 {failed} 个；每个失败模块最多自动重试 1 次。",
+            latestRevision);
+        var summary = new
+        {
+            succeeded,
+            failed,
+            retryFailed,
+            items = results,
+        };
+        EmitToolResult(grant, turnId, callId, "apeiform_blender_model_items", failed == 0 ? "completed" : "failed",
+            redactedArgs, JsonSerializer.Serialize(summary, Json), aggregated);
+        if (succeeded == 0 && failed > 0)
+        {
+            return new McpToolCallResponse(
+                false,
+                "blender_batch_all_failed",
+                $"批量建模全部失败（{failed} 个）；失败详情见逐项结果。",
+                JsonSerializer.SerializeToElement(summary, Json),
+                aggregated);
+        }
+        return McpSuccess(summary, aggregated);
     }
 
     private async Task<(Guid[] AddedNodeIds, int AddedEdges, CanvasSnapshot? UpdatedCanvas, bool Created)> AttachAgentResultNodesAsync(
@@ -1026,6 +1242,42 @@ public sealed class McpToolExecutor
             (CanvasNode[] builtNodes, CanvasEdge[] extraEdges) = build(agentNode);
             if (builtNodes.Length == 0)
                 return ([], 0, (CanvasSnapshot?)canvas, false);
+            var reusedAssetNodes = new Dictionary<Guid, Guid>();
+            var uniqueBuiltNodes = new List<CanvasNode>(builtNodes.Length);
+            foreach (CanvasNode built in builtNodes)
+            {
+                CanvasNode? existingAsset = built.AgentResult is null && built.AssetId is Guid assetId
+                    ? graph.Nodes.FirstOrDefault(node => node.Kind == "asset" && node.AssetId == assetId)
+                    : null;
+                if (existingAsset is not null)
+                    reusedAssetNodes[built.Id] = existingAsset.Id;
+                else
+                    uniqueBuiltNodes.Add(built);
+            }
+            builtNodes = [.. uniqueBuiltNodes];
+            if (reusedAssetNodes.Count > 0)
+            {
+                extraEdges = extraEdges
+                    .Select(edge => edge with
+                    {
+                        From = reusedAssetNodes.GetValueOrDefault(edge.From, edge.From),
+                        To = reusedAssetNodes.GetValueOrDefault(edge.To, edge.To),
+                    })
+                    .Where(edge => edge.From != edge.To)
+                    .ToArray();
+            }
+            if (builtNodes.Length == 0)
+                return ([], 0, (CanvasSnapshot?)canvas, false);
+            var occupied = graph.Nodes.ToList();
+            for (int builtIndex = 0; builtIndex < builtNodes.Length; builtIndex++)
+            {
+                CanvasNode built = builtNodes[builtIndex];
+                (double x, double y) = FindFreeNodePosition(
+                    occupied, built.X, built.Y, built.Width, built.Height);
+                built = built with { X = x, Y = y };
+                builtNodes[builtIndex] = built;
+                occupied.Add(built);
+            }
             Guid[] addedIds = builtNodes.Select(node => node.Id).ToArray();
             var edges = (graph.Edges ?? []).ToList();
             var edgeKeys = edges.Select(edge => (edge.From, edge.To, edge.Kind)).ToHashSet();
@@ -1080,6 +1332,9 @@ public sealed class McpToolExecutor
         string? exportArg = TryString(args, "exportRelativePath");
         string? referenceNote = TryString(args, "referenceNote");
         string? resultTitle = TryString(args, "resultTitle");
+        double gridUnitMeters = TryDouble(args, "gridUnitMeters") ?? 0.25;
+        bool snapToGrid = TryBool(args, "snapToGrid") ?? true;
+        bool alignToGround = TryBool(args, "alignToGround") ?? true;
         BlenderAssemblyPart[] parts = args.GetProperty("parts").EnumerateArray().Select(part => new BlenderAssemblyPart(
             Guid.Parse(part.GetProperty("assetId").GetString()!),
             ReadTriple(part.GetProperty("position")),
@@ -1100,7 +1355,9 @@ public sealed class McpToolExecutor
         if (targetExists && !overwriteRequested)
             return McpFailure("blender_overwrite_confirmation_required", "目标组装模型文件已存在，覆盖已有资产需要显式确认并经 L2 权限卡确认。");
         string risk = targetExists || overwriteRequested ? "L2" : "L1";
-        string label = $"Blender 模块组装（{parts.Length} 个源模型 → {exportFormat.ToUpperInvariant()}）";
+        string label = targetExists || overwriteRequested
+            ? $"Blender 模块组装覆盖已有模型（{parts.Length} 个源模型 → {exportFormat.ToUpperInvariant()}）"
+            : $"Blender 模块组装（{parts.Length} 个源模型 → {exportFormat.ToUpperInvariant()}）";
         (bool allowed, string decision, string? denyCode, string? denyMsg) = await AuthorizeMutationAsync(
             grant, mode, turnId, callId, "apeiform_blender_assemble_models", risk, label, redactedArgs, args, ct).ConfigureAwait(false);
         if (!allowed) return McpFailure(denyCode!, denyMsg!);
@@ -1118,7 +1375,10 @@ public sealed class McpToolExecutor
                 ExportRelativePath: exportArg,
                 OverwriteExisting: overwriteRequested,
                 RenderPreview: renderPreview,
-                ResultTitle: resultTitle),
+                ResultTitle: resultTitle,
+                GridUnitMeters: gridUnitMeters,
+                SnapToGrid: snapToGrid,
+                AlignToGround: alignToGround),
             actorSource: "agent",
             onProjectEvent: onProjectEvent,
             ct: ct).ConfigureAwait(false);
@@ -1129,7 +1389,7 @@ public sealed class McpToolExecutor
             agentNode => (new[]
             {
                 new CanvasNode(
-                    Guid.NewGuid(), "asset", agentNode.X + agentNode.Width + 72, agentNode.Y, 260, 220,
+                    Guid.NewGuid(), "asset", agentNode.X + agentNode.Width + 72, agentNode.Y, 260, 360,
                     Title: string.IsNullOrWhiteSpace(resultTitle) ? $"{agentNode.Title ?? "Agent"} · 组装模型" : resultTitle!.Trim(),
                     AssetId: result.ExportedAsset.AssetId,
                     AgentResult: new AgentResultData(
@@ -1209,7 +1469,9 @@ public sealed class McpToolExecutor
         string risk = targetExists || overwriteRequested || generatesTextures ? "L2" : "L1";
         string label = generatesTextures
             ? "生成 PBR 贴图并绑定到源模型（复用现有图片生成渠道）"
-            : $"使用 {textureAssets!.Length} 张已有贴图绑定源模型";
+            : targetExists || overwriteRequested
+                ? $"覆盖已有产物：使用 {textureAssets!.Length} 张已有贴图绑定源模型"
+                : $"使用 {textureAssets!.Length} 张已有贴图绑定源模型";
         (bool allowed, string decision, string? denyCode, string? denyMsg) = await AuthorizeMutationAsync(
             grant, mode, turnId, callId, "apeiform_blender_apply_materials", risk, label, redactedArgs, args, ct).ConfigureAwait(false);
         if (!allowed) return McpFailure(denyCode!, denyMsg!);
@@ -1249,10 +1511,16 @@ public sealed class McpToolExecutor
                     agentNode.Y + agentNode.Height + 64 + index * 180,
                     220,
                     170,
-                    Title: $"{(result.Task.MaterialSlots.ElementAtOrDefault(index) ?? "贴图")} 贴图",
+                    Title: $"{(result.Task.MaterialSlots.ElementAtOrDefault(index) switch
+                    {
+                        "baseColor" => "BaseColor",
+                        "normal" => "Normal",
+                        "roughness" => "Roughness",
+                        var other => other ?? "PBR",
+                    })} 贴图",
                     AssetId: asset.AssetId)).ToArray();
                 var modelNode = new CanvasNode(
-                    modelNodeId, "asset", agentNode.X + agentNode.Width + 72, agentNode.Y, 260, 220,
+                    modelNodeId, "asset", agentNode.X + agentNode.Width + 72, agentNode.Y, 260, 360,
                     Title: string.IsNullOrWhiteSpace(resultTitle) ? $"{agentNode.Title ?? "Agent"} · 材质模型" : resultTitle!.Trim(),
                     AssetId: result.ExportedAsset.AssetId,
                     AgentResult: new AgentResultData(
@@ -1285,6 +1553,109 @@ public sealed class McpToolExecutor
             attached.Created ? $"{result.Summary}；已新建并连接贴图节点组与模型节点。" : result.Summary,
             attached.UpdatedCanvas?.Revision);
         EmitToolResult(grant, turnId, callId, "apeiform_blender_apply_materials", "completed", redactedArgs,
+            JsonSerializer.Serialize(result, Json), mutation);
+        return McpSuccess(result, mutation);
+    }
+
+    private async Task<McpToolCallResponse> HandleBlenderAcceptanceExportAsync(
+        McpSessionGrant grant, AgentSession session, string mode, Guid turnId, string callId,
+        string redactedArgs, JsonElement args, Action<string, string, Guid?>? onProjectEvent, CancellationToken ct)
+    {
+        BlenderModelingService blender = RequireBlenderService();
+        Guid sourceModelAssetId = Guid.Parse(args.GetProperty("sourceModelAssetId").GetString()!);
+        Guid? agentNodeId = TryGuid(args, "agentNodeId");
+        Guid? agentRunId = TryGuid(args, "agentRunId");
+        bool overwriteRequested = TryBool(args, "overwriteExisting") == true;
+        bool renderPreview = TryBool(args, "renderPreview") ?? true;
+        string? resultTitle = TryString(args, "resultTitle");
+        (Guid boundCanvasId, bool targetExists) = await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+        {
+            ProjectSnapshot snap = store.GetSnapshot();
+            CanvasSnapshot canvas = ResolveBoundCanvas(snap, args, grant, session);
+            bool exists = false;
+            if (agentRunId is Guid runId && runId != Guid.Empty)
+            {
+                string prefix = $"modeling/acceptance/{runId:N}";
+                foreach (string target in new[]
+                {
+                    $"{prefix}/model.blend",
+                    $"{prefix}/model.glb",
+                    $"{prefix}/model.fbx",
+                    $"{prefix}/preview.png",
+                })
+                {
+                    string clean = store.ValidateRelativeProjectFilePath(target);
+                    exists |= File.Exists(store.ResolveValidatedRelativeProjectFilePath(clean));
+                }
+            }
+            return (canvas.CanvasId, exists);
+        }, ct).ConfigureAwait(false);
+        if (targetExists && !overwriteRequested)
+            return McpFailure("blender_overwrite_confirmation_required", "验收导出目标已存在，覆盖需要显式确认并经 L2 权限卡确认。");
+        string risk = targetExists || overwriteRequested ? "L2" : "L1";
+        string label = targetExists || overwriteRequested
+            ? "Blender 验收导出覆盖已有产物（GLB + FBX + .blend + 预览图）"
+            : "Blender 验收导出（GLB + FBX + .blend + 预览图）";
+        (bool allowed, string decision, string? denyCode, string? denyMsg) = await AuthorizeMutationAsync(
+            grant, mode, turnId, callId, "apeiform_blender_acceptance_export", risk, label, redactedArgs, args, ct).ConfigureAwait(false);
+        if (!allowed) return McpFailure(denyCode!, denyMsg!);
+
+        BlenderRunAcceptanceResult result = await blender.RunAcceptanceExportAsync(
+            new BlenderRunAcceptanceRequest(
+                ManifestPath: grant.ManifestPath,
+                CanvasId: boundCanvasId,
+                SourceModelAssetId: sourceModelAssetId,
+                AgentNodeId: agentNodeId,
+                AgentRunId: agentRunId,
+                OverwriteExisting: overwriteRequested,
+                RenderPreview: renderPreview,
+                ResultTitle: resultTitle),
+            actorSource: "agent",
+            onProjectEvent: onProjectEvent,
+            ct: ct).ConfigureAwait(false);
+
+        var attached = await AttachAgentResultNodesAsync(
+            grant, turnId, boundCanvasId, agentNodeId, "apeiform_blender_acceptance_export", risk, decision,
+            "新建并连接验收导出模型节点",
+            agentNode => (new[]
+            {
+                new CanvasNode(
+                    Guid.NewGuid(), "asset", agentNode.X + agentNode.Width + 72, agentNode.Y, 276, 460,
+                    Title: string.IsNullOrWhiteSpace(resultTitle) ? $"{agentNode.Title ?? "Agent"} · 验收导出" : resultTitle!.Trim(),
+                    AssetId: result.ExportedAsset.AssetId,
+                    AgentResult: new AgentResultData(
+                        TaskType: "acceptance",
+                        PreviewAssetId: result.PreviewAsset?.AssetId,
+                        ExportRelativePath: result.GlbRelativePath,
+                        MeasuredLength: result.Task.MeasuredLength,
+                        MeasuredWidth: result.Task.MeasuredWidth,
+                        MeasuredHeight: result.Task.MeasuredHeight,
+                        Summary: result.Summary,
+                        BlendRelativePath: result.BlendRelativePath,
+                        GlbRelativePath: result.GlbRelativePath,
+                        FbxRelativePath: result.FbxRelativePath)),
+            }, []),
+            onProjectEvent,
+            ct).ConfigureAwait(false);
+        if (!attached.Created)
+        {
+            await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
+                store.AppendAgentCanvasOpLog(grant.SessionId, turnId, boundCanvasId, "apeiform_blender_acceptance_export",
+                    risk, decision, result.Summary, JsonSerializer.Serialize(new
+                    {
+                        taskId = result.Task.TaskId,
+                        blend = result.BlendRelativePath,
+                        glb = result.GlbRelativePath,
+                        fbx = result.FbxRelativePath,
+                        preview = result.PreviewRelativePath,
+                        exportedAssetId = result.ExportedAsset.AssetId,
+                    }, Json)), ct).ConfigureAwait(false);
+        }
+        var mutation = new AgentCanvasMutationSummary(
+            boundCanvasId, turnId, attached.AddedNodeIds, [], [], attached.AddedEdges, 0, 0,
+            attached.Created ? $"{result.Summary}；已新建并连接验收导出节点。" : result.Summary,
+            attached.UpdatedCanvas?.Revision);
+        EmitToolResult(grant, turnId, callId, "apeiform_blender_acceptance_export", "completed", redactedArgs,
             JsonSerializer.Serialize(result, Json), mutation);
         return McpSuccess(result, mutation);
     }
@@ -1413,12 +1784,14 @@ public sealed class McpToolExecutor
         string title,
         string redactedArgs,
         JsonElement rawArgs,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool emitEvents = true)
     {
         if (permissionMode == AgentPermissionModes.Plan)
         {
             const string msg = "Plan 模式为只读规划模式，禁止写入画布或 Manifest。请仅输出方案，或由用户切换到 Ask / Auto-Safe 模式。";
-            EmitToolResult(grant, turnId, callId, toolName, "denied", redactedArgs, JsonSerializer.Serialize(new { denied = true, reason = msg }, Json));
+            if (emitEvents)
+                EmitToolResult(grant, turnId, callId, toolName, "denied", redactedArgs, JsonSerializer.Serialize(new { denied = true, reason = msg }, Json));
             await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
                 store.AppendAgentCanvasOpLog(grant.SessionId, turnId, grant.CanvasId, toolName, riskLevel, "policy_deny", $"[Plan只读拦截] {title}", redactedArgs), ct).ConfigureAwait(false);
             return (false, "policy_deny", "mcp_plan_readonly", msg);
@@ -1426,13 +1799,15 @@ public sealed class McpToolExecutor
 
         if (permissionMode == AgentPermissionModes.AutoSafe && riskLevel == "L1")
         {
-            EmitToolStart(grant, turnId, callId, toolName, title, redactedArgs, "running");
+            if (emitEvents)
+                EmitToolStart(grant, turnId, callId, toolName, title, redactedArgs, "running");
             return (true, "auto", null, null);
         }
 
         // Ask mode (all mutations, strictly per-batch) & Auto-Safe L2: ALWAYS require explicit UI Permission Card.
         // No `allow_always` option is offered: Ask mode is strictly batch-by-batch, and L2 never allows session grants.
-        EmitToolStart(grant, turnId, callId, toolName, title, redactedArgs, "pending_approval");
+        if (emitEvents)
+            EmitToolStart(grant, turnId, callId, toolName, title, redactedArgs, "pending_approval");
         string requestId = Guid.NewGuid().ToString("N");
         string sha256 = CodexPermissionGate.ComputeArgumentsSha256(rawArgs);
         AgentPermissionOption[] options =
@@ -1458,7 +1833,8 @@ public sealed class McpToolExecutor
             return (true, "allow_once", null, null);
 
         string denyReason = $"用户拒绝或审批超时，已拦截 {toolName}（{title}）。";
-        EmitToolResult(grant, turnId, callId, toolName, "denied", redactedArgs, JsonSerializer.Serialize(new { denied = true, reason = denyReason }, Json));
+        if (emitEvents)
+            EmitToolResult(grant, turnId, callId, toolName, "denied", redactedArgs, JsonSerializer.Serialize(new { denied = true, reason = denyReason }, Json));
         await _agents.WithProjectDirectAsync(grant.ManifestPath, store =>
             store.AppendAgentCanvasOpLog(grant.SessionId, turnId, grant.CanvasId, toolName, riskLevel, "deny", $"[用户拒绝] {title}", redactedArgs), ct).ConfigureAwait(false);
         return (false, "deny", "mcp_permission_denied", denyReason);
@@ -1477,6 +1853,36 @@ public sealed class McpToolExecutor
             0, grant.SessionId, turnId, AgentEventKind.ToolCallResult, DateTimeOffset.UtcNow,
             ToolCall: new AgentToolCallInfo(callId, toolName, Kind: "mcp", Title: canvasChange?.SummaryText ?? toolName, Status: status, ArgumentsJson: argsJson, ResultJson: resultJson),
             CanvasChange: canvasChange));
+    }
+
+    private static (double X, double Y) FindFreeNodePosition(
+        IReadOnlyCollection<CanvasNode> occupied,
+        double preferredX,
+        double preferredY,
+        double width,
+        double height)
+    {
+        const double gap = 24;
+        const int columns = 8;
+        const int rows = 24;
+        bool IsFree(double x, double y) => occupied.All(node =>
+            x + width + gap <= node.X || node.X + node.Width + gap <= x ||
+            y + height + gap <= node.Y || node.Y + node.Height + gap <= y);
+        for (int row = 0; row < rows; row++)
+        {
+            for (int column = 0; column < columns; column++)
+            {
+                double x = preferredX + column * (width + gap);
+                double y = preferredY + row * (height + gap);
+                if (IsFree(x, y))
+                    return (Math.Round(x, 2), Math.Round(y, 2));
+            }
+        }
+        double fallbackX = roundedCoordinate(preferredX + columns * (width + gap));
+        double fallbackY = roundedCoordinate(preferredY + rows * (height + gap));
+        return (fallbackX, fallbackY);
+
+        static double roundedCoordinate(double value) => Math.Round(value, 2);
     }
 
     // ---- Helpers ----

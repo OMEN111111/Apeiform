@@ -32,16 +32,16 @@ export const MODE2_LAYOUT = [
 export const UNIFIED_LAYOUT = MODE2_LAYOUT;
 
 const VIEW_PROMPTS = {
-  front: 'orthographic front view of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  top: 'orthographic top-down view from directly above of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  bottom: 'orthographic bottom-up view from directly underneath of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  left: 'orthographic left side profile view of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  right: 'orthographic right side profile view of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  back: 'orthographic back view from directly behind of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  left45: 'three-quarter 45-degree front-left view of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  right45: 'three-quarter 45-degree front-right view of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  top45: 'elevated 45-degree top-front angle view of the exact same subject, consistent proportions and textures, clean neutral studio background',
-  bottom45: 'low 45-degree bottom-front angle view of the exact same subject, consistent proportions and textures, clean neutral studio background',
+  front: 'single standalone orthographic front view of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  top: 'single standalone orthographic top-down view from directly above of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  bottom: 'single standalone orthographic bottom-up view from directly underneath of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  left: 'single standalone orthographic left side profile view of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  right: 'single standalone orthographic right side profile view of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  back: 'single standalone orthographic back view from directly behind of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  left45: 'single standalone three-quarter 45-degree front-left view of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  right45: 'single standalone three-quarter 45-degree front-right view of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  top45: 'single standalone elevated 45-degree top-front angle view of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
+  bottom45: 'single standalone low 45-degree bottom-front angle view of the exact same subject, consistent proportions and textures, clean neutral studio background, one view only, not a collage, no grid, no split panels, no labels, no text, no watermark',
 };
 
 export function viewsForMode(_mode = 'mode2') {

@@ -405,9 +405,14 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
         : node.kind === 'asset' && kind ? text(`kind${kind[0].toUpperCase() + kind.slice(1)}`)
           : text(node.kind === 'generator' ? (node.generator?.providerId ? 'channel' : 'simulation') : `node-${node.kind}`);
       const legacyNode = node.kind === 'manifest' || node.kind === 'stage' || node.kind === 'gate';
+      const outputKind = kind ?? 'image';
+      const outputKindLabel = text(`kind${outputKind[0].toUpperCase()}${outputKind.slice(1)}`);
+      const outputTitle = node.outputIndex != null
+        ? `${outputKindLabel} ${node.outputIndex + 1}`
+        : outputKindLabel;
       const title = legacyNode ? text('legacyNodeTitle')
-        : node.title || asset?.name || (node.kind === 'generator' ? text(node.multiViewGen ? 'generator-multiview' : `generator-${kind}`)
-        : node.kind === 'task-output' ? text(`kind${kind ? kind[0].toUpperCase() + kind.slice(1) : 'Image'}`)
+        : node.title || (node.kind === 'task-output' ? outputTitle : asset?.name)
+        || (node.kind === 'generator' ? text(node.multiViewGen ? 'generator-multiview' : `generator-${kind}`)
           : text(`node-${node.kind}`));
       const inset = Math.min(12, w * 0.12);
       const tagY = y + Math.min(20, h * 0.47);

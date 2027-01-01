@@ -66,11 +66,18 @@ function formatJsonPreview(raw) {
   return text;
 }
 
-function inferToolRisk(toolName, title) {
+export function inferToolRisk(toolName, title) {
   const name = String(toolName ?? '').trim();
   if (name === 'apeiform_blender_execute_python') return 'L3';
   if (name === 'apeiform_delete_nodes') return 'L2';
-  if (name === 'apeiform_blender_model_item' && (String(title ?? '').includes('覆盖') || String(title ?? '').includes('已确认'))) return 'L2';
+  const l2BlenderTools = new Set([
+    'apeiform_blender_model_item',
+    'apeiform_blender_model_items',
+    'apeiform_blender_assemble_models',
+    'apeiform_blender_apply_materials',
+    'apeiform_blender_acceptance_export',
+  ]);
+  if (l2BlenderTools.has(name) && /覆盖|已确认|生成.*贴图|PBR 贴图|overwrite|confirmed|generate.*texture/i.test(String(title ?? ''))) return 'L2';
   if (
     name.startsWith('apeiform_get_')
     || name.startsWith('apeiform_list_')

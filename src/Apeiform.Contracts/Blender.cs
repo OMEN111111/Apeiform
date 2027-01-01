@@ -173,7 +173,10 @@ public sealed record BlenderRunAssemblyRequest(
     string? ExportRelativePath = null,
     bool OverwriteExisting = false,
     bool RenderPreview = true,
-    string? ResultTitle = null);
+    string? ResultTitle = null,
+    double GridUnitMeters = 0.25,
+    bool SnapToGrid = true,
+    bool AlignToGround = true);
 
 public sealed record BlenderRunAssemblyResult(
     BlenderModelingTaskRecord Task,
@@ -207,6 +210,26 @@ public sealed record BlenderRunMaterialResult(
     AssetSnapshot ExportedAsset,
     AssetSnapshot? PreviewAsset,
     AssetSnapshot[] TextureAssets,
+    string Summary);
+
+public sealed record BlenderRunAcceptanceRequest(
+    string ManifestPath,
+    Guid CanvasId,
+    Guid SourceModelAssetId,
+    Guid? AgentNodeId = null,
+    Guid? AgentRunId = null,
+    bool OverwriteExisting = false,
+    bool RenderPreview = true,
+    string? ResultTitle = null);
+
+public sealed record BlenderRunAcceptanceResult(
+    BlenderModelingTaskRecord Task,
+    AssetSnapshot ExportedAsset,
+    AssetSnapshot? PreviewAsset,
+    string BlendRelativePath,
+    string GlbRelativePath,
+    string FbxRelativePath,
+    string PreviewRelativePath,
     string Summary);
 
 public sealed record BlenderTaskListRequest(

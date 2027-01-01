@@ -12,7 +12,15 @@ internal sealed partial class GenerationScheduler
             .ToArray();
         ProviderProfile? profile = providerId is Guid id
             ? profiles.FirstOrDefault(item => item.Id == id)
-            : profiles.FirstOrDefault();
+            : profiles
+                .OrderBy(item => ProviderRegistry.IsWorkflow(item.Kind) && item.Kind == "comfyui" ? 0 :
+                    item.Models.Any(model => model.Price is not null) ? 1 : 2)
+                .ThenBy(item => item.Models.Where(model => model.Price is not null)
+                    .Select(model => model.Price!.PerOutput)
+                    .DefaultIfEmpty(decimal.MaxValue)
+                    .Min())
+                .ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
         if (profile is null)
         {
             throw new BackendException(
@@ -22,7 +30,10 @@ internal sealed partial class GenerationScheduler
                     : "No enabled image generation channel is configured. Add an image channel in Settings before creating material textures.");
         }
         string selectedModel = string.IsNullOrWhiteSpace(modelId)
-            ? (profile.Models.FirstOrDefault(item => item.Price is not null)?.Id ?? profile.Models[0].Id)
+            ? (profile.Models.Where(item => item.Price is not null)
+                .OrderBy(item => item.Price!.PerOutput)
+                .ThenBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault()?.Id ?? profile.Models[0].Id)
             : modelId.Trim();
         if (profile.Models.All(item => item.Id != selectedModel))
             throw new BackendException("material-image-model-missing", "The selected image model is not available on this channel.");

@@ -1295,6 +1295,8 @@ input[type="range"]:disabled {
 .agent-node-body,
 .agent-result-fields {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
 }
 
@@ -1308,6 +1310,12 @@ input[type="range"]:disabled {
   display: flex;
   gap: 8px;
   align-items: center;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: var(--space-2) 0;
+  background: var(--bg-2);
+  border-top: var(--border-width) solid var(--border-subtle);
 }
 
 .agent-node-progress {
@@ -1384,6 +1392,94 @@ input[type="range"]:disabled {
   overflow-wrap: anywhere;
 }
 
+.agent-batch {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-1);
+}
+
+.agent-batch[hidden] {
+  display: none;
+}
+
+.agent-batch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+}
+
+.agent-batch-items {
+  display: grid;
+  gap: var(--space-1);
+  max-height: 142px;
+  overflow: auto;
+}
+
+.agent-batch-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 4px var(--space-2);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+  font-size: var(--text-xs);
+}
+
+.agent-batch-code,
+.agent-batch-attempts {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-batch-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-batch-state {
+  padding: 1px var(--space-1);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-full);
+  background: var(--bg-3);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.agent-batch-row[data-status="queued"] .agent-batch-state,
+.agent-batch-row[data-status="running"] .agent-batch-state {
+  border-color: var(--info-border);
+  background: var(--info-bg);
+  color: var(--info-text);
+}
+
+.agent-batch-row[data-status="succeeded"] .agent-batch-state {
+  border-color: var(--success-border);
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.agent-batch-row[data-status="failed"] .agent-batch-state,
+.agent-batch-row[data-status="cancelled"] .agent-batch-state {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
 .agent-result-fields {
   padding: 8px;
   border: 1px solid var(--border-subtle);
@@ -1405,11 +1501,15 @@ input[type="range"]:disabled {
 
 .agent-result-path {
   display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
   color: var(--text-secondary);
   font-size: 12px;
+  line-height: var(--leading-normal);
 }
 
 .legacy-node-note {
@@ -1773,6 +1873,7 @@ input[type="range"]:disabled {
   overscroll-behavior: contain;
   padding: var(--space-2) var(--space-3) var(--space-3);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--space-2);
   border-radius: 0 0 var(--radius-md) var(--radius-md);
@@ -2701,11 +2802,11 @@ details[data-ignored="true"] > .provider-binding { opacity: 0.45; }
 .workflow-actions-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .provider-actions {
   position: sticky;
-  bottom: -24px;
+  bottom: 0;
   z-index: 1;
   flex-wrap: wrap;
-  margin-bottom: -24px;
-  padding: var(--space-3) 0 var(--space-4);
+  margin-bottom: 0;
+  padding: var(--space-3) 0 var(--space-5);
   border-top: var(--border-width) solid var(--border-subtle);
   background: var(--bg-2);
 }
@@ -5612,7 +5713,7 @@ label.checkbox-field input[type="checkbox"], .checkbox-field input[type="checkbo
 }
 
 /* ==========================================================================
- * v0.6.9 Blender 5.2 Modeling Node Panel & Settings Section
+ * v0.7.0 Blender 5.2 Modeling Node Panel & Settings Section
  * Strictly uses Design System v21 tokens — zero hardcoded colors.
  * ========================================================================== */
 .blender-stage-panel {

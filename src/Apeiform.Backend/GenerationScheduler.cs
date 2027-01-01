@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Apeiform.Contracts;
 using Apeiform.Storage;
@@ -49,7 +50,10 @@ internal sealed partial class GenerationScheduler
 
         using ProjectStore store = ProjectStore.Open(request.ManifestPath);
         GenerationTask[] all = store.GetGenerationTasks();
-        GenerationTask[] previous = all.Where(task => task.RequestId == request.RequestId).OrderBy(task => task.CreatedAt).ToArray();
+        GenerationTask[] previous = all
+            .Where(task => task.RequestId == request.RequestId || task.SubmissionGroupId == request.RequestId)
+            .OrderBy(task => task.CreatedAt)
+            .ToArray();
         if (previous.Length > 0)
         {
             if (previous.Any(task => task.CanvasId != request.CanvasId || task.RetryOf is not null))
@@ -108,31 +112,65 @@ internal sealed partial class GenerationScheduler
 
         List<GenerationPlacement.Area> occupied = GenerationPlacement.Occupied(graph, canvasesTasks);
         var now = _clock.GetUtcNow();
-        var tasks = generators.Select((node, order) =>
+        var tasks = new List<GenerationTask>();
+        int taskOrder = 0;
+        for (int order = 0; order < generators.Length; order++)
         {
+            CanvasNode node = generators[order];
+            FrozenProvider? binding = bindings[order];
             string status = perGenInputs[order].Any(input => input.DependencyTaskId is not null && input.AssetId is null) ? "waiting" : "queued";
-            var reserved = ReserveForNode(node, status, occupied);
-            if (targetedMultiView && reserved.Length > 0)
+            int requestedCount = Math.Clamp(node.Generator!.Count, 1, 8);
+            bool fanOutSingleOutputRequests = requestedCount > 1 && binding is { Kind: "json-api" } &&
+                !(binding.Workflow?.Contains("{{count}}", StringComparison.Ordinal) ?? false);
+            int requestCount = fanOutSingleOutputRequests ? requestedCount : 1;
+            for (int requestIndex = 0; requestIndex < requestCount; requestIndex++)
             {
-                reserved[0] = reserved[0] with
+                GeneratorSettings effective = fanOutSingleOutputRequests
+                    ? node.Generator with { Count = 1 }
+                    : node.Generator;
+                CanvasNode reserveNode = fanOutSingleOutputRequests ? node with { Generator = effective } : node;
+                GenerationOutput[] reserved = ReserveForNode(reserveNode, status, occupied);
+                if (fanOutSingleOutputRequests && reserved.Length > 0)
                 {
-                    TargetNodeId = request.TargetMultiViewNodeId,
-                    TargetSlot = request.TargetView,
-                    Label = reserved[0].Label ?? request.TargetView,
-                };
+                    reserved[0] = reserved[0] with
+                    {
+                        OutputIndex = requestIndex,
+                    };
+                }
+                if (targetedMultiView && reserved.Length > 0)
+                {
+                    reserved[0] = reserved[0] with
+                    {
+                        TargetNodeId = request.TargetMultiViewNodeId,
+                        TargetSlot = request.TargetView,
+                        Label = request.TargetView,
+                    };
+                }
+                GeneratorSettings settings = binding is { } b && ProviderRegistry.IsWorkflow(b.Kind)
+                    ? effective with { Count = reserved.Length } : effective;
+                Guid taskRequestId = fanOutSingleOutputRequests
+                    ? DeriveFanOutRequestId(request.RequestId, node.Id, requestIndex)
+                    : request.RequestId;
+                Guid? submissionGroupId = fanOutSingleOutputRequests ? request.RequestId : null;
+                FrozenInput[] taskInputs = fanOutSingleOutputRequests
+                    ? BuildFanOutInputs(perGenInputs[order], requestIndex, requestedCount)
+                    : perGenInputs[order];
+                tasks.Add(new GenerationTask(Guid.NewGuid(), taskRequestId, project.ProjectId, request.CanvasId, node.Id,
+                    settings, taskInputs, reserved, status, 0, now.AddTicks(taskOrder), now.AddTicks(taskOrder),
+                    EstimatedCost: binding is null ? 0m : binding.Price?.PerOutput * settings.Count,
+                    ActualCost: binding is null ? 0m : null,
+                    Provider: binding,
+                    SubmissionGroupId: submissionGroupId));
+                taskOrder++;
             }
-            var settings = bindings[order] is { } b && ProviderRegistry.IsWorkflow(b.Kind)
-                ? node.Generator! with { Count = reserved.Length } : node.Generator!;
-            return new GenerationTask(Guid.NewGuid(), request.RequestId, project.ProjectId, request.CanvasId, node.Id,
-                settings, perGenInputs[order], reserved, status, 0, now.AddTicks(order), now.AddTicks(order),
-                EstimatedCost: bindings[order] is null ? 0m : bindings[order]!.Price?.PerOutput * settings.Count,
-                ActualCost: bindings[order] is null ? 0m : null,
-                Provider: bindings[order]);
-        }).Select(task => task.Provider is null ? task : providerExecution.Seal(store.ManifestPath, task)).ToArray();
+        }
+        GenerationTask[] sealedTasks = tasks
+            .Select(task => task.Provider is null ? task : providerExecution.Seal(store.ManifestPath, task))
+            .ToArray();
         Register(store.ManifestPath);
-        store.WriteGenerationTasks(tasks);
-        _pending[store.ManifestPath] = all.Count(IsActive) + tasks.Length;
-        return tasks;
+        store.WriteGenerationTasks(sealedTasks);
+        _pending[store.ManifestPath] = all.Count(IsActive) + sealedTasks.Length;
+        return sealedTasks;
     }
 
     internal CanvasTaskQueue Cancel(GenerationTaskAction request, Action<string, GenerationTask> notify)
@@ -200,7 +238,8 @@ internal sealed partial class GenerationScheduler
             TaskId = Guid.NewGuid(), RequestId = requestId, Settings = retrySettings, Inputs = inputs, Status = "queued",
             Outputs = outputs,
             CreatedAt = now, UpdatedAt = now, RetryOf = previous.TaskId, ErrorCode = null, Error = null,
-            ActualCost = previous.Provider is null ? 0m : null, RemoteTaskId = null, ExecutionWorkflow = null, DispatchProof = null
+            ActualCost = previous.Provider is null ? 0m : null, RemoteTaskId = null, ExecutionWorkflow = null, DispatchProof = null,
+            SubmissionGroupId = null
         };
         if (retry.Provider is not null) retry = providerExecution.Seal(store.ManifestPath, retry);
         Register(store.ManifestPath);
@@ -599,6 +638,54 @@ internal sealed partial class GenerationScheduler
     private static CanvasSnapshot RequireCanvas(ProjectSnapshot project, Guid canvasId) =>
         project.Canvases.FirstOrDefault(canvas => canvas.CanvasId == canvasId)
             ?? throw Error("canvas-not-found", "The canvas does not belong to this project.");
+
+    private static Guid DeriveFanOutRequestId(Guid submissionGroupId, Guid generatorId, int index)
+    {
+        byte[] material = new byte[37];
+        submissionGroupId.TryWriteBytes(material.AsSpan(0, 16));
+        generatorId.TryWriteBytes(material.AsSpan(16, 16));
+        material[32] = checked((byte)index);
+        BitConverter.TryWriteBytes(material.AsSpan(33, 4), 0x46303730);
+        byte[] hash = SHA256.HashData(material);
+        hash[6] = (byte)((hash[6] & 0x0F) | 0x50);
+        hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+        return new Guid(hash.AsSpan(0, 16));
+    }
+
+    private static FrozenInput[] BuildFanOutInputs(FrozenInput[] source, int index, int total)
+    {
+        int textIndex = Array.FindIndex(source, input => input.Text is not null && input.TextRole != "negative");
+        if (textIndex < 0 || total <= 1) return source;
+        string text = source[textIndex].Text!;
+        string[] lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var numbered = new List<(int Number, string Text)>();
+        var context = new List<string>();
+        foreach (string raw in lines)
+        {
+            string trimmed = raw.Trim();
+            var match = System.Text.RegularExpressions.Regex.Match(trimmed, @"^(\d+)[.)、]\s*(.+)$");
+            if (match.Success && int.TryParse(match.Groups[1].Value, out int number))
+                numbered.Add((number, match.Groups[2].Value.Trim()));
+            else if (trimmed.Length > 0)
+                context.Add(trimmed);
+        }
+        var selected = numbered.FirstOrDefault(item => item.Number == index + 1);
+        string fanOutPrompt;
+        if (numbered.Count == total && selected.Text is not null)
+        {
+            string prefix = context.Count > 0 ? string.Join("\n", context) + "\n" : string.Empty;
+            fanOutPrompt = $"{prefix}本次只生成第 {index + 1} 项：{selected.Text}\n"
+                + "只输出这一项的单张完整图像，禁止四宫格、拼图、分镜、分屏、多视角拼版、文字、标签和水印。";
+        }
+        else
+        {
+            fanOutPrompt = $"{text.Trim()}\n输出序号：{index + 1}/{total}，本次只表现一个独立结果。"
+                + "只输出单张完整图像，禁止四宫格、拼图、分镜、分屏、拼版、文字、标签和水印。";
+        }
+        FrozenInput[] result = [.. source];
+        result[textIndex] = result[textIndex] with { Text = fanOutPrompt };
+        return result;
+    }
 
     private static GenerationTask RequireTask(ProjectStore store, Guid canvasId, Guid id) =>
         store.GetGenerationTasks(canvasId).FirstOrDefault(task => task.TaskId == id)

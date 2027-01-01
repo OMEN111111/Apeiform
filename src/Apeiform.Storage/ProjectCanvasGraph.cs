@@ -105,10 +105,23 @@ public sealed partial class ProjectStore
                     agent.ChannelId.Length > 128 || agent.ModelId.Length > 256 ||
                     agent.Summary is { Length: > 4000 } || agent.Error is { Length: > 4000 } ||
                     agent.SessionId == Guid.Empty || agent.TurnId == Guid.Empty ||
-                    agent.InternalManifestId == Guid.Empty || agent.RunId == Guid.Empty || agent.RunCount < 0)) ||
+                    agent.InternalManifestId == Guid.Empty || agent.RunId == Guid.Empty || agent.RunCount < 0 ||
+                    agent.BatchItems is { Length: > 8 } ||
+                    agent.BatchItems?.Any(item => item is null || string.IsNullOrWhiteSpace(item.Code) ||
+                        item.Code.Length > 16 || string.IsNullOrWhiteSpace(item.Name) || item.Name.Length > 120 ||
+                        !BlenderModelingCatalog.IsValidTemplateType(item.TemplateType) ||
+                        !double.IsFinite(item.Length) || !double.IsFinite(item.Width) || !double.IsFinite(item.Height) ||
+                        item.Length <= 0 || item.Width <= 0 || item.Height <= 0 ||
+                        item.Instructions is { Length: > 4000 } || !AgentTaskCatalog.IsValidBatchStatus(item.Status) ||
+                        item.Attempts is < 0 or > 100 || item.ItemId == Guid.Empty || item.TaskId == Guid.Empty ||
+                        item.ExportedAssetId == Guid.Empty || item.PreviewAssetId == Guid.Empty ||
+                        item.ExportRelativePath is { Length: > 512 } || item.Error is { Length: > 2000 }) == true)) ||
                 (node.AgentResult is { } agentResult && (!AgentTaskCatalog.IsValidTaskType(agentResult.TaskType) ||
                     agentResult.PreviewAssetId == Guid.Empty ||
                     agentResult.ExportRelativePath is { Length: > 512 } ||
+                    agentResult.BlendRelativePath is { Length: > 512 } ||
+                    agentResult.GlbRelativePath is { Length: > 512 } ||
+                    agentResult.FbxRelativePath is { Length: > 512 } ||
                     agentResult.Summary is { Length: > 4000 } ||
                     agentResult.MeasuredLength is double length && (!double.IsFinite(length) || length <= 0) ||
                     agentResult.MeasuredWidth is double width && (!double.IsFinite(width) || width <= 0) ||

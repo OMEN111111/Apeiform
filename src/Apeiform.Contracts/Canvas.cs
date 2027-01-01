@@ -28,6 +28,23 @@ public sealed record ConfirmationGateData(
     string? LastDecidedBy = null,
     Guid? TemplateInstanceId = null);
 
+public sealed record AgentBatchItemData(
+    string Code,
+    string Name,
+    string TemplateType,
+    double Length,
+    double Width,
+    double Height,
+    string Instructions = "",
+    string Status = "pending",
+    int Attempts = 0,
+    Guid? ItemId = null,
+    Guid? TaskId = null,
+    Guid? ExportedAssetId = null,
+    Guid? PreviewAssetId = null,
+    string? ExportRelativePath = null,
+    string? Error = null);
+
 public sealed record AgentTaskData(
     string TaskType = "free",
     string Instructions = "",
@@ -41,7 +58,8 @@ public sealed record AgentTaskData(
     Guid? TurnId = null,
     Guid? InternalManifestId = null,
     int RunCount = 0,
-    Guid? RunId = null);
+    Guid? RunId = null,
+    AgentBatchItemData[]? BatchItems = null);
 
 public sealed record AgentResultData(
     string TaskType,
@@ -50,7 +68,10 @@ public sealed record AgentResultData(
     double? MeasuredLength = null,
     double? MeasuredWidth = null,
     double? MeasuredHeight = null,
-    string? Summary = null);
+    string? Summary = null,
+    string? BlendRelativePath = null,
+    string? GlbRelativePath = null,
+    string? FbxRelativePath = null);
 
 public sealed record CanvasEdge(Guid From, Guid To, string Kind = "workflow");
 
@@ -87,7 +108,7 @@ public static class MultiViewCatalog
 
 public static class AgentTaskCatalog
 {
-    public static readonly string[] TaskTypes = ["blender_model", "assembly", "material", "free"];
+    public static readonly string[] TaskTypes = ["blender_model", "blender_model_batch", "assembly", "material", "acceptance", "free"];
     public static readonly string[] Statuses = ["idle", "running", "succeeded", "failed", "cancelled"];
 
     public static bool IsValidTaskType(string? value) =>
@@ -95,4 +116,7 @@ public static class AgentTaskCatalog
 
     public static bool IsValidStatus(string? value) =>
         value is not null && Statuses.Contains(value, StringComparer.Ordinal);
+
+    public static bool IsValidBatchStatus(string? value) =>
+        value is "pending" or "queued" or "running" or "succeeded" or "failed" or "cancelled";
 }

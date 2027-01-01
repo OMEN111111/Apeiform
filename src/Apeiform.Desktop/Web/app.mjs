@@ -19,7 +19,8 @@ import { createAgentPane } from './agent-pane.mjs';
 import { createSettingsPane } from './settings-pane.mjs';
 import { createManifestPane } from './manifest-pane.mjs';
 import {
-  buildAgentPrompt, channelNodeAvailability, nextModelingItemCode, normalizeAgentTaskData, parseModelingInstructions, resultNodePlan,
+  buildAgentPrompt, channelNodeAvailability, nextModelingItemCode, normalizeAgentTaskData,
+  parseBatchModelingInstructions, parseModelingInstructions, resultNodePlan,
 } from './agent-node.mjs';
 
 const byId = (id) => document.getElementById(id);
@@ -29,7 +30,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.6.9', dataDirectory: '' },
+  appInfo: { appVersion: '0.7.0', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -688,6 +689,31 @@ function agentSourceNodes(agentNode) {
     .filter((node) => node && node.id !== agentNode.id && allowed.has(node.kind));
 }
 
+function reserveFreeNodePosition(occupied, preferredX, preferredY, width, height) {
+  const gap = 24;
+  const overlaps = (x, y) => occupied.some((node) =>
+    x + width + gap > node.x && node.x + node.width + gap > x &&
+    y + height + gap > node.y && node.y + node.height + gap > y);
+  let position = null;
+  for (let row = 0; row < 24 && !position; row++) {
+    for (let column = 0; column < 8; column++) {
+      const x = Math.round(preferredX + column * (width + gap));
+      const y = Math.round(preferredY + row * (height + gap));
+      if (overlaps(x, y)) continue;
+      position = { x, y };
+      break;
+    }
+  }
+  if (!position) {
+    position = {
+      x: Math.round(preferredX + 8 * (width + gap)),
+      y: Math.round(preferredY + 24 * (height + gap)),
+    };
+  }
+  occupied.push({ x: position.x, y: position.y, width, height });
+  return position;
+}
+
 function ensureAgentEdges(agentNodeId, sourceNodes, targetIds = []) {
   const existing = state.draft?.graph?.edges ?? [];
   const seen = new Set(existing.map((edge) => `${edge.from}\n${edge.to}\n${edge.kind}`));
@@ -711,7 +737,7 @@ function ensureAgentEdges(agentNodeId, sourceNodes, targetIds = []) {
   if (next.length) editor.addNodesWithEdges([], next, [agentNodeId]);
 }
 
-async function ensureInternalModelingData(task, sources, agentNode, modeling) {
+async function ensureInternalManifest(task) {
   const manifestPath = state.project.manifestPath;
   let manifestId = task.internalManifestId;
   if (manifestId) {
@@ -733,6 +759,12 @@ async function ensureInternalModelingData(task, sources, agentNode, modeling) {
     });
     manifestId = manifest.manifestId;
   }
+  return manifestId;
+}
+
+async function ensureInternalModelingData(task, sources, agentNode, modeling) {
+  const manifestPath = state.project.manifestPath;
+  const manifestId = await ensureInternalManifest(task);
   const item = await call('manifest.item.create', {
     manifestPath,
     manifestId,
@@ -754,6 +786,33 @@ async function ensureInternalModelingData(task, sources, agentNode, modeling) {
   return { manifestId, itemId: item.itemId };
 }
 
+async function ensureInternalModelingBatchData(task, items) {
+  const manifestPath = state.project.manifestPath;
+  const manifestId = await ensureInternalManifest({ ...task, internalManifestId: null });
+  const prepared = [];
+  for (const item of items) {
+    const created = await call('manifest.item.create', {
+      manifestPath,
+      manifestId,
+      source: 'agent',
+      changeNote: '批量 Agent 节点排队建模',
+      item: {
+        code: item.code,
+        name: item.name,
+        category: 'A',
+        subCategory: item.templateType,
+        dimensions: { length: item.length, width: item.width, height: item.height, unit: 'm' },
+        pivot: { convention: 'bottom_center' },
+        source: { route: 'custom_modeling', originNote: 'Agent 批量 Blender 参数化建模' },
+        status: 'modeling',
+        notes: item.instructions || '',
+      },
+    });
+    prepared.push({ ...item, itemId: created.itemId, status: 'pending', attempts: 0, error: null });
+  }
+  return { manifestId, items: prepared };
+}
+
 async function waitForAgentTurn(sessionId, turnId, scope, timeoutMs = 15 * 60 * 1000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -769,6 +828,52 @@ async function waitForAgentTurn(sessionId, turnId, scope, timeoutMs = 15 * 60 * 
     await new Promise((resolve) => setTimeout(resolve, 800));
   }
   return { status: 'error', errorMessage: t('agentNodeTimeout'), contentMarkdown: '' };
+}
+
+async function syncBatchAgentItems(agentId, manifestId) {
+  if (state.project?.manifestPath == null || !manifestId) return null;
+  const latest = editor.nodes().get(agentId);
+  if (!latest) return null;
+  const task = normalizeAgentTaskData(latest.agent);
+  if (!Array.isArray(task.batchItems) || !task.batchItems.length) return task.batchItems ?? null;
+  const listed = await call('blender.tasks.list', {
+    manifestPath: state.project.manifestPath,
+    canvasId: state.selectedCanvas,
+    manifestId,
+    limit: 100,
+  });
+  const blenderTasks = Array.isArray(listed?.tasks) ? listed.tasks : [];
+  const items = task.batchItems.map((item) => {
+    const matches = blenderTasks
+      .filter((entry) => entry && (entry.manifestItemId === item.itemId || (!entry.manifestItemId && entry.itemCode === item.code)))
+      .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime());
+    const succeeded = matches.find((entry) => entry.status === 'succeeded' && entry.exportedAssetId);
+    const latestTask = succeeded ?? matches[0] ?? null;
+    let status = 'pending';
+    if (succeeded) status = 'succeeded';
+    else if (latestTask) {
+      status = latestTask.status === 'running' ? 'running'
+        : latestTask.status === 'cancelled' ? 'cancelled'
+          : latestTask.status === 'queued' || latestTask.status === 'waiting' ? 'queued'
+            : 'failed';
+    }
+    return {
+      ...item,
+      status,
+      attempts: matches.length,
+      taskId: latestTask?.taskId ?? null,
+      exportedAssetId: succeeded?.exportedAssetId ?? null,
+      previewAssetId: succeeded?.previewAssetId ?? null,
+      exportRelativePath: succeeded?.exportRelativePath ?? null,
+      error: status === 'failed' ? (latestTask?.errorMessage || t('genericError')) : null,
+    };
+  });
+  const current = editor.nodes().get(agentId);
+  if (current) {
+    const currentTask = normalizeAgentTaskData(current.agent);
+    editor.updateNode(agentId, { agent: { ...currentTask, batchItems: items } });
+  }
+  return items;
 }
 
 async function handleStopAgentNode(node) {
@@ -792,6 +897,7 @@ async function handleRunAgentNode(node) {
   const runCanvasId = state.selectedCanvas;
   const runScope = { manifestPath: runProjectPath, canvasId: runCanvasId };
   let nextTask = null;
+  let batchManifestId = null;
   try {
     let latest = editor.nodes().get(agentId) ?? node;
     const task = normalizeAgentTaskData(latest.agent);
@@ -810,7 +916,9 @@ async function handleRunAgentNode(node) {
       if (source.kind === 'multiview') return filledMultiViewSlots(source.multiView).length > 0;
       return state.assetsById.get(source.assetId)?.kind === 'image';
     });
-    if (task.taskType === 'blender_model' && !hasImageSource) throw new Error(t('agentNodeImageRequired'));
+    if ((task.taskType === 'blender_model' || task.taskType === 'blender_model_batch') && !hasImageSource) {
+      throw new Error(t('agentNodeImageRequired'));
+    }
 
     const runId = crypto.randomUUID();
     ensureAgentEdges(agentId, sources);
@@ -834,6 +942,19 @@ async function handleRunAgentNode(node) {
       internal = await ensureInternalModelingData(nextTask, sources, latest, modeling);
       nextTask = { ...nextTask, internalManifestId: internal.manifestId, progress: 10 };
       editor.updateNode(agentId, { agent: nextTask });
+    } else if (task.taskType === 'blender_model_batch') {
+      const primaryBatch = parseBatchModelingInstructions(task.instructions);
+      const parsed = primaryBatch.items.length && !primaryBatch.errors.length
+        ? primaryBatch
+        : parseBatchModelingInstructions(instructions);
+      if (parsed.errors.length) {
+        throw new Error(t('agentBatchParseError').replace('{detail}', parsed.errors[0]));
+      }
+      const prepared = await ensureInternalModelingBatchData(nextTask, parsed.items);
+      batchManifestId = prepared.manifestId;
+      internal = { manifestId: prepared.manifestId, itemId: null };
+      nextTask = { ...nextTask, internalManifestId: prepared.manifestId, batchItems: prepared.items, progress: 10 };
+      editor.updateNode(agentId, { agent: nextTask });
     }
 
     await save();
@@ -849,6 +970,7 @@ async function handleRunAgentNode(node) {
       manifestId: internal?.manifestId,
       itemId: internal?.itemId,
       modeling,
+      batchItems: nextTask.batchItems ?? [],
       sources: sources.map((source) => ({
         id: source.id,
         kind: source.kind,
@@ -872,7 +994,18 @@ async function handleRunAgentNode(node) {
     if (message.errorCode === 'project_changed') return;
     if (message.status === 'cancelled') {
       if (state.project?.manifestPath === runProjectPath && state.selectedCanvas === runCanvasId && editor.nodes().has(agentId)) {
-        editor.updateNode(agentId, { agent: { ...nextTask, status: 'cancelled', summary: t('agentTaskStopped') } });
+        let syncedBatchItems = null;
+        if (task.taskType === 'blender_model_batch' && batchManifestId) {
+          try { syncedBatchItems = await syncBatchAgentItems(agentId, batchManifestId); } catch { syncedBatchItems = null; }
+        }
+        editor.updateNode(agentId, {
+          agent: {
+            ...nextTask,
+            ...(syncedBatchItems ? { batchItems: syncedBatchItems } : {}),
+            status: 'cancelled',
+            summary: t('agentTaskStopped'),
+          },
+        });
       }
       return;
     }
@@ -896,6 +1029,10 @@ async function handleRunAgentNode(node) {
       const resultNode = editor.nodes().get(id);
       return resultNode && outputKinds.has(resultNode.kind);
     });
+    let batchItemsAfter = null;
+    if (task.taskType === 'blender_model_batch' && batchManifestId) {
+      batchItemsAfter = await syncBatchAgentItems(agentId, batchManifestId);
+    }
     const runIdCompact = runId.replaceAll('-', '');
     const completedAfterRun = (item) => new Date(item.createdAt).getTime() >= runStartedAt;
 
@@ -922,14 +1059,16 @@ async function handleRunAgentNode(node) {
       });
       if (plans.length) {
         const currentAgent = editor.nodes().get(agentId) ?? latest;
+        const position = reserveFreeNodePosition([...editor.nodes().values()],
+          currentAgent.x + currentAgent.width + 72, currentAgent.y, 260, 360);
         const outputId = crypto.randomUUID();
         editor.addNodesWithEdges([
           {
             id: outputId,
-            x: Math.round(currentAgent.x + currentAgent.width + 72),
-            y: Math.round(currentAgent.y),
+            x: position.x,
+            y: position.y,
             width: 260,
-            height: 220,
+            height: 360,
             ...plans[0],
           },
         ], [{ from: agentId, to: outputId, kind: 'workflow' }], [outputId]);
@@ -959,14 +1098,16 @@ async function handleRunAgentNode(node) {
       });
       if (plans.length) {
         const currentAgent = editor.nodes().get(agentId) ?? latest;
+        const position = reserveFreeNodePosition([...editor.nodes().values()],
+          currentAgent.x + currentAgent.width + 72, currentAgent.y, 260, 360);
         const outputId = crypto.randomUUID();
         editor.addNodesWithEdges([
           {
             id: outputId,
-            x: Math.round(currentAgent.x + currentAgent.width + 72),
-            y: Math.round(currentAgent.y),
+            x: position.x,
+            y: position.y,
             width: 260,
-            height: 220,
+            height: 360,
             ...plans[0],
           },
         ], [{ from: agentId, to: outputId, kind: 'workflow' }], [outputId]);
@@ -992,25 +1133,32 @@ async function handleRunAgentNode(node) {
         }
         const currentAgent = editor.nodes().get(agentId) ?? latest;
         const modelId = crypto.randomUUID();
+        const occupied = [...editor.nodes().values()];
         const textureNodes = textureAssets
           .filter((item) => item?.assetId && state.assetsById.has(item.assetId))
-          .map((item, index) => ({
-            id: crypto.randomUUID(),
-            kind: 'asset',
-            x: Math.round(currentAgent.x),
-            y: Math.round(currentAgent.y + currentAgent.height + 64 + index * 180),
-            width: 220,
-            height: 170,
-            title: `${item.kind} 贴图`,
-            assetId: item.assetId,
-          }));
+          .map((item, index) => {
+            const position = reserveFreeNodePosition(occupied,
+              currentAgent.x, currentAgent.y + currentAgent.height + 64 + index * 190, 220, 170);
+            return {
+              id: crypto.randomUUID(),
+              kind: 'asset',
+              x: position.x,
+              y: position.y,
+              width: 220,
+              height: 170,
+              title: `${item.kind === 'baseColor' ? 'BaseColor' : item.kind === 'normal' ? 'Normal' : item.kind === 'roughness' ? 'Roughness' : item.kind} 贴图`,
+              assetId: item.assetId,
+            };
+          });
+        const modelPosition = reserveFreeNodePosition(occupied,
+          currentAgent.x + currentAgent.width + 72, currentAgent.y, 260, 360);
         const modelNode = {
           id: modelId,
           kind: 'asset',
-          x: Math.round(currentAgent.x + currentAgent.width + 72),
-          y: Math.round(currentAgent.y),
+          x: modelPosition.x,
+          y: modelPosition.y,
           width: 260,
-          height: 220,
+          height: 360,
           title: `${latest.title || t('node-agent')} · 材质模型`,
           assetId: blenderTask.exportedAssetId,
           agentResult: {
@@ -1034,15 +1182,61 @@ async function handleRunAgentNode(node) {
       }
     }
 
+    if (!resultIds.length && task.taskType === 'acceptance') {
+      const listed = await call('blender.tasks.list', {
+        manifestPath: runProjectPath,
+        canvasId: runCanvasId,
+        limit: 50,
+      });
+      const blenderTask = (listed.tasks ?? []).find((item) =>
+        item.exportedAssetId && item.status === 'succeeded' && item.templateType === 'acceptance' &&
+        item.itemCode === runIdCompact && completedAfterRun(item));
+      if (blenderTask) {
+        let exports = {};
+        try { exports = JSON.parse(blenderTask.parametersJson || '{}') ?? {}; } catch { exports = {}; }
+        const currentAgent = editor.nodes().get(agentId) ?? latest;
+        const position = reserveFreeNodePosition([...editor.nodes().values()],
+          currentAgent.x + currentAgent.width + 72, currentAgent.y, 276, 400);
+        const outputId = crypto.randomUUID();
+        editor.addNodesWithEdges([
+          {
+            id: outputId,
+            kind: 'asset',
+            x: position.x,
+            y: position.y,
+            width: 276,
+            height: 400,
+            title: `${latest.title || t('node-agent')} · 验收导出`,
+            assetId: blenderTask.exportedAssetId,
+            agentResult: {
+              taskType: 'acceptance',
+              previewAssetId: blenderTask.previewAssetId || null,
+              exportRelativePath: blenderTask.exportRelativePath || exports.glbRelativePath || null,
+              measuredLength: blenderTask.measuredLength ?? null,
+              measuredWidth: blenderTask.measuredWidth ?? null,
+              measuredHeight: blenderTask.measuredHeight ?? null,
+              summary: blenderTask.itemName || message.contentMarkdown || '',
+              blendRelativePath: exports.blendRelativePath || blenderTask.blendRelativePath || null,
+              glbRelativePath: exports.glbRelativePath || blenderTask.exportRelativePath || null,
+              fbxRelativePath: exports.fbxRelativePath || null,
+            },
+          },
+        ], [{ from: agentId, to: outputId, kind: 'workflow' }], [outputId]);
+        resultIds = [outputId];
+      }
+    }
+
     if (!resultIds.length && task.taskType === 'free' && (message.contentMarkdown || '').trim()) {
       const currentAgent = editor.nodes().get(agentId) ?? latest;
+      const position = reserveFreeNodePosition([...editor.nodes().values()],
+        currentAgent.x + currentAgent.width + 72, currentAgent.y, 280, 190);
       const outputId = crypto.randomUUID();
       editor.addNodesWithEdges([
         {
           id: outputId,
           kind: 'text',
-          x: Math.round(currentAgent.x + currentAgent.width + 72),
-          y: Math.round(currentAgent.y),
+          x: position.x,
+          y: position.y,
           width: 280,
           height: 190,
           title: `${latest.title || t('node-agent')} · 结果`,
@@ -1052,23 +1246,105 @@ async function handleRunAgentNode(node) {
       resultIds = [outputId];
     }
 
+    if (!resultIds.length && task.taskType === 'blender_model_batch' && batchItemsAfter?.length) {
+      const currentAgent = editor.nodes().get(agentId) ?? latest;
+      const existingAssets = new Set([...editor.nodes().values()]
+        .filter((candidate) => candidate.kind === 'asset' && candidate.assetId)
+        .map((candidate) => candidate.assetId));
+      const occupied = [...editor.nodes().values()];
+      const created = [];
+      for (const item of batchItemsAfter) {
+        if (item.status !== 'succeeded' || !item.exportedAssetId || existingAssets.has(item.exportedAssetId)) continue;
+        const outputId = crypto.randomUUID();
+        const position = reserveFreeNodePosition(occupied,
+          currentAgent.x + currentAgent.width + 72, currentAgent.y, 260, 360);
+        created.push({
+          id: outputId,
+          kind: 'asset',
+          x: position.x,
+          y: position.y,
+          width: 260,
+          height: 360,
+          title: `${item.code} · ${item.name}`,
+          assetId: item.exportedAssetId,
+          agentResult: {
+            taskType: 'blender_model',
+            previewAssetId: item.previewAssetId || null,
+            exportRelativePath: item.exportRelativePath || null,
+            summary: item.instructions || item.name,
+          },
+        });
+      }
+      if (created.length) {
+        editor.addNodesWithEdges(
+          created,
+          created.map((node) => ({ from: agentId, to: node.id, kind: 'workflow' })),
+          created.map((node) => node.id),
+        );
+        resultIds = [...resultIds, ...created.map((node) => node.id)];
+      }
+    }
+
+    if (task.taskType === 'blender_model_batch' && batchItemsAfter?.length) {
+      const succeeded = batchItemsAfter.filter((item) => item.status === 'succeeded').length;
+      const failed = batchItemsAfter.filter((item) => item.status === 'failed').length;
+      if (succeeded > 0) ensureAgentEdges(agentId, [], resultIds);
+      if (failed > 0 || succeeded < batchItemsAfter.length) {
+        if (state.project?.manifestPath !== runProjectPath || state.selectedCanvas !== runCanvasId || !editor.nodes().has(agentId)) return;
+        const summary = t('agentBatchPartial').replace('{success}', String(succeeded)).replace('{total}', String(batchItemsAfter.length));
+        editor.updateNode(agentId, {
+          agent: {
+            ...nextTask,
+            batchItems: batchItemsAfter,
+            status: 'failed',
+            progress: 100,
+            summary,
+            error: batchItemsAfter.find((item) => item.error)?.error || summary,
+          },
+        });
+        byId('notice').dataset.kind = 'error';
+        byId('notice-message').textContent = summary;
+        byId('notice').hidden = false;
+        await save();
+        return;
+      }
+    }
+
     if (!resultIds.length) throw new Error(t('agentNodeNoResult'));
     ensureAgentEdges(agentId, [], resultIds);
     if (state.project?.manifestPath !== runProjectPath || state.selectedCanvas !== runCanvasId || !editor.nodes().has(agentId)) return;
     const summary = (message.contentMarkdown || t('agentNodeCompleted')).trim().slice(0, 1200);
     editor.updateNode(agentId, {
-      agent: { ...nextTask, status: 'succeeded', progress: 100, summary, error: null },
+      agent: {
+        ...nextTask,
+        ...(batchItemsAfter ? { batchItems: batchItemsAfter } : {}),
+        status: 'succeeded',
+        progress: 100,
+        summary,
+        error: null,
+      },
     });
     byId('notice').dataset.kind = 'success';
     byId('notice-message').textContent = t('agentNodeCompletedNotice');
     byId('notice').hidden = false;
+    await save();
   } catch (error) {
     if (state.project?.manifestPath === runProjectPath && state.selectedCanvas === runCanvasId) {
       const latest = editor.nodes().get(agentId);
       if (latest) {
         const task = normalizeAgentTaskData(latest.agent);
+        let syncedBatchItems = null;
+        if (task.taskType === 'blender_model_batch' && batchManifestId) {
+          try { syncedBatchItems = await syncBatchAgentItems(agentId, batchManifestId); } catch { syncedBatchItems = null; }
+        }
         editor.updateNode(agentId, {
-          agent: { ...task, status: 'failed', error: error?.message || t('genericError'), progress: task.progress },
+          agent: {
+            ...task,
+            ...(syncedBatchItems ? { batchItems: syncedBatchItems } : {}),
+            status: 'failed',
+            error: error?.message || t('genericError'),
+            progress: task.progress,
+          },
         });
       }
       showError(error);
@@ -1811,8 +2087,10 @@ async function syncMultiViewOutputs(taskList) {
   const pendingAssigns = [];
   for (const task of taskList ?? []) {
     if (task.status !== 'succeeded' && task.status !== 'partial') continue;
+    if ((task.outputs ?? []).length !== 1) continue;
     for (const out of task.outputs ?? []) {
       if (!out.targetNodeId || !out.targetSlot || !out.assetId) continue;
+      if (out.label && String(out.label) !== String(out.targetSlot)) continue;
       const sig = `${task.taskId}:${out.targetSlot}`;
       if (syncedMultiViewOutputs.has(sig)) continue;
       const target = editor.nodes().get(out.targetNodeId);
@@ -2546,7 +2824,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.6.9', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.0', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

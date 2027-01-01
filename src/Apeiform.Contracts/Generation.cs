@@ -17,7 +17,7 @@ public sealed record GenerationTask(Guid TaskId, Guid RequestId, Guid ProjectId,
     string Status, int Priority, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     string? ErrorCode = null, string? Error = null, Guid? RetryOf = null,
     decimal? EstimatedCost = 0m, decimal? ActualCost = 0m, FrozenProvider? Provider = null, string? RemoteTaskId = null,
-    string? ExecutionWorkflow = null, string? DispatchProof = null);
+    string? ExecutionWorkflow = null, string? DispatchProof = null, Guid? SubmissionGroupId = null);
 
 public sealed record CanvasTaskQueue(GenerationTask[] Tasks, bool Paused, TaskProgress[]? Progress = null);
 

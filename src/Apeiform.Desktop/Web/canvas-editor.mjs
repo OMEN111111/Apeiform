@@ -82,6 +82,30 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
 
   function commit(next, history = true, edit = null) {
     if (next === graph) return;
+    if (Array.isArray(next.edges) && next.edges.length) {
+      const graphIds = new Set(next.nodes.map((node) => node.id));
+      const additions = [];
+      for (const edge of next.edges) {
+        for (const id of [edge?.from, edge?.to]) {
+          if (!id || graphIds.has(id)) continue;
+          const dynamic = scene.nodes.get(id);
+          if (dynamic?.kind !== 'task-output' || !dynamic.taskId) continue;
+          additions.push({
+            id: dynamic.id,
+            kind: 'task-output',
+            x: dynamic.x,
+            y: dynamic.y,
+            width: dynamic.width,
+            height: dynamic.height,
+            taskId: dynamic.taskId,
+            ...(dynamic.title ? { title: dynamic.title } : {}),
+            ...(dynamic.groupId ? { groupId: dynamic.groupId } : {}),
+          });
+          graphIds.add(id);
+        }
+      }
+      if (additions.length) next = { ...next, nodes: [...next.nodes, ...additions] };
+    }
     if (history) {
       if (!edit || lastEdit !== edit) {
         undoStack.push(graph);
@@ -157,7 +181,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       : data.kind === 'generator' ? (data.multiViewGen ? 368 : data.generator?.category === 'image' ? 316 : data.generator?.category === 'video' ? 336 : 296)
       : data.kind === 'text' ? 256 : 224;
     const height = data.kind === 'multiview' ? 372
-      : data.kind === 'agent' ? 376
+      : data.kind === 'agent' ? 600
       : data.kind === 'manifest' ? 252
       : data.kind === 'stage' ? 186
       : data.kind === 'gate' ? 214

@@ -198,7 +198,7 @@ export function createSettingsPane({
 
   function renderAbout() {
     const info = getAppInfo?.() ?? {};
-    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.6.9'}`;
+    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.7.0'}`;
   }
 
   // ---- Blender 5.2 & Official Blender Lab MCP ----

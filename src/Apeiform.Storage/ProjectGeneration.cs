@@ -147,6 +147,7 @@ public sealed partial class ProjectStore
     {
         if (task.TaskId == Guid.Empty || task.RequestId == Guid.Empty || task.CanvasId == Guid.Empty ||
             task.GeneratorId == Guid.Empty || task.ProjectId == Guid.Empty || task.RetryOf == Guid.Empty ||
+            task.SubmissionGroupId == Guid.Empty ||
             task.Settings is null || task.Settings.Category is not ("image" or "model" or "video") ||
             string.IsNullOrWhiteSpace(task.Settings.Channel) || string.IsNullOrWhiteSpace(task.Settings.Model) ||
             task.Settings.Count < 1 || task.Inputs is null || task.Outputs is null ||
@@ -177,7 +178,7 @@ public sealed partial class ProjectStore
 
     private static void ValidateTaskUpdate(GenerationTask previous, GenerationTask next)
     {
-        if (previous.RequestId != next.RequestId || previous.ProjectId != next.ProjectId ||
+        if (previous.RequestId != next.RequestId || previous.SubmissionGroupId != next.SubmissionGroupId || previous.ProjectId != next.ProjectId ||
             previous.CanvasId != next.CanvasId || previous.GeneratorId != next.GeneratorId ||
             previous.CreatedAt != next.CreatedAt || previous.RetryOf != next.RetryOf || previous.Settings != next.Settings ||
             previous.EstimatedCost != next.EstimatedCost || previous.Provider != next.Provider || previous.DispatchProof != next.DispatchProof ||
