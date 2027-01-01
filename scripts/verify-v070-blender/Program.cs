@@ -439,7 +439,7 @@ static async Task VerifyImageFanOutAsync(string dataDir, string projectDir)
         CanvasSnapshot canvas = initial.Canvases.Single(item => item.Name == "fanout");
         manifestPath = initial.ManifestPath;
         canvasId = canvas.CanvasId;
-        var settings = new GeneratorSettings("image", "provider", "image-1", 3, "success", providerId, "{}");
+        var settings = new GeneratorSettings("image", "provider", "image-1", 3, providerId, "{}");
         var graph = new CanvasGraph(
             new CanvasViewport(0, 0, 1),
             [

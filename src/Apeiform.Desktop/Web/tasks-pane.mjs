@@ -37,7 +37,7 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
     byId('cost-summary-table').hidden = rows.length === 0;
     byId('cost-summary-rows').replaceChildren(...rows.map((row) => {
       const tableRow = document.createElement('tr');
-      for (const value of [row.canvasName, row.accountName || text('simulation'), row.modelName, row.count,
+      for (const value of [row.canvasName, row.accountName || text('legacyChannelRemoved'), row.modelName, row.count,
         amount(row.estimated, row.unestimated, row), amount(row.actual, row.unconfirmed, row)]) tableRow.append(element('td', '', value));
       return tableRow;
     }));
@@ -119,7 +119,7 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
         tags.append(element('span', '', task.provider.name),
           element('span', '', `${text('estimatedCost')} ${task.estimatedCost == null ? '—' : `${task.estimatedCost} ${task.provider.price?.currency ?? task.provider.currency ?? ''}`.trim()}`),
           element('span', '', `${text('actualCost')} ${task.actualCost == null ? '—' : `${task.actualCost} ${task.provider.currency ?? ''}`.trim()}`));
-      } else tags.append(element('span', '', `${text('simulationCost')} ${task.actualCost ?? '—'}`));
+      } else tags.append(element('span', '', text('legacyChannelRemoved')));
       card.append(title, tags);
       const progress = queue.progress?.find((item) => item.taskId === task.taskId);
       if (activeTask(task)) {
@@ -194,12 +194,13 @@ export function createTasksPane({ byId, text, element, call, run, scope, busy, o
         }
       } else {
         const runnable = canRun(task);
+        const hasProvider = Boolean(task.provider);
         if (task.status === 'unknown' && task.remoteTaskId && runnable)
           actions.append(taskAction('queryRemote', () => runUpdate('tasks.queryRemote', { taskId: task.taskId }), busy()));
         actions.append(
           taskAction('restoreInputs', () => onRestore(task), busy()),
-          taskAction(runnable ? (task.status === 'succeeded' ? 'runAgain' : 'retryTask') : 'unavailableProvider',
-            () => runUpdate('tasks.retry', { taskId: task.taskId, requestId: crypto.randomUUID() }), busy() || !runnable),
+          taskAction(!hasProvider ? 'legacyChannelRemoved' : runnable ? (task.status === 'succeeded' ? 'runAgain' : 'retryTask') : 'unavailableProvider',
+            () => runUpdate('tasks.retry', { taskId: task.taskId, requestId: crypto.randomUUID() }), busy() || !hasProvider || !runnable),
         );
       }
       card.append(actions);

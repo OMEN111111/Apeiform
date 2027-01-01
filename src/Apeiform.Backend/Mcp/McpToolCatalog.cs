@@ -689,11 +689,14 @@ public static class McpToolCatalog
         {
             if (genEl.ValueKind != JsonValueKind.Object)
                 return McpValidationResult.Fail("mcp_invalid_schema", "generator 必须是对象。");
-            McpValidationResult gKeys = ValidateKeys(genEl, ["category", "channel", "providerId", "model", "count", "parameters", "scenario"]);
+            McpValidationResult gKeys = ValidateKeys(genEl, ["category", "channel", "providerId", "model", "count", "parameters"]);
             if (!gKeys.Valid) return gKeys;
             if (TryProp(genEl, "category", out JsonElement catEl) &&
                 (catEl.ValueKind != JsonValueKind.String || !AllowedGeneratorCategories.Contains(catEl.GetString(), StringComparer.Ordinal)))
                 return McpValidationResult.Fail("mcp_invalid_schema", "generator.category 必须是 image、model 或 video。");
+            if (TryProp(genEl, "channel", out JsonElement chEl) &&
+                (chEl.ValueKind != JsonValueKind.String || chEl.GetString() != "provider"))
+                return McpValidationResult.Fail("mcp_invalid_schema", "generator.channel 只能使用 provider，本地模拟渠道已移除。");
             if (TryProp(genEl, "count", out JsonElement cntEl) && (!TryInt(cntEl, out int cnt) || cnt is < 1 or > 8))
                 return McpValidationResult.Fail("mcp_invalid_schema", "generator.count 必须是 1..8 的整数。");
             if (TryProp(genEl, "parameters", out JsonElement parEl) && !IsOptionalLongText(parEl, 4000))
@@ -963,12 +966,11 @@ public static class McpToolCatalog
                         "additionalProperties": false,
                         "properties": {
                           "category": { "type": "string", "enum": ["image","model","video"] },
-                          "channel": { "type": "string" },
+                          "channel": { "type": "string", "enum": ["provider"] },
                           "providerId": { "type": "string" },
                           "model": { "type": "string" },
                           "count": { "type": "integer", "minimum": 1, "maximum": 8 },
-                          "parameters": { "type": "string", "maxLength": 4000 },
-                          "scenario": { "type": "string" }
+                          "parameters": { "type": "string", "maxLength": 4000 }
                         }
                       }
                     }
@@ -1017,12 +1019,11 @@ public static class McpToolCatalog
                   "additionalProperties": false,
                   "properties": {
                     "category": { "type": "string", "enum": ["image","model","video"] },
-                    "channel": { "type": "string" },
+                    "channel": { "type": "string", "enum": ["provider"] },
                     "providerId": { "type": "string" },
                     "model": { "type": "string" },
                     "count": { "type": "integer", "minimum": 1, "maximum": 8 },
-                    "parameters": { "type": "string", "maxLength": 4000 },
-                    "scenario": { "type": "string" }
+                    "parameters": { "type": "string", "maxLength": 4000 }
                   }
                 }
               }

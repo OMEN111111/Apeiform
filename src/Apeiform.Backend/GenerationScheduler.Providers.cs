@@ -44,7 +44,7 @@ internal sealed partial class GenerationScheduler
         {
             if (task.RemoteTaskId is null)
                 return FinishProvider(store, task, job, notify, "unknown", "submission-interrupted", "The service did not record a remote task ID. It will not submit the request again.");
-            if (providerJobs.Count + _running.Count >= GlobalLimit) return task;
+            if (providerJobs.Count >= GlobalLimit) return task;
             try
             {
                 providerExecution.RequireSealed(store.ManifestPath, task);

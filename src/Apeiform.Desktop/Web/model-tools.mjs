@@ -26,13 +26,11 @@ export function createModelTools({
 
   function fillImageChannels(channelSel, modelSel) {
     const available = profiles('image');
-    const items = [['local-simulation', text('simulation')], ...available.map((p) => [p.id, p.name])];
+    const items = [['', text('chooseChannel')], ...available.map((p) => [p.id, p.name])];
     channelSel.replaceChildren(...items.map(([id, name]) => new Option(name, id)));
     const syncModels = () => {
       const provider = available.find((p) => p.id === channelSel.value);
-      const models = channelSel.value === 'local-simulation'
-        ? [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }]
-        : (provider?.models ?? []);
+      const models = provider?.models ?? [];
       modelSel.replaceChildren(new Option(text('chooseModel'), ''), ...models.map((m) => new Option(m.name || m.id, m.id)));
       if (models.length) modelSel.value = models[0].id;
     };
@@ -40,18 +38,16 @@ export function createModelTools({
     syncModels();
   }
 
-  function fillModelChannels(channelSel, modelSel, includeSimulation = true, onSync = null) {
+  function fillModelChannels(channelSel, modelSel, onSync = null) {
     const available = profiles('model');
     const items = [
-      ...(includeSimulation ? [['local-simulation', text('simulation')]] : []),
+      ['', text('chooseChannel')],
       ...available.map((p) => [p.id, p.name]),
     ];
     channelSel.replaceChildren(...items.map(([id, name]) => new Option(name, id)));
     const syncModels = () => {
       const provider = available.find((p) => p.id === channelSel.value);
-      const models = channelSel.value === 'local-simulation'
-        ? [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }]
-        : (provider?.models ?? []);
+      const models = provider?.models ?? [];
       modelSel.replaceChildren(new Option(text('chooseModel'), ''), ...models.map((m) => new Option(m.name || m.id, m.id)));
       if (models.length) modelSel.value = models[0].id;
       onSync?.();
@@ -396,7 +392,6 @@ export function createModelTools({
     const modelId = byId('mc-vendor-model').value;
     const target = byId('mc-vendor-format').value;
     if (!channelId || !modelId) return;
-    const simulated = channelId === 'local-simulation';
     const created = addNodes([{
       kind: 'generator',
       x: Math.round(activeConvertNode.x + 280),
@@ -406,11 +401,10 @@ export function createModelTools({
       title: `${text('modelVendorNodeTitle')} (${target.toUpperCase()})`,
       generator: {
         category: 'model',
-        channel: simulated ? 'local-simulation' : 'provider',
-        providerId: simulated ? null : channelId,
+        channel: 'provider',
+        providerId: channelId || null,
         model: modelId,
         count: 1,
-        scenario: 'success',
         parameters: JSON.stringify({ taskType: 'convert', targetFormat: target }),
       },
     }]);
@@ -462,7 +456,7 @@ export function createModelTools({
     byId('mc-apply').disabled = true;
     byId('mc-lossy-wrap').hidden = true;
     byId('mc-vendor-section').hidden = true;
-    fillModelChannels(byId('mc-vendor-channel'), byId('mc-vendor-model'), false, updateVendorDisclosure);
+    fillModelChannels(byId('mc-vendor-channel'), byId('mc-vendor-model'), updateVendorDisclosure);
     openDialog('model-convert-dialog');
 
     void run(async () => {
@@ -558,17 +552,15 @@ export function createModelTools({
     }
 
     let mismatchReason = '';
-    if (channelId !== 'local-simulation') {
-      const prof = profiles('model').find((p) => p.id === channelId);
-      const mod = prof?.models?.find((m) => m.id === modelId);
-      if (mod?.workflow) {
-        const imgBindings = (mod.bindings ?? []).filter((b) => b.source === 'image').length;
-        if (imgBindings !== approved.length) {
-          mismatchReason = `${text('mvCompatMismatchWorkflow')} (${approved.length} vs ${imgBindings})`;
-        }
-      } else if (approved.length > 1 && prof?.api?.requestTemplate && !/\{\{(asset:2|assetUri:2|image|images|assets)[?|}]/.test(prof.api.requestTemplate)) {
-        mismatchReason = `${text('mvCompatMismatchApi')} (${approved.length})`;
+    const prof = profiles('model').find((p) => p.id === channelId);
+    const mod = prof?.models?.find((m) => m.id === modelId);
+    if (mod?.workflow) {
+      const imgBindings = (mod.bindings ?? []).filter((b) => b.source === 'image').length;
+      if (imgBindings !== approved.length) {
+        mismatchReason = `${text('mvCompatMismatchWorkflow')} (${approved.length} vs ${imgBindings})`;
       }
+    } else if (approved.length > 1 && prof?.api?.requestTemplate && !/\{\{(asset:2|assetUri:2|image|images|assets)[?|}]/.test(prof.api.requestTemplate)) {
+      mismatchReason = `${text('mvCompatMismatchApi')} (${approved.length})`;
     }
 
     warnEl.hidden = !mismatchReason;
@@ -616,11 +608,10 @@ export function createModelTools({
             title: `MV · ${viewName}`,
             generator: {
               category: 'image',
-              channel: imgChannel === 'local-simulation' ? 'local-simulation' : 'provider',
-              providerId: imgChannel === 'local-simulation' ? null : imgChannel,
+              channel: 'provider',
+              providerId: imgChannel,
               model: imgModel,
               count: 1,
-              scenario: 'success',
               parameters: null,
             },
           });
@@ -691,7 +682,6 @@ export function createModelTools({
         width: 220,
         height: 164,
       }));
-      const simulated = channelId === 'local-simulation';
       const genNode = {
         kind: 'generator',
         x: startX + cols * colW + 60,
@@ -701,11 +691,10 @@ export function createModelTools({
         title: text('mv3dGeneratorTitle'),
         generator: {
           category: 'model',
-          channel: simulated ? 'local-simulation' : 'provider',
-          providerId: simulated ? null : channelId,
+          channel: 'provider',
+          providerId: channelId,
           model: modelId,
           count: 1,
-          scenario: 'success',
           parameters: JSON.stringify({ texture: true }),
         },
       };
@@ -732,7 +721,7 @@ export function createModelTools({
       status: imgAssets[idx] ? 'approved' : 'pending',
     }));
     fillImageChannels(byId('mv-img-channel'), byId('mv-img-model'));
-    fillModelChannels(byId('mv-3d-channel'), byId('mv-3d-model'), true, updateMultiViewCompatibility);
+    fillModelChannels(byId('mv-3d-channel'), byId('mv-3d-model'), updateMultiViewCompatibility);
     byId('mv-compat-confirm').checked = false;
     renderMultiViewGrid();
     openDialog('multiview-dialog');
@@ -751,10 +740,10 @@ export function createModelTools({
       title: text(titleKey),
       generator: {
         category: 'model',
-        channel: 'local-simulation',
+        channel: 'provider',
+        providerId: null,
         model: null,
         count: 1,
-        scenario: 'success',
         parameters: JSON.stringify({ taskType }),
       },
     }]);

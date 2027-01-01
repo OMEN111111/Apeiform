@@ -142,7 +142,7 @@ public sealed partial class BlenderModelingService : IDisposable
 
     /// <summary>
     /// Deterministic test hook (null in production) invoked per relative path during Step 3 rollback
-    /// or journal recovery to simulate rollback I/O failures (`rollback_failed` / `blender_rollback_in_doubt`).
+    /// or journal recovery when tests inject rollback I/O failures (`rollback_failed` / `blender_rollback_in_doubt`).
     /// </summary>
     public Action<string>? TestRollbackFault { get; set; }
 
@@ -2297,7 +2297,7 @@ public sealed partial class BlenderModelingService : IDisposable
             FrozenInput[] inputs = await BuildMaterialGenerationInputsAsync(manifestPath, request).ConfigureAwait(false);
             foreach (string kind in kinds)
             {
-                GeneratorSettings settings = new("image", "provider", modelId, 1, "success", providerId, null);
+                GeneratorSettings settings = new("image", "provider", modelId, 1, providerId, null);
                 string prompt = $"{request.Prompt.Trim()}\n生成用于三维模型的 PBR {kind} 贴图，无缝平铺、无文字、无边框、正面平铺。";
                 GenerationTask generatedTask = await _generation.RunProviderImageTaskAsync(
                     manifestPath, request.CanvasId, settings,

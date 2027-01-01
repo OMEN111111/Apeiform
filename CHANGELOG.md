@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.7.1
+
+- **移除本地模拟生成链路**：删除 `SimulationArtifacts`、内置 `simulation.webm`、调度器模拟完成路径、`sim-standard` / `sim-fast` 伪模型、生成器情景状态机，以及画布节点、图片/模型/视频工具、任务历史、费用汇总中的 `local-simulation` 入口。新生成器不再默认绑定模拟渠道，渠道和模型为空时必须由用户选择真实渠道；未配置渠道时不提交任务、不产出占位结果。
+- **同步清理 MCP 与契约**：`GeneratorSettings` 移除 `Scenario` 字段；MCP `apeiform_create_nodes` / `apeiform_update_node` 不再接受 `scenario`，`generator.channel` 仅允许真实渠道标记 `provider`；工具默认生成的未配置生成器不再伪造本地渠道。历史任务和旧画布中的旧字段继续由 JSON 兼容读取。
+- **旧项目只读降级**：旧画布中的历史模拟节点可正常打开，历史成功/失败任务保留在任务面板；旧模拟任务在调度器下次推进时标记为 `legacy-channel-removed`，不执行、不生成资产、不可重试。旧任务费用汇总不再显示“模拟费用”。
+- **初审返工**：`canRun` 对空 provider binding 返回 `false`；任务面板对无 provider 的旧任务禁用重试并显示“旧版渠道已停用”；恢复旧任务输入时将已停用渠道重置为未选择真实渠道；提交前同时校验渠道与模型；兼容验证补充旧任务重试拒绝与旧 `local-simulation` 生成器提交拒绝断言。
+- **保留真实功能**：真实 API / ComfyUI 生成渠道、FFmpeg 本地转换/增强、图片裁剪、缩放、抠色、格式转换、Blender 参数化模板、真实建模/材质/组装/验收导出均保留。组件“干跑”仍作为安装前白名单与命令校验保留，并明确标注为 `Dry-run validation`，不冒充真实安装。
+- **版本同步**：`Directory.Build.props`、README、PROJECT、CHANGELOG、桌面/MCP 版本兜底、前端关于页统一为 `0.7.1`。
+- **验证**：`dotnet build Apeiform.slnx -c Release` 0 警告 0 错误；`pwsh -File scripts/verify-v071.ps1 -RunSynthetic` 通过（含 `verify-v071.mjs`、`verify-v070.mjs`、`verify-v069.mjs` 与旧模拟 JSON/任务兼容重开）；全部 Web ES 模块 `node --check` 通过；本次清理未发送任何付费生图或真实 Agent 回合，费用为 0。
+- **实机证据**：`Design_Docs/ui-0.7.1/` 保存主界面、添加节点菜单、设置页与生成器渠道状态的 `REAL` 截图；`AUDIT.md` 与 `GREP_RESIDUALS.md` 记录逐项审计、残留 grep 解释、构建与合成验证输出。
+
 ## v0.7.0
 
 - **Blender 全链路闭环（简化节点体系）**：跑通「文本 + 图片生成器 → 建筑整体图 → 文本 + 多视图生成器 + 整体图 → 多视图节点 → 文本 + 图片生成器 + 多视图 → 多张模块图节点 → Agent 批量建模 → 模型节点 → Agent PBR 材质 → 贴图节点组 + 模型节点 → Agent 组装 → 模型节点 → Agent 验收导出」。结果只落图片、多视图和模型节点；未产生 `stage` / `gate` / `manifest` 节点。

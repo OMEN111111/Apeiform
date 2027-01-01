@@ -403,7 +403,7 @@ export function createCanvasRenderer(surface, lineLayer, gpuLayer, textLayer, dr
       const label = node.kind === 'task-output'
         ? text(status ? `status-${status}` : 'node-task-output')
         : node.kind === 'asset' && kind ? text(`kind${kind[0].toUpperCase() + kind.slice(1)}`)
-          : text(node.kind === 'generator' ? (node.generator?.providerId ? 'channel' : 'simulation') : `node-${node.kind}`);
+          : text(node.kind === 'generator' ? (node.generator?.providerId ? 'channel' : 'channelUnset') : `node-${node.kind}`);
       const legacyNode = node.kind === 'manifest' || node.kind === 'stage' || node.kind === 'gate';
       const outputKind = kind ?? 'image';
       const outputKindLabel = text(`kind${outputKind[0].toUpperCase()}${outputKind.slice(1)}`);

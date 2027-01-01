@@ -866,33 +866,33 @@ public sealed class AgentSessionManager : IAsyncDisposable
             }
         }
 
-        // Custom/mock test adapters (outside built-in CLI adapters) still validate against their own DetectAsync + ListModelsAsync.
+        // Additional adapter implementations validate against their own live detection and model enumeration.
         bool isBuiltIn = adapter is T3CodeAdapter or AntigravityAdapter or DshAdapter or CodexAdapter or OpenCodeAdapter or ClaudeCodeAdapter;
         if (!isBuiltIn)
         {
-            AgentProviderInfo mockInfo = await adapter.DetectAsync(ct).ConfigureAwait(false);
-            AgentModelListResult mockModels = await adapter.ListModelsAsync(ct).ConfigureAwait(false);
-            string mockStatus = ComputeChannelStatus(adapter.Kind, mockInfo, hostRunning: true, dependencyReady: true, [], mockModels.Models, null);
-            if (!mockInfo.Installed)
+            AgentProviderInfo probeInfo = await adapter.DetectAsync(ct).ConfigureAwait(false);
+            AgentModelListResult probeModels = await adapter.ListModelsAsync(ct).ConfigureAwait(false);
+            string probeStatus = ComputeChannelStatus(adapter.Kind, probeInfo, hostRunning: true, dependencyReady: true, [], probeModels.Models, null);
+            if (!probeInfo.Installed)
                 throw new BackendException("agent-not-installed", $"{adapter.DisplayName} 未安装，无法发送。");
-            if (mockStatus is not ("ready" or "catalog_confirmed"))
-                throw new BackendException("agent-auth-unverified", $"{adapter.DisplayName} 当前状态为 {mockStatus}，未就绪，已拒绝。");
-            string mockModel = !string.IsNullOrWhiteSpace(requestedModelId)
+            if (probeStatus is not ("ready" or "catalog_confirmed"))
+                throw new BackendException("agent-auth-unverified", $"{adapter.DisplayName} 当前状态为 {probeStatus}，未就绪，已拒绝。");
+            string probeModel = !string.IsNullOrWhiteSpace(requestedModelId)
                 ? requestedModelId.Trim()
-                : (mockModels.Models.FirstOrDefault(m => m.Verified || m.UserConfirmed)?.ModelId ?? string.Empty);
+                : (probeModels.Models.FirstOrDefault(m => m.Verified || m.UserConfirmed)?.ModelId ?? string.Empty);
             if (adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3 or AgentProviderKind.DshHeadless or AgentProviderKind.CodexAppServer)
             {
                 bool allowConfirmed = adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3;
-                AgentModelInfo? matchedMock = mockModels.Models.FirstOrDefault(m => string.Equals(m.ModelId, mockModel, StringComparison.OrdinalIgnoreCase));
-                if (matchedMock is null || !(matchedMock.Verified || (allowConfirmed && matchedMock.UserConfirmed)))
-                    throw new BackendException("agent-model-unverified", $"模型 '{mockModel}' 不在 {adapter.DisplayName} 的可用模型列表中，已拒绝。");
-                mockModel = matchedMock.ModelId;
+                AgentModelInfo? matchedModel = probeModels.Models.FirstOrDefault(m => string.Equals(m.ModelId, probeModel, StringComparison.OrdinalIgnoreCase));
+                if (matchedModel is null || !(matchedModel.Verified || (allowConfirmed && matchedModel.UserConfirmed)))
+                    throw new BackendException("agent-model-unverified", $"模型 '{probeModel}' 不在 {adapter.DisplayName} 的可用模型列表中，已拒绝。");
+                probeModel = matchedModel.ModelId;
             }
             return (new AgentChannelRecord(
-                adapter.ProviderId, adapter.Kind, adapter.DisplayName, true, true, false, null, mockModel,
-                mockStatus, mockInfo.Version, "installed", mockInfo.ExecutablePath, mockInfo.AuthState, true, true, true, null, true,
-                mockModels.Models, [], mockInfo.Warnings, adapter.PermissionModeSupport, mockInfo.LoginCommandHint, mockInfo.InstallCommandHint,
-                DateTimeOffset.UtcNow, mockInfo.Capabilities.SupportsCancel), mockModel);
+                adapter.ProviderId, adapter.Kind, adapter.DisplayName, true, true, false, null, probeModel,
+                probeStatus, probeInfo.Version, "installed", probeInfo.ExecutablePath, probeInfo.AuthState, true, true, true, null, true,
+                probeModels.Models, [], probeInfo.Warnings, adapter.PermissionModeSupport, probeInfo.LoginCommandHint, probeInfo.InstallCommandHint,
+                DateTimeOffset.UtcNow, probeInfo.Capabilities.SupportsCancel), probeModel);
         }
 
         AgentChannelProbeResult probed = await ProbeChannelAsync(

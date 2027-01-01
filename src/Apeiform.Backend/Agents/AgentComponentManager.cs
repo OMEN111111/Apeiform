@@ -199,7 +199,7 @@ public static class AgentComponentManager
                 $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 白名单命令：{cmd.DisplaySummary}",
                 $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 计划摘要：{liveDigest[..16]}…（一次性票据核销成功）",
                 $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 当前已检测版本：{version ?? "未安装"}",
-                $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 参数安全校验通过；模拟演练未实际修改本机软件。",
+                $"[{DateTimeOffset.Now:HH:mm:ss}] [DRY-RUN] 参数安全校验通过；干跑校验未实际修改本机软件。",
             ]);
             return new AgentComponentExecuteResult(
                 ChannelId: cleanId,

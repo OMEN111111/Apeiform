@@ -30,7 +30,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.7.0', dataDirectory: '' },
+  appInfo: { appVersion: '0.7.1', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -2176,7 +2176,7 @@ function openMultiViewNodeHistory(node) {
       }
       if (slotTask) {
         const s = slotTask.settings ?? {};
-        const ch = s.channel === 'local-simulation' ? t('simulation') : (s.providerId || s.channel || '');
+        const ch = s.channel === 'provider' ? (s.providerId || '') : t('legacyChannelRemoved');
         if (ch || s.model) infoParts.push(`${ch}${s.model ? ` / ${s.model}` : ''}`);
       }
       if (infoParts.length) main.append(element('div', 'history-export-snippet', infoParts.join(' · ')));
@@ -2273,9 +2273,9 @@ function openNodeHistory(node, task, asset) {
   const settings = task.settings ?? {};
   const availableProviders = providers.available(settings.category ?? 'image') ?? [];
   const prof = settings.providerId ? availableProviders.find((p) => p.id === settings.providerId) : null;
-  const channelName = settings.channel === 'local-simulation'
-    ? t('simulation')
-    : prof?.name || settings.providerName || settings.providerId || settings.channel || '—';
+  const channelName = settings.channel === 'provider'
+    ? (prof?.name || settings.providerName || settings.providerId || '—')
+    : t('legacyChannelRemoved');
   const modelObj = prof?.models?.find((m) => m.id === settings.model);
   const modelLabel = modelObj ? `${modelObj.name} (${modelObj.id})` : (settings.model || '—');
   const costText = task.actualCost != null
@@ -2513,7 +2513,11 @@ function restoreTaskInputs(task) {
     } else if (input.dependencyTaskId && editor.nodes().has(input.nodeId)) selection.push(input.nodeId);
     else unavailable = true;
   }
-  stageCopy({ kind: 'generator', generator: { ...task.settings } });
+  const taskSettings = task.settings ?? {};
+  const restoredGenerator = taskSettings.channel === 'provider'
+    ? { ...taskSettings }
+    : { category: taskSettings.category ?? 'image', channel: 'provider', providerId: null, model: null, count: taskSettings.count ?? 1 };
+  stageCopy({ kind: 'generator', generator: restoredGenerator });
   editor.addNodes(created, selection);
   editor.fit(selection);
   if (unavailable) showError(new Error(t('inputsUnavailable')));
@@ -2525,6 +2529,7 @@ async function submitSelection() {
   const generators = nodes.filter((node) => node?.kind === 'generator');
   if (!generators.length) throw new Error(t('generatorNeeded'));
   if (new Set(generators.map((node) => node.generator?.category)).size > 1) throw new Error(t('mismatchGenerators'));
+  if (generators.some((node) => node.generator?.channel !== 'provider' || !node.generator?.providerId)) throw new Error(t('channelNeeded'));
   if (generators.some((node) => !node.generator?.model)) throw new Error(t('modelNeeded'));
   if (nodes.some((node) => node?.kind === 'asset' && !node.assetId)) throw new Error(t('chooseProjectAsset'));
   for (const mv of nodes.filter((node) => node?.kind === 'multiview')) {
@@ -2824,7 +2829,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.0', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.1', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

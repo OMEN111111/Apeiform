@@ -409,6 +409,11 @@ export function formatProviderBalance(balance, profile, text) {
   return `${label} ${sym}${num.toFixed(2)} ${code}`;
 }
 
+export function canRunProviderBinding(binding, profiles) {
+  return Boolean(binding) && profiles.some((profile) =>
+    profile.enabled !== false && profile.id === binding.id && profile.revision === binding.revision);
+}
+
 export function createProvidersPane({ byId, text, call, onChange, onBalanceChange }) {
   const providerDialog = byId('providers-inline-template');
   const inlineHost = byId('settings-providers-inline-host');
@@ -1536,7 +1541,7 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     },
     getBalanceState,
     ensureBalance,
-    canRun: (binding) => !binding || profiles.some((profile) => profile.enabled !== false && profile.id === binding.id && profile.revision === binding.revision),
+    canRun: (binding) => canRunProviderBinding(binding, profiles),
     available: (category) => profiles.filter((profile) => profile.category === category && profile.enabled !== false),
     localWorkflows: () => profiles.filter((profile) => profile.enabled !== false && profile.kind === 'comfyui')
       .flatMap((profile) => profile.models.map((model) => ({ profile, model }))),

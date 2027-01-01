@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
                     settings = preferences.Value,
                     initialProject = activeManifest ?? launch.ManifestPath,
                     maximized = WindowState == FormWindowState.Maximized,
-                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.0",
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.1",
                     dataDirectory = launch.DataDirectory,
                 };
             case "desktop.windowAction":
@@ -341,7 +341,7 @@ internal sealed partial class MainWindow
                 }
 
                 string modeLabel = uiReq.DryRun
-                    ? NativeText("干跑演练（不会修改本机已装软件）", "Dry-run simulation (no local software modified)")
+                    ? NativeText("干跑校验（不会修改本机已装软件）", "Dry-run validation (no local software modified)")
                     : NativeText("实际执行官方安装/更新命令", "Live execution of official install/update command");
                 string prompt = NativeText(
                     $"确认执行组件操作？\n\n组件：{freshPlan.ComponentName}\n模式：{modeLabel}\n官方来源：{freshPlan.OfficialSource}\n白名单命令：{freshPlan.CommandSummary}\n计划摘要：{freshPlan.PlanDigestSha256[..16]}…",

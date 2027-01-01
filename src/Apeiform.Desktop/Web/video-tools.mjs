@@ -93,16 +93,14 @@ export function createVideoTools({
 
   function fillVideoChannels(channelSel, modelSel, onSync = null) {
     const available = profiles('video');
-    const items = [['local-simulation', text('simulation')], ...available.map((p) => [p.id, p.name])];
+    const items = [['', text('chooseChannel')], ...available.map((p) => [p.id, p.name])];
     const prevChannel = channelSel.value;
     channelSel.replaceChildren(...items.map(([id, name]) => new Option(name, id)));
     if (prevChannel && items.some(([id]) => id === prevChannel)) channelSel.value = prevChannel;
 
     const syncModels = () => {
       const provider = available.find((p) => p.id === channelSel.value);
-      const models = channelSel.value === 'local-simulation'
-        ? [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }]
-        : (provider?.models ?? []);
+      const models = provider?.models ?? [];
       modelSel.replaceChildren(new Option(text('chooseModel'), ''), ...models.map((m) => new Option(m.name || m.id, m.id)));
       if (models.length) modelSel.value = models[0].id;
       onSync?.(provider, modelSel.value);
@@ -136,10 +134,13 @@ export function createVideoTools({
 
   function createIndependentVideoNode(taskType, sourceNode, asset, options = {}) {
     const available = profiles('video');
-    const chosenChannel = options.channel || available[0]?.id || 'local-simulation';
-    const simulated = !chosenChannel || chosenChannel === 'local-simulation';
-    const provider = simulated ? null : available.find((p) => p.id === chosenChannel);
-    const chosenModel = options.model || (simulated ? 'sim-standard' : (provider?.models?.[0]?.id || ''));
+    const chosenChannel = options.channel ?? available[0]?.id ?? '';
+    const provider = available.find((p) => p.id === chosenChannel) ?? null;
+    const chosenModel = options.model || (provider?.models?.[0]?.id || '');
+    if (!provider || !chosenModel) {
+      showNotice?.(text('modelNeeded'));
+      return { generatorNode: null, created: [], selectionIds: [] };
+    }
     const caps = getVideoCapabilities(provider, chosenModel);
     const params = {
       ...caps.defaults,
@@ -173,11 +174,10 @@ export function createVideoTools({
       height: 290,
       generator: {
         category: 'video',
-        channel: simulated ? 'local-simulation' : 'provider',
-        providerId: simulated ? null : chosenChannel,
-        model: chosenModel || null,
+        channel: 'provider',
+        providerId: provider.id,
+        model: chosenModel,
         count: 1,
-        scenario: 'success',
         parameters: JSON.stringify(params),
       },
     });
@@ -605,12 +605,12 @@ export function createVideoTools({
 
     byId('ve-place-node').onclick = () => {
       if (!editState) return;
-      createIndependentVideoNode('video_edit', node, asset, {
+      const created = createIndependentVideoNode('video_edit', node, asset, {
         channel: channelSel.value,
         model: modelSel.value,
         prompt: promptEl.value,
       });
-      dialog.close();
+      if (created?.generatorNode) dialog.close();
     };
 
     byId('ve-submit-remote').onclick = async () => {
@@ -682,8 +682,8 @@ export function createVideoTools({
     });
 
     byId('vx-place-node').onclick = () => {
-      createIndependentVideoNode('video_extend', node, asset, buildOpts());
-      dialog.close();
+      const created = createIndependentVideoNode('video_extend', node, asset, buildOpts());
+      if (created?.generatorNode) dialog.close();
     };
     byId('vx-submit-remote').onclick = async () => {
       const created = createIndependentVideoNode('video_extend', node, asset, buildOpts());

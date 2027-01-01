@@ -12,11 +12,6 @@ import {
   AGENT_TASK_TYPES, channelNodeAvailability, defaultAgentTaskData, normalizeAgentTaskData,
 } from './agent-node.mjs';
 
-const simulations = [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }];
-const scenarios = [
-  ['success', 'scenarioSuccess'], ['offline', 'scenarioOffline'], ['rate-limit', 'scenarioRate'],
-  ['low-balance', 'scenarioBalance'], ['partial', 'scenarioPartial'], ['cancel-failed', 'scenarioCancel'], ['unknown', 'scenarioUnknown'],
-];
 const editableKinds = new Set(['text', 'generator', 'asset', 'group', 'task-output', 'multiview', 'keyframe-pair', 'director', 'agent', 'manifest', 'stage', 'gate']);
 export const nodeControlZoom = .55;
 
@@ -33,11 +28,11 @@ export function newCanvasNode(kind, t = (key) => key) {
   if (kind === 'multiview-gen') {
     return {
       kind: 'generator',
-      generator: { category: 'image', channel: 'local-simulation', model: null, count: 1, scenario: 'success' },
+      generator: { category: 'image', channel: 'provider', providerId: null, model: null, count: 1 },
       multiViewGen: defaultMultiViewGenData('mode1'),
     };
   }
-  return { kind: 'generator', generator: { category: kind, channel: 'local-simulation', model: null, count: 1, scenario: 'success' } };
+  return { kind: 'generator', generator: { category: kind, channel: 'provider', providerId: null, model: null, count: 1 } };
 }
 
 function setOptions(select, items, value) {
@@ -146,7 +141,7 @@ export function createNodeEditor({
         clearBtn: card.querySelector('[data-kf-clear="last"]'),
       },
     };
-    const channel = field('channel'), model = field('model'), countLabel = field('count-label'), count = field('count'), scenario = field('scenario');
+    const channel = field('channel'), model = field('model'), countLabel = field('count-label'), count = field('count');
     const providerBalanceRow = field('provider-balance-row'), providerBalanceText = field('provider-balance-text'), providerBalanceRefresh = field('provider-balance-refresh');
     const mvGenPanel = field('mv-gen-panel'), mvGenAll = field('mv-gen-all'), mvGenNone = field('mv-gen-none'), mvGenViews = field('mv-gen-views');
     const endpointSummary = field('workflow-endpoint-summary');
@@ -311,8 +306,7 @@ export function createNodeEditor({
 
     function currentModelCaps(settings) {
       if (!settings || settings.category !== 'model') return getModelCapabilities(null, null);
-      const simulated = !settings.providerId || settings.channel === 'local-simulation';
-      const profile = simulated ? null : profiles(settings.category).find((entry) => entry.id === settings.providerId);
+      const profile = settings.providerId ? profiles(settings.category).find((entry) => entry.id === settings.providerId) : null;
       return getModelCapabilities(profile, settings.model);
     }
 
@@ -366,21 +360,18 @@ export function createNodeEditor({
 
     function syncGenerator(settings) {
       const available = profiles(settings.category);
-      const profile = available.find(({ id }) => id === settings.providerId);
-      const provider = settings.providerId ?? 'local-simulation';
-      const items = [['local-simulation', text('simulation')], ...available.map(({ id, name }) => [id, name])];
+      const profile = settings.providerId ? available.find(({ id }) => id === settings.providerId) : null;
+      const provider = settings.providerId ?? '';
+      const items = [['', text('chooseChannel')], ...available.map(({ id, name }) => [id, name])];
       if (settings.providerId && !profile) items.push([settings.providerId, text('unavailableProvider')]);
       setOptions(channel, items, provider);
-      const simulated = provider === 'local-simulation';
-      const models = simulated ? simulations : profile?.models ?? [];
+      const models = profile?.models ?? [];
       const selected = models.find((entry) => entry.id === settings.model);
       const options = [['', text('chooseModel')], ...models.map(({ id, name }) => [id, name])];
-      if (settings.model && !selected) options.push([settings.model, settings.model]);
-      setOptions(model, options, settings.model ?? '');
-      setOptions(scenario, scenarios.map(([id, key]) => [id, text(key)]), settings.scenario ?? 'success');
-      field('scenario-label').hidden = !simulated;
+      if (profile && settings.model && !selected) options.push([settings.model, settings.model]);
+      setOptions(model, options, profile ? (settings.model ?? '') : '');
       if (providerBalanceRow && providerBalanceText && providerBalanceRefresh) {
-        if (simulated || !profile || profile.kind !== 'json-api') {
+        if (!profile || profile.kind !== 'json-api') {
           providerBalanceRow.hidden = true;
           delete providerBalanceRow.dataset.low;
         } else if (!profile.api?.balancePath) {
@@ -1342,8 +1333,7 @@ export function createNodeEditor({
     function applyVideoParameters(control) {
       if (!canEdit() || !current?.generator || current.generator.category !== 'video') return;
       const settings = current.generator;
-      const simulated = !settings.providerId || settings.channel === 'local-simulation';
-      const profile = simulated ? null : profiles('video').find((entry) => entry.id === settings.providerId);
+      const profile = settings.providerId ? profiles('video').find((entry) => entry.id === settings.providerId) : null;
       const vCaps = getVideoCapabilities(profile, settings.model);
       const vis = getVisibleVideoFields(vCaps, videoTaskType.value || vCaps.defaults.taskType);
       const next = { taskType: vis.taskType };
@@ -1465,10 +1455,8 @@ export function createNodeEditor({
     }
     assetSelect.addEventListener('change', () => apply({ assetId: assetSelect.value || null }, assetSelect));
     channel.addEventListener('change', () => {
-      const simulated = channel.value === 'local-simulation';
       setError();
-      updateGenerator({ channel: simulated ? 'local-simulation' : 'provider', providerId: simulated ? null : channel.value,
-        model: null, scenario: 'success', parameters: null }, channel);
+      updateGenerator({ channel: 'provider', providerId: channel.value || null, model: null, parameters: null }, channel);
     });
     providerBalanceRefresh?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1490,7 +1478,7 @@ export function createNodeEditor({
       } else if (settings?.category === 'model' && settings?.parameters) {
         try {
           const parsed = JSON.parse(settings.parameters) || {};
-          const caps = getModelCapabilities(settings.channel === 'local-simulation' ? null : profile, model.value);
+          const caps = getModelCapabilities(profile, model.value);
           if (parsed.taskType && !caps.tasks.includes(parsed.taskType)) {
             delete parsed.taskType;
             delete parsed.multiView;
@@ -1507,7 +1495,6 @@ export function createNodeEditor({
     count.addEventListener('blur', () => {
       if (current?.generator && !count.validity.valid) { count.value = current.generator.count; setError(); }
     });
-    scenario.addEventListener('change', () => updateGenerator({ scenario: scenario.value }, scenario));
     media.addEventListener('error', () => { media.hidden = true; });
     imageToolbar?.addEventListener('pointerdown', (event) => { event.stopPropagation(); });
     imageToolbar?.addEventListener('click', (event) => {

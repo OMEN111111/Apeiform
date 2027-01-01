@@ -1984,18 +1984,19 @@ public sealed class McpToolExecutor
     private static GeneratorSettings ParseGenerator(JsonElement parent, GeneratorSettings? existing)
     {
         if (!parent.TryGetProperty("generator", out JsonElement g) || g.ValueKind != JsonValueKind.Object)
-            return existing ?? new GeneratorSettings("image", "local-simulation", null, 1, "success", null, null);
+            return existing ?? new GeneratorSettings("image", "provider", null, 1);
 
         string category = TryString(g, "category") ?? existing?.Category ?? "image";
-        string channel = TryString(g, "channel") ?? existing?.Channel ?? "local-simulation";
+        string channel = TryString(g, "channel") ?? existing?.Channel ?? "provider";
+        if (channel != "provider")
+            throw new ProjectException("invalid_generator_channel", "本地模拟渠道已移除，生成器只能绑定真实生成渠道。");
         Guid? providerId = g.TryGetProperty("providerId", out _) ? TryGuid(g, "providerId") : existing?.ProviderId;
         string? model = g.TryGetProperty("model", out _) ? TryString(g, "model") : existing?.Model;
         int count = TryInt(g, "count") ?? existing?.Count ?? 1;
         string? parameters = g.TryGetProperty("parameters", out _)
             ? (TryString(g, "parameters") is { } rp ? AgentProcessLauncher.RedactSecrets(rp) : null)
             : existing?.Parameters;
-        string scenario = g.TryGetProperty("scenario", out _) ? (TryString(g, "scenario") ?? "success") : (existing?.Scenario ?? "success");
-        return new GeneratorSettings(category, channel, model, Math.Clamp(count, 1, 8), scenario, providerId, parameters);
+        return new GeneratorSettings(category, channel, model, Math.Clamp(count, 1, 8), providerId, parameters);
     }
 
     private static McpToolCallResponse McpSuccess(object value, AgentCanvasMutationSummary? change = null) =>

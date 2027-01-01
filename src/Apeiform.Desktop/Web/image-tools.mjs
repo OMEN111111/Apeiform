@@ -52,13 +52,11 @@ export function createImageTools({
 
   function fillChannels(channelSelect, modelSelect) {
     const available = profiles('image');
-    const items = [['local-simulation', text('simulation')], ...available.map((p) => [p.id, p.name])];
+    const items = [['', text('chooseChannel')], ...available.map((p) => [p.id, p.name])];
     channelSelect.replaceChildren(...items.map(([id, name]) => new Option(name, id)));
     const syncModels = () => {
       const provider = available.find((p) => p.id === channelSelect.value);
-      const models = channelSelect.value === 'local-simulation'
-        ? [{ id: 'sim-standard', name: 'Sim Standard' }, { id: 'sim-fast', name: 'Sim Fast' }]
-        : (provider?.models ?? []);
+      const models = provider?.models ?? [];
       modelSelect.replaceChildren(new Option(text('chooseModel'), ''), ...models.map((m) => new Option(m.name || m.id, m.id)));
       if (models.length) modelSelect.value = models[0].id;
     };
@@ -431,11 +429,10 @@ export function createImageTools({
             kind: 'generator', ...nextOrigin(node, 290, 0), width: 316, height: 252,
             generator: {
               category: 'image',
-              channel: channel === 'local-simulation' ? 'local-simulation' : 'provider',
-              providerId: channel === 'local-simulation' ? null : channel,
+              channel: 'provider',
+              providerId: channel || null,
               model,
               count: 1,
-              scenario: 'success',
             },
           },
         ];
@@ -514,8 +511,8 @@ export function createImageTools({
             {
               kind: 'generator', ...nextOrigin(node, 290, 0), width: 316, height: 252,
               generator: {
-                category: 'image', channel: channel === 'local-simulation' ? 'local-simulation' : 'provider',
-                providerId: channel === 'local-simulation' ? null : channel, model, count: 1, scenario: 'success',
+                category: 'image', channel: 'provider', providerId: channel || null,
+                model, count: 1,
                 parameters: JSON.stringify({ size: `${w}x${h}` }),
               },
             },
@@ -583,8 +580,8 @@ export function createImageTools({
             {
               kind: 'generator', ...nextOrigin(node, 310, 0), width: 316, height: 252,
               generator: {
-                category: 'image', channel: channel === 'local-simulation' ? 'local-simulation' : 'provider',
-                providerId: channel === 'local-simulation' ? null : channel, model, count: 1, scenario: 'success',
+                category: 'image', channel: 'provider', providerId: channel || null,
+                model, count: 1,
                 parameters: JSON.stringify({ size: `${w}x${h}` }),
               },
             },
@@ -671,8 +668,8 @@ export function createImageTools({
             {
               kind: 'generator', ...nextOrigin(node, 290, 0), width: 316, height: 252,
               generator: {
-                category: 'image', channel: channel === 'local-simulation' ? 'local-simulation' : 'provider',
-                providerId: channel === 'local-simulation' ? null : channel, model, count: 1, scenario: 'success',
+                category: 'image', channel: 'provider', providerId: channel || null,
+                model, count: 1,
                 parameters: JSON.stringify({ outputFormat: 'png' }),
               },
             },

@@ -1,7 +1,7 @@
 namespace Apeiform.Contracts;
 
 public sealed record GeneratorSettings(string Category, string Channel, string? Model, int Count,
-    string Scenario = "success", Guid? ProviderId = null, string? Parameters = null);
+    Guid? ProviderId = null, string? Parameters = null);
 
 public sealed record FrozenInput(Guid NodeId, string Kind, string? Text = null, Guid? AssetId = null,
     string? AssetHash = null, Guid? DependencyTaskId = null, string? TextRole = null, string? AssetKind = null,
