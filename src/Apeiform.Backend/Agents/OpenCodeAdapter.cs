@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Apeiform.Contracts;
 
 namespace Apeiform.Backend.Agents;
@@ -55,7 +57,7 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
             return new AgentModelListResult(
                 ProviderId,
                 [],
-                "获取 opencode 模型列表超时（≤5s），可能尚未完成认证（请运行 opencode auth login）。");
+                "读取 OpenCode 模型列表超时，请确认本机 OpenCode 已配置模型后重试。");
         }
 
         if (run.ExitCode != 0 || !string.IsNullOrWhiteSpace(run.LaunchError))
@@ -63,11 +65,11 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
             return new AgentModelListResult(
                 ProviderId,
                 [],
-                "未能获取 opencode 模型列表（命令返回异常，不阻塞会话配置）。");
+                "未能读取 OpenCode 模型列表，请确认本机 OpenCode 已配置模型后重试。");
         }
 
         AgentModelInfo[] models = ParseModelList(run.StdOut);
-        string? warning = models.Length == 0 ? "opencode 未返回可用模型，请确认已完成模型渠道配置。" : null;
+        string? warning = models.Length == 0 ? "OpenCode 未返回可用模型，请先完成本机 OpenCode 的模型配置。" : null;
         return new AgentModelListResult(ProviderId, models, warning);
     }
 
@@ -91,7 +93,12 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
 
             int slash = rawLine.IndexOf('/');
             string? providerLabel = slash > 0 ? rawLine[..slash] : null;
-            models.Add(new AgentModelInfo(rawLine, rawLine, providerLabel));
+            models.Add(new AgentModelInfo(
+                rawLine,
+                rawLine,
+                providerLabel,
+                Description: "来自本机 OpenCode 模型列表",
+                Source: "opencode-models"));
         }
 
         return [.. models];
@@ -127,13 +134,14 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
             projectRoot,
             _acpOptions,
             onEvent,
-            onPermission);
+            onPermission,
+            BuildEnvironment(modelId, options?.McpServer));
         try
         {
             client.Start();
             await client.InitializeAsync(ct).ConfigureAwait(false);
             string externalSessionId = await client.NewSessionAsync(projectRoot, ct).ConfigureAwait(false);
-            return new OpenCodeRuntimeSession(client, externalSessionId);
+            return new OpenCodeRuntimeSession(client, externalSessionId, modelId);
         }
         catch
         {
@@ -142,22 +150,85 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
         }
     }
 
+    private static IReadOnlyDictionary<string, string>? BuildEnvironment(string? modelId, McpLaunchBinding? mcp)
+    {
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? configContent = BuildConfigContent(modelId, mcp);
+        if (configContent is not null)
+            environment["OPENCODE_CONFIG_CONTENT"] = configContent;
+        if (mcp is not null)
+        {
+            foreach ((string key, string value) in mcp.EnvironmentVariables)
+                environment[key] = value;
+        }
+        return environment.Count == 0 ? null : environment;
+    }
+
+    private static string? BuildConfigContent(string? modelId, McpLaunchBinding? mcp)
+    {
+        if (string.IsNullOrWhiteSpace(modelId) && mcp is null)
+            return null;
+
+        JsonObject root = new();
+        string? existing = Environment.GetEnvironmentVariable("OPENCODE_CONFIG_CONTENT");
+        if (!string.IsNullOrWhiteSpace(existing))
+        {
+            try
+            {
+                if (JsonNode.Parse(existing) is JsonObject parsed)
+                    root = parsed;
+            }
+            catch (JsonException)
+            {
+                root = new JsonObject();
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(modelId))
+            root["model"] = modelId.Trim();
+
+        if (mcp is not null)
+        {
+            JsonObject servers = root["mcp"] as JsonObject ?? new JsonObject();
+            root["mcp"] = servers;
+
+            var command = new JsonArray();
+            command.Add(mcp.ExecutablePath);
+            foreach (string argument in mcp.Arguments)
+                command.Add(argument);
+
+            var serverEnv = new JsonObject();
+            foreach (string key in mcp.EnvironmentVariables.Keys)
+                serverEnv[key] = "{env:" + key + "}";
+
+            servers[mcp.ServerName] = new JsonObject
+            {
+                ["type"] = "local",
+                ["command"] = command,
+                ["environment"] = serverEnv,
+                ["enabled"] = true,
+            };
+        }
+
+        return root.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+    }
+
     [GeneratedRegex(@"\x1B\[[0-?]*[ -/]*[@-~]")]
     private static partial Regex AnsiPattern();
 
-    [GeneratedRegex(@"^[\w.\-]+(/[\w.\-@:]+)?$")]
+    [GeneratedRegex(@"^[\w.\-@:]+(?:/[\w.\-@:]+)*$")]
     private static partial Regex ModelIdPattern();
 
     [GeneratedRegex(@"^[-_.]+$")]
     private static partial Regex AllDashPattern();
 
-    private sealed class OpenCodeRuntimeSession(AcpClient client, string externalSessionId) : IAgentRuntimeSession
+    private sealed class OpenCodeRuntimeSession(AcpClient client, string externalSessionId, string? modelId) : IAgentRuntimeSession
     {
         public string? ExternalSessionId => externalSessionId;
 
         public bool IsRunning => client.IsRunning;
 
-        public string? ModelId => null;
+        public string? ModelId => string.IsNullOrWhiteSpace(modelId) ? null : modelId.Trim();
 
         public Task<string> SendPromptAsync(Guid sessionId, Guid turnId, string prompt, CancellationToken ct = default) =>
             client.SendPromptAsync(sessionId, turnId, externalSessionId, prompt, ct);

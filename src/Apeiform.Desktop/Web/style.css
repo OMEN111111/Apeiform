@@ -5217,6 +5217,124 @@ label.checkbox-field input[type="checkbox"], .checkbox-field input[type="checkbo
 .settings-ch-remove-btn:hover:not(:disabled) {
   background: var(--error-bg);
 }
+.settings-ch-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.settings-ch-manual-model {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: end;
+}
+.settings-ch-manual-model > span {
+  grid-column: 1 / -1;
+}
+.settings-ch-manual-model input {
+  min-width: 0;
+  min-height: 28px;
+  font-size: var(--text-sm);
+}
+.settings-action-result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--success-border);
+  background: var(--success-bg);
+  color: var(--success-text);
+  font-size: var(--text-sm);
+}
+.settings-action-result[data-tone="error"] {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+.settings-action-result[data-tone="warning"] {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+.settings-action-result[hidden] { display: none; }
+.settings-action-log {
+  margin-top: var(--space-1);
+  color: var(--text-secondary);
+}
+.settings-action-log summary {
+  cursor: pointer;
+  font-size: var(--text-xs);
+}
+.settings-action-log-pre {
+  margin: var(--space-1) 0 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.blender-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.blender-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--border-subtle);
+  background: var(--bg-2);
+}
+.blender-status-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.settings-inline-confirm {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-xs);
+  border: var(--border-width) solid var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  font-size: var(--text-xs);
+}
+.settings-path-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.settings-path-line code {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.settings-path-line button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.wizard-step-hint {
+  margin: 0;
+  min-height: 1.25em;
+  color: var(--warning-text);
+}
 
 /* Accessible Toggle Switch */
 .settings-switch {
@@ -5357,6 +5475,21 @@ label.checkbox-field input[type="checkbox"], .checkbox-field input[type="checkbo
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+.wizard-info-box .field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.wizard-info-box .field > span:first-child {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+.wizard-info-box .field input,
+.wizard-info-box .field select {
+  width: 100%;
+  min-width: 0;
 }
 .wizard-probe-head {
   display: flex;

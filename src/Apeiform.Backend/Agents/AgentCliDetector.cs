@@ -48,8 +48,7 @@ public static partial class AgentCliDetector
         if (versionTimedOut)
             warnings.Add("获取 opencode 版本超时（≤4s）。");
 
-        // Zero-quota rule: do not read auth.json and do not send model requests.
-        warnings.Add("登录态无法通过零额度命令直接确认，发起会话前请确保已运行 opencode auth login。");
+        // Zero-quota rule: do not read auth.json; model availability is checked by `opencode models`.
 
         return new AgentProviderInfo(
             Id: "opencode",
@@ -158,8 +157,8 @@ public static partial class AgentCliDetector
         var warnings = new List<string>
         {
             hasStreamJson
-                ? "Claude Code 已安装且 CLI 支持 stream-json 无头模式，但渠道尚未接入（本机未订阅）。"
-                : "Claude Code 已安装，但 CLI 未提供 stream-json 无头模式，渠道不可接入。",
+                ? "Claude Code 已安装，但渠道尚未接入（本机未订阅）。"
+                : "Claude Code 已安装，但当前命令行工具不满足接入要求，渠道不可接入。",
         };
         (string? version, bool versionTimedOut) = await ProbeVersionAsync(exe, ["--version"], ct).ConfigureAwait(false);
         if (versionTimedOut)
@@ -516,7 +515,6 @@ public static partial class AgentCliDetector
         string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var list = new List<string>
         {
-            @"D:\Software\05_AI\DSH\resources\runtime\cli\bin\dsh.cmd",
             Path.Combine(localAppData, "Programs", "DSH", "resources", "runtime", "cli", "bin", "dsh.cmd"),
             Path.Combine(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd"),
             Path.Combine(programFiles, "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd"),

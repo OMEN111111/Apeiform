@@ -337,7 +337,7 @@ public static class AgentComponentManager
                 CommandName: null,
                 Arguments: [],
                 DisplaySummary: "由 T3 Code 组件统一维护（无独立 agy CLI）",
-                Note: "Antigravity 渠道经 T3 Code 官方 provider 触达，请在 T3 Code 渠道执行更新。"),
+                Note: "Antigravity 由 T3 Code 统一维护，请在 T3 Code 渠道执行更新。"),
 
             ("dsh", _) => new AllowlistedCommand(
                 "DeepSeek Harness (DSH)",

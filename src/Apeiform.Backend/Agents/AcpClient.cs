@@ -73,6 +73,7 @@ public sealed class AcpClient : IAsyncDisposable
     private readonly string _executablePath;
     private readonly IReadOnlyList<string> _arguments;
     private readonly string _workingDirectory;
+    private readonly IReadOnlyDictionary<string, string>? _environment;
     private readonly AcpClientOptions _options;
     private readonly Func<AgentStreamEvent, Task>? _onEvent;
     private readonly Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>>? _onPermission;
@@ -100,13 +101,15 @@ public sealed class AcpClient : IAsyncDisposable
         string workingDirectory,
         AcpClientOptions? options = null,
         Func<AgentStreamEvent, Task>? onEvent = null,
-        Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>>? onPermission = null)
+        Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>>? onPermission = null,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
         _executablePath = executablePath;
         _arguments = arguments;
         _workingDirectory = workingDirectory;
+        _environment = environment;
         _options = options ?? new AcpClientOptions();
         _onEvent = onEvent;
         _onPermission = onPermission;
@@ -125,6 +128,11 @@ public sealed class AcpClient : IAsyncDisposable
             throw new BackendException("invalid-working-directory", "The project working directory for the Agent subprocess does not exist.");
 
         ProcessStartInfo start = AgentProcessLauncher.CreateStartInfo(_executablePath, _arguments, _workingDirectory);
+        if (_environment is not null)
+        {
+            foreach ((string key, string value) in _environment)
+                start.Environment[key] = value;
+        }
         Process process;
         try
         {

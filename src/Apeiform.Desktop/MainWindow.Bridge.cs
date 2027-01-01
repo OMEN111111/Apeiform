@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
                     settings = preferences.Value,
                     initialProject = activeManifest ?? launch.ManifestPath,
                     maximized = WindowState == FormWindowState.Maximized,
-                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.1",
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.2",
                     dataDirectory = launch.DataDirectory,
                 };
             case "desktop.windowAction":
@@ -134,6 +134,31 @@ internal sealed partial class MainWindow
                     UseShellExecute = false,
                 })) { }
                 return true;
+            case "desktop.openDataFolder":
+                {
+                    string dir = Path.GetFullPath(launch.DataDirectory);
+                    Directory.CreateDirectory(dir);
+                    using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe")
+                    {
+                        Arguments = $"\"{dir}\"",
+                        UseShellExecute = false,
+                    })) { }
+                    return true;
+                }
+            case "desktop.openProjectFolder":
+                {
+                    if (string.IsNullOrWhiteSpace(activeManifest))
+                        throw new BridgeException("project_missing", NativeText("当前没有打开的项目。", "No project is open."));
+                    string? dir = Path.GetDirectoryName(Path.GetFullPath(activeManifest));
+                    if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                        throw new BridgeException("project_missing", NativeText("当前项目目录不存在。", "The project folder no longer exists."));
+                    using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe")
+                    {
+                        Arguments = $"\"{dir}\"",
+                        UseShellExecute = false,
+                    })) { }
+                    return true;
+                }
             case "desktop.savePreferences":
                 var settings = preferences.Save(Payload<Settings>(call));
                 UpdateFrameColor();
@@ -263,7 +288,10 @@ internal sealed partial class MainWindow
             case "agents.providers":
                 return await BackendCall<AgentProviderInfo[]>(call.Method);
             case "agents.models":
-                return await BackendCall<AgentModelListResult>(call.Method, Payload<AgentListModelsRequest>(call));
+                {
+                    AgentListModelsRequest modelsReq = Payload<AgentListModelsRequest>(call);
+                    return await BackendCall<AgentModelListResult>(call.Method, modelsReq with { ProjectPath = modelsReq.ProjectPath ?? activeManifest });
+                }
             case "agents.channels.list":
                 return await BackendCall<AgentChannelRecord[]>(call.Method);
             case "agents.channels.probe":
@@ -272,7 +300,10 @@ internal sealed partial class MainWindow
                 return await BackendCall<AgentChannelProbeResult>(call.Method, probeReq with { ProjectPath = probeReq.ProjectPath ?? activeManifest });
             }
             case "agents.channels.save":
-                return await BackendCall<AgentChannelRecord>(call.Method, Payload<AgentChannelSaveRequest>(call));
+                {
+                    AgentChannelSaveRequest saveReq = Payload<AgentChannelSaveRequest>(call);
+                    return await BackendCall<AgentChannelRecord>(call.Method, saveReq with { ProjectPath = saveReq.ProjectPath ?? activeManifest });
+                }
             case "agents.channels.delete":
                 return await BackendCall<bool>(call.Method, Payload<AgentChannelDeleteRequest>(call));
             case "agents.channels.setEnabled":
@@ -450,6 +481,8 @@ internal sealed partial class MainWindow
                 return await BackendCall<BlenderStatusInfo>(call.Method);
             case "blender.config.save":
                 return await BackendCall<BlenderStatusInfo>(call.Method, Payload<BlenderConfigSaveRequest>(call));
+            case "blender.launch":
+                return await BackendCall<bool>(call.Method);
             case "blender.model.run":
                 return await CanvasCommand<BlenderRunModelingRequest, BlenderRunModelingResult>(call, request => request.ManifestPath);
             case "blender.tasks.list":

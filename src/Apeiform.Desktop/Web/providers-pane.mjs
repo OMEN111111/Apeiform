@@ -423,8 +423,8 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     inlineHost.replaceChildren(...moved);
     providerDialog.remove();
   }
-  let profiles = [], editing, pending = false, discovered = [], confirmingDelete = false;
-  let pendingDeleteId = null;
+  let profiles = [], editing, pending = false, discovered = [];
+  let pendingDelete = null, pendingDeleteTimer = null;
   let workflows = [], workflowId = null;
   let category = 'image', method = null, nameAuto = false;
   const balanceCache = new Map();
@@ -487,9 +487,46 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
   };
   function feedback(message, error = false) {
     const status = get('feedback');
-    status.textContent = message;
-    status.hidden = !message;
+    status.textContent = error
+      ? `${text('settingsActionFailed')}${message ? `：${message}` : ''}`
+      : message;
+    status.hidden = !status.textContent;
     status.classList.toggle('issue', error);
+    status.dataset.tone = error ? 'error' : 'success';
+  }
+
+  function clearPendingDelete() {
+    if (pendingDeleteTimer) clearTimeout(pendingDeleteTimer);
+    pendingDeleteTimer = null;
+    if (pendingDelete) {
+      if (pendingDelete.button.isConnected) pendingDelete.button.textContent = text('removeProvider');
+      pendingDelete.cancel?.remove();
+      pendingDelete = null;
+    }
+  }
+
+  function armDelete(profileId, button, confirm) {
+    if (pendingDelete?.profileId === profileId) {
+      clearPendingDelete();
+      void confirm();
+      return;
+    }
+    clearPendingDelete();
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'quiet settings-sm-btn provider-delete-cancel';
+    cancel.textContent = text('cancel');
+    cancel.addEventListener('click', () => {
+      clearPendingDelete();
+      if (get('overview') && !get('overview').hidden) renderProfiles();
+    });
+    button.textContent = text('confirmRemoveProvider');
+    button.insertAdjacentElement('afterend', cancel);
+    pendingDelete = { profileId, button, cancel };
+    pendingDeleteTimer = setTimeout(() => {
+      clearPendingDelete();
+      if (get('overview') && !get('overview').hidden) renderProfiles();
+    }, 8000);
   }
 
   function renderProfiles() {
@@ -533,18 +570,7 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
       remove.type = 'button';
       remove.className = 'secondary settings-sm-btn settings-ch-remove-btn';
       remove.textContent = text('removeProvider');
-      remove.addEventListener('click', () => {
-        if (pendingDeleteId === profile.id) {
-          pendingDeleteId = null;
-          void deleteProvider(profile);
-          return;
-        }
-        pendingDeleteId = profile.id;
-        remove.textContent = text('confirmRemoveProvider');
-        const listFeedback = get('list-feedback');
-        listFeedback.textContent = text('deleteProviderHint');
-        listFeedback.hidden = false;
-      });
+      remove.addEventListener('click', () => armDelete(profile.id, remove, () => deleteProvider(profile)));
       actions.append(edit, toggle, remove);
       item.append(info, actions);
       return item;
@@ -555,22 +581,29 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
 
   async function toggleProvider(profile) {
     await io(async () => {
-      await call('providers.save', {
-        profile: { ...profile, enabled: profile.enabled === false },
-        credential: null,
-        clearCredential: false,
-      });
-      await refresh();
-      showOverview(text(profile.enabled === false ? 'providerEnabledNotice' : 'providerDisabledNotice')
-        .replace('{name}', profile.name));
+      try {
+        await call('providers.save', {
+          profile: { ...profile, enabled: profile.enabled === false },
+          credential: null,
+          clearCredential: false,
+        });
+        await refresh();
+        showOverview(text('settingsActionOk'));
+      } catch (error) {
+        showOverview(`${text('settingsActionFailed')}：${error.message || text('genericError')}`);
+      }
     });
   }
 
   async function deleteProvider(profile) {
     await io(async () => {
-      await call('providers.delete', { id: profile.id });
-      await refresh();
-      showOverview(text('providerDeleted'));
+      try {
+        await call('providers.delete', { id: profile.id });
+        await refresh();
+        showOverview(text('settingsActionOk'));
+      } catch (error) {
+        showOverview(`${text('settingsActionFailed')}：${error.message || text('genericError')}`);
+      }
     });
   }
 
@@ -580,6 +613,7 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
   }
 
   function showOverview(message = '') {
+    clearPendingDelete();
     method = null;
     editing = null;
     get('credential').value = '';
@@ -589,13 +623,16 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     get('overview').hidden = false;
     showMethods(false);
     for (const tab of categories) tab.setAttribute('aria-pressed', String(tab.dataset.channelCategory === category));
-    get('list-feedback').textContent = message;
-    get('list-feedback').hidden = !message;
+    const listFeedback = get('list-feedback');
+    listFeedback.textContent = message;
+    listFeedback.hidden = !message;
+    if (message) listFeedback.dataset.tone = message.startsWith(text('settingsActionFailed')) ? 'error' : 'success';
     renderProfiles();
   }
 
   function showEditor(mode, id) {
     if (pending) return;
+    clearPendingDelete();
     method = mode;
     get('overview').hidden = true;
     get('back').hidden = false;
@@ -604,12 +641,12 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     if (mode === 'login') {
       get('chatgpt-hint').textContent = text(category === 'image' ? 'chatgptImageChannelHint' : 'chatgptOtherChannelHint');
       get('login-feedback').hidden = true;
-      get('back').focus();
+      get('back').focus({ preventScroll: true });
       return;
     }
     load(id);
-    if (!id && method === 'api') get('url').focus();
-    else get('name').focus();
+    if (!id && method === 'api') get('url').focus({ preventScroll: true });
+    else get('name').focus({ preventScroll: true });
     if (!id && method === 'comfy') void detectLocalComfy(true);
   }
 
@@ -696,7 +733,7 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
 
   function load(id) {
     editing = profiles.find((profile) => profile.id === id && profile.category === category);
-    confirmingDelete = false;
+    clearPendingDelete();
     nameAuto = !editing;
     get('remove').textContent = text('removeProvider');
     get('remove').hidden = !editing;
@@ -1374,7 +1411,6 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     if (discovered.length) {
       get('model-config').open = true;
       renderDiscoveredList();
-      get('discovered-panel').scrollIntoView({ block: 'nearest' });
     } else {
       renderDiscoveredList();
     }
@@ -1385,7 +1421,8 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     }
     const observed = balance ? `${formatProviderBalance(balance, editing, text)} (${new Date(balance.observedAt).toLocaleString()})` : '';
     const modelStatus = discovered.length ? `${discovered.length} ${text('discoveredModels')}` : text('providerNoDiscoveredModels');
-    return [text('providerReachable'), result.version, modelStatus, observed].filter(Boolean).join(' · ');
+    const statusLabel = result.reachable === false ? text('providerUnreachable') : text('providerReachable');
+    return [statusLabel, result.version, modelStatus, observed].filter(Boolean).join(' · ');
   }
 
   function applyDiscoveredIds(targetSet) {
@@ -1462,16 +1499,10 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
       renderProfiles();
       load(saved.id);
       if (saved.kind === 'json-api' && !saved.models.length) {
-        try {
-          const result = await call('providers.diagnose', { id: saved.id });
-          feedback(presentDiagnostic(result, saved.endpoint, saved.api?.submitPath));
-          return;
-        } catch {
-          feedback(text(saved.api?.modelsPath ? 'providerSavedCheckModels' : 'providerSavedManualModels'));
-          return;
-        }
+        feedback(text(saved.api?.modelsPath ? 'providerSavedCheckModels' : 'providerSavedManualModels'));
+        return;
       }
-      feedback(text('providerSaved'));
+      feedback(text('settingsActionOk'));
     });
   });
 
@@ -1486,7 +1517,8 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     feedback(text('checkingProvider'));
     const payload = buildSavePayload(true);
     const result = await call('providers.discoverModels', payload);
-    feedback(presentDiagnostic(result, payload.profile.endpoint, payload.profile.api?.submitPath));
+    const message = presentDiagnostic(result, payload.profile.endpoint, payload.profile.api?.submitPath);
+    feedback(message, result.reachable === false);
   }));
 
   get('discovered-filter').addEventListener('input', renderDiscoveredList);
@@ -1509,7 +1541,8 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     if (!editing) return;
     feedback(text('checkingProvider'));
     const result = await call('providers.diagnose', { id: editing.id });
-    feedback(presentDiagnostic(result, editing.endpoint, editing.api?.submitPath));
+    const message = presentDiagnostic(result, editing.endpoint, editing.api?.submitPath);
+    feedback(message, result.reachable === false);
   }));
 
   for (const action of ['start', 'stop']) get(action).addEventListener('click', () => void io(async () => {
@@ -1521,19 +1554,10 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
 
   get('use-models').addEventListener('click', () => applyDiscoveredIds(null));
 
-  get('remove').addEventListener('click', () => void io(async () => {
+  get('remove').addEventListener('click', () => {
     if (!editing) return;
-    if (!confirmingDelete) {
-      confirmingDelete = true;
-      get('remove').textContent = text('confirmRemoveProvider');
-      feedback(text('deleteProviderHint'));
-      return;
-    }
-    await call('providers.delete', { id: editing.id });
-    await refresh();
-    showOverview(text('providerDeleted'));
-    get('add').focus();
-  }));
+    armDelete(editing.id, get('remove'), () => deleteProvider(editing));
+  });
   return {
     refresh: async () => {
       balanceCache.clear();
@@ -1552,7 +1576,6 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
       const details = byId('settings-providers-inline');
       if (details) {
         details.open = true;
-        details.scrollIntoView({ block: 'nearest' });
       }
       get('credential').value = '';
     },

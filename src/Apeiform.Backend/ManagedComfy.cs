@@ -88,8 +88,6 @@ internal sealed class ManagedComfy(string dataDirectory) : IAsyncDisposable
         }
 
         candidates.AddRange([
-            @"D:\Software\05_AI\ComfyUI\ComfyUI",
-            @"D:\Software\05_AI\ComfyUI",
             @"D:\ComfyUI",
             @"C:\ComfyUI",
             Path.Combine(localAppData, "Programs", "ComfyUI"),

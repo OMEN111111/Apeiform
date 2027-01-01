@@ -30,7 +30,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.7.1', dataDirectory: '' },
+  appInfo: { appVersion: '0.7.2', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -2829,7 +2829,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.1', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.2', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

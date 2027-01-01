@@ -84,16 +84,19 @@ public sealed class AgentSessionManager : IAsyncDisposable
         return await Task.WhenAll(probes).ConfigureAwait(false);
     }
 
-    public Task<AgentModelListResult> ListModelsAsync(string providerId, CancellationToken ct = default)
+    public async Task<AgentModelListResult> ListModelsAsync(string providerId, string? projectPath = null, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         IAgentAdapter adapter = RequireAdapter(providerId);
+        string? projectRoot = ResolveProjectDirectory(projectPath);
         if (adapter is AntigravityAdapter agy)
         {
             StoredAgentChannel? agyRow = _registry?.Get("antigravity");
-            return agy.ListModelsForAccountAsync(agyRow?.AccountId, projectRoot: null, confirmedEntries: GetConfirmedModels("antigravity"), ct: ct);
+            return await agy.ListModelsForAccountAsync(agyRow?.AccountId, projectRoot, confirmedEntries: GetConfirmedModels("antigravity"), ct: ct).ConfigureAwait(false);
         }
-        return adapter.ListModelsAsync(ct);
+        if (adapter is T3CodeAdapter t3)
+            return await t3.ListModelsAsync(projectRoot, ct).ConfigureAwait(false);
+        return await adapter.ListModelsAsync(ct).ConfigureAwait(false);
     }
 
     public async Task<AgentChannelRecord[]> ListChannelsAsync(string? projectPath = null, CancellationToken ct = default)
@@ -146,7 +149,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
             ?? (record.Status == "ready"
                 ? $"{record.DisplayName} 检测通过，共读取 {record.Models.Count(m => m.Verified)} 个实时已验证模型。"
                 : record.Status == "catalog_confirmed"
-                    ? $"{record.DisplayName} 已通过服务校验，已启用 {record.Models.Count(m => m.UserConfirmed)} 个用户确认目录模型（待首次回合验证）。"
+                    ? $"{record.DisplayName} 已就绪，可使用 {record.Models.Count(m => m.UserConfirmed)} 个模型（首次使用时验证）。"
                     : $"{record.DisplayName} 当前不可用（{record.Status}）。");
         return new AgentChannelProbeResult(record, reachable, message);
     }
@@ -168,7 +171,15 @@ public sealed class AgentSessionManager : IAsyncDisposable
             }
         }
 
-        AgentChannelProbeResult probed = await ProbeChannelAsync(new AgentChannelProbeRequest(adapter.ProviderId, request.AccountId), ct).ConfigureAwait(false);
+        if (request.ManualModelId is not null && adapter.Kind != AgentProviderKind.T3CodeCli)
+            throw new BackendException("agent-manual-model-unsupported", "仅 T3 Code 渠道支持手动填写模型 ID。");
+        bool updateManualModel = adapter.Kind == AgentProviderKind.T3CodeCli && request.ManualModelId is not null;
+        string? manualModel = updateManualModel ? request.ManualModelId!.Trim() : null;
+        if (manualModel is { Length: > 200 } || manualModel?.Any(char.IsControl) == true)
+            throw new BackendException("agent-manual-model-invalid", "模型 ID 不能超过 200 个字符，且不能包含控制字符。");
+
+        AgentChannelProbeResult probed = await ProbeChannelAsync(
+            new AgentChannelProbeRequest(adapter.ProviderId, request.AccountId, request.ProjectPath), ct).ConfigureAwait(false);
         string displayName = string.IsNullOrWhiteSpace(request.DisplayName) ? adapter.DisplayName : request.DisplayName.Trim();
         AgentModelInfo[] usableModels = probed.Channel.Models.Where(m => m.Verified || m.UserConfirmed).ToArray();
         string? defaultModel = !string.IsNullOrWhiteSpace(request.DefaultModelId)
@@ -176,6 +187,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
             : probed.Channel.DefaultModelId
               ?? usableModels.FirstOrDefault(m => m.IsDefault)?.ModelId
               ?? usableModels.FirstOrDefault()?.ModelId;
+        if (updateManualModel && !string.IsNullOrWhiteSpace(manualModel)) defaultModel = manualModel;
         string? accountId = !string.IsNullOrWhiteSpace(request.AccountId)
             ? request.AccountId.Trim()
             : probed.Channel.AccountId ?? probed.Channel.Accounts.FirstOrDefault()?.AccountId;
@@ -193,9 +205,12 @@ public sealed class AgentSessionManager : IAsyncDisposable
             componentVersion: probed.Channel.ComponentVersion,
             executablePath: probed.Channel.ExecutablePath,
             cachedModels: probed.Channel.Models.Where(m => m.Verified).ToArray(),
-            cachedWarnings: probed.Channel.Warnings);
+            cachedWarnings: probed.Channel.Warnings,
+            updateManualModel: updateManualModel,
+            manualModelId: manualModel);
 
-        AgentChannelProbeResult refreshed = await ProbeChannelAsync(new AgentChannelProbeRequest(adapter.ProviderId, accountId), ct).ConfigureAwait(false);
+        AgentChannelProbeResult refreshed = await ProbeChannelAsync(
+            new AgentChannelProbeRequest(adapter.ProviderId, accountId, request.ProjectPath), ct).ConfigureAwait(false);
         return refreshed.Channel;
     }
 
@@ -573,11 +588,28 @@ public sealed class AgentSessionManager : IAsyncDisposable
             hostRunning = t3Snap.ServerRunning && t3Snap.LimitsApiVerified;
             accounts = t3Snap.AntigravityAccounts;
             models = includeModels && hostRunning ? ApplyUserConfirmedCatalog(adapter.ProviderId, t3Snap.AllModels, confirmedList) : [];
+            if (includeModels && hostRunning && !string.IsNullOrWhiteSpace(stored?.ManualModelId))
+            {
+                string manualId = stored!.ManualModelId!;
+                int existingIndex = Array.FindIndex(models, m => string.Equals(m.ModelId, manualId, StringComparison.OrdinalIgnoreCase));
+                AgentModelInfo manualModel = new(
+                    ModelId: manualId,
+                    DisplayName: $"{manualId}（手动）",
+                    Description: "手动填写，首次使用后验证",
+                    IsDefault: models.Length == 0,
+                    Verified: false,
+                    Source: "manual-model",
+                    UserConfirmed: true);
+                if (existingIndex >= 0 && !models[existingIndex].Verified)
+                    models[existingIndex] = manualModel;
+                else if (existingIndex < 0)
+                    models = [.. models, manualModel];
+            }
             modelsSource = hostRunning ? ComputeT3ModelsSource(models) : null;
             modelsCachedAt = hostRunning ? t3Snap.ProbedAt : null;
             warnings.AddRange(t3Snap.Warnings);
             if (hostRunning && !models.Any(m => m.Verified) && models.Any(m => m.UserConfirmed))
-                warnings.Add("当前使用用户经原生确认的账号绑定目录模型（catalog-confirmed，非实时验证）；首次回合后将自动升级为实时观测验证。");
+                warnings.Add("当前模型会在首次使用成功后完成验证。");
         }
         else if (adapter.Kind == AgentProviderKind.AntigravityViaT3)
         {
@@ -612,7 +644,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
             if (!t3Ready)
                 warnings.Add("依赖 T3 Code 渠道：请先在设置页添加并启动 T3 Code 桌面版（端口 3773）。");
             if (hostRunning && !models.Any(m => m.Verified) && models.Any(m => m.UserConfirmed))
-                warnings.Add("当前使用用户经原生确认的账号绑定目录模型（catalog-confirmed，非实时验证）；首次回合后将自动升级为实时观测验证。");
+                warnings.Add("当前模型会在首次使用成功后完成验证。");
             warnings.AddRange(info.Warnings.Where(w => !warnings.Contains(w, StringComparer.Ordinal)));
         }
         else
@@ -621,11 +653,17 @@ public sealed class AgentSessionManager : IAsyncDisposable
             warnings.AddRange(info.Warnings);
             if (includeModels && info.Installed && info.Implemented)
             {
-                if (adapter.Kind is AgentProviderKind.DshHeadless or AgentProviderKind.CodexAppServer)
+                if (adapter.Kind is AgentProviderKind.DshHeadless or AgentProviderKind.CodexAppServer or AgentProviderKind.OpenCodeAcp)
                 {
                     AgentModelListResult modelRes = await adapter.ListModelsAsync(ct).ConfigureAwait(false);
                     models = modelRes.Models;
-                    modelsSource = adapter.Kind == AgentProviderKind.DshHeadless ? "dsh-dump-config" : "codex-app-server";
+                    modelsSource = adapter.Kind switch
+                    {
+                        AgentProviderKind.DshHeadless => "dsh-dump-config",
+                        AgentProviderKind.CodexAppServer => "codex-app-server",
+                        AgentProviderKind.OpenCodeAcp => "opencode-models",
+                        _ => null,
+                    };
                     modelsCachedAt = DateTimeOffset.UtcNow;
                     if (!string.IsNullOrWhiteSpace(modelRes.Warning))
                         warnings.Add(modelRes.Warning);
@@ -699,7 +737,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
             ModelsSource: modelsSource,
             ModelsCachedAt: modelsCachedAt,
             ConfirmedModels: confirmedList,
-            SupportsMcpInjection: info.Capabilities.SupportsMcpInjection);
+            SupportsMcpInjection: info.Capabilities.SupportsMcpInjection,
+            ManualModelId: stored?.ManualModelId);
     }
 
     private static AgentModelInfo[] ApplyUserConfirmedCatalog(
@@ -733,16 +772,16 @@ public sealed class AgentSessionManager : IAsyncDisposable
                     !string.IsNullOrWhiteSpace(modelSlug) &&
                     T3CodeAdapter.HasExactTriple(confirmedEntries, cleanChannel, accountId, modelSlug))
                 {
-                    string nextName = m.DisplayName.Replace("（已知模型目录·未实时验证）", "（用户确认目录·待首次验证）", StringComparison.Ordinal);
-                    if (nextName == m.DisplayName && !nextName.Contains("用户确认目录", StringComparison.Ordinal))
-                        nextName = $"{m.DisplayName}（用户确认目录·待首次验证）";
+                    string nextName = m.DisplayName.Contains("已识别", StringComparison.Ordinal)
+                        ? m.DisplayName
+                        : $"{m.DisplayName}（已识别，首次使用时验证）";
                     result[i] = m with
                     {
                         DisplayName = nextName,
                         Verified = false,
                         UserConfirmed = true,
                         Source = "catalog-confirmed",
-                        Description = "T3 CLI 无模型枚举接口；此项已针对当前账号经原生确认用于冷启动，首次回合后将自动升级为实时观测验证",
+                        Description = "模型来自已识别的本机列表，首次使用成功后会完成验证。",
                     };
                     continue;
                 }
@@ -754,12 +793,16 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
     private static string? ComputeT3ModelsSource(AgentModelInfo[] models) =>
         models.Any(m => m.Verified) ? "t3-thread-observed"
+        : models.Any(m => string.Equals(m.Source, "manual-model", StringComparison.Ordinal)) ? "manual-model"
         : models.Any(m => m.UserConfirmed) ? "catalog-confirmed"
         : models.Length > 0 ? "catalog-unverified"
         : null;
 
     private AgentConfirmedCatalogModel[] GetConfirmedModels(string channelId) =>
         _registry?.Get(channelId)?.ConfirmedModels ?? [];
+
+    private string? GetManualModelId(string channelId) =>
+        _registry?.Get(channelId)?.ManualModelId;
 
     private static string ComputeChannelStatus(
         AgentProviderKind kind,
@@ -787,9 +830,9 @@ public sealed class AgentSessionManager : IAsyncDisposable
         if (kind == AgentProviderKind.T3CodeCli)
         {
             if (!hostRunning) return "not_running";
-            if (info.AuthState != AgentAuthState.LoggedIn) return "auth_unknown";
             if (models.Any(m => m.Verified)) return "ready";
             if (models.Any(m => m.UserConfirmed)) return "catalog_confirmed";
+            if (info.AuthState != AgentAuthState.LoggedIn) return "auth_unknown";
             return "auth_unknown";
         }
         if (kind == AgentProviderKind.DshHeadless)
@@ -801,6 +844,13 @@ public sealed class AgentSessionManager : IAsyncDisposable
             if (info.AuthState == AgentAuthState.LoggedOut) return "logged_out";
             if (info.AuthState != AgentAuthState.LoggedIn) return "auth_unknown";
             // I1: Codex requires live non-empty `model/list` to be considered ready.
+            return models.Any(m => m.Verified) ? "ready" : "auth_unknown";
+        }
+        if (kind == AgentProviderKind.OpenCodeAcp)
+        {
+            if (info.AuthState == AgentAuthState.LoggedOut) return "logged_out";
+            // OpenCode does not expose a zero-quota auth probe; a successful `opencode models`
+            // discovery is the live readiness signal for the configured local providers.
             return models.Any(m => m.Verified) ? "ready" : "auth_unknown";
         }
         return info.AuthState switch
@@ -933,7 +983,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
         string resolvedModel = (requestedModelId ?? string.Empty).Trim();
         // Enforce live verified (or T3 user-confirmed) model check for all structured-model channels (including Codex).
-        if (adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3 or AgentProviderKind.DshHeadless or AgentProviderKind.CodexAppServer)
+        if (adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3 or AgentProviderKind.DshHeadless
+            or AgentProviderKind.CodexAppServer or AgentProviderKind.OpenCodeAcp)
         {
             if (string.IsNullOrWhiteSpace(resolvedModel))
             {
@@ -1687,16 +1738,16 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
     public static McpChannelSupportInfo[] BuildChannelMcpSupportMatrix() =>
     [
-        new("codex", "ChatGPT / Codex", Supported: true, Transport: "stdio (app-server)", StatusLabel: "已实测支持",
-            Note: "通过官方 codex app-server 原生注入本机 stdio MCP，令牌仅经内存环境变量传递（零命令行/磁盘明文），完整支持 Plan/Ask/Auto-Safe 与实时工具卡。"),
-        new("opencode", "OpenCode", Supported: false, Transport: "ACP v1 (协议层预留)", StatusLabel: "协议层/待登录验证",
-            Note: "OpenCode ACP v1 握手仅广告 HTTP/SSE MCP 能力且本机尚未登录凭证（opencode auth login），当前仅协议层预留。"),
-        new("t3-code", "T3 Code", Supported: false, Transport: "官方 t3 CLI v0.1.18", StatusLabel: "暂不支持会话注入",
+        new("codex", "ChatGPT / Codex", Supported: true, Transport: "本机会话 stdio", StatusLabel: "已实测支持",
+            Note: "通过官方本机会话注入 stdio MCP，令牌仅经内存环境变量传递（零命令行/磁盘明文），支持三种权限方式与实时工具卡。"),
+        new("opencode", "OpenCode", Supported: true, Transport: "本机会话 stdio", StatusLabel: "已接入（待实机验证）",
+            Note: "通过本机会话配置注入 Apeiform stdio 工具，令牌仅经内存环境变量传递；模型来自 OpenCode 本机模型列表。"),
+        new("t3-code", "T3 Code", Supported: false, Transport: "官方 t3 CLI v0.1.18", StatusLabel: "暂不支持每会话工具接入",
             Note: "T3 Code 官方 CLI 未提供每会话 stdio MCP 注入参数，且无远端回合中断接口。"),
-        new("antigravity", "Antigravity", Supported: false, Transport: "经 T3 Code 官方 provider", StatusLabel: "暂不支持会话注入",
-            Note: "经 T3 Code 官方 provider 触达，继承 T3 CLI 限制（无每会话 stdio MCP 注入、无远端中断）。"),
-        new("dsh", "DSH (DeepSeek Harness)", Supported: false, Transport: "headless CLI (私有沙箱)", StatusLabel: "不支持（私有沙箱）",
-            Note: "DSH headless 运行于私有沙箱，不提供 Apeiform 权限回调与每会话 Apeiform MCP 注入。"),
+        new("antigravity", "Antigravity", Supported: false, Transport: "经 T3 Code 本机连接", StatusLabel: "暂不支持每会话工具接入",
+            Note: "通过 T3 Code 本机连接，继承 T3 的限制（无每会话工具接入、无远端中断）。"),
+        new("dsh", "DSH (DeepSeek Harness)", Supported: false, Transport: "独立本机沙箱", StatusLabel: "不支持（独立沙箱）",
+            Note: "DeepSeek Harness 运行于独立沙箱，不提供 Apeiform 权限回调与每会话 Apeiform 工具注入。"),
         new("claude", "Claude Code", Supported: false, Transport: "未接入", StatusLabel: "未订阅 / 未实现",
             Note: "本机未订阅 Claude Code，适配器未实现。"),
     ];
@@ -1710,7 +1761,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
     {
         if (_mcpAuth is null || !_mcpAuth.Enabled || string.IsNullOrWhiteSpace(_dataDirectory))
             return null;
-        if (adapter.Kind != AgentProviderKind.CodexAppServer)
+        if (adapter.Kind is not (AgentProviderKind.CodexAppServer or AgentProviderKind.OpenCodeAcp))
             return null;
 
         (string? exe, string[] prefixArgs) = ResolveMcpServerBinary();
@@ -1816,7 +1867,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
                             modelId,
                             state.HandleStreamEventAsync,
                             state.HandlePermissionRequestAsync,
-                            new AgentSessionOpenOptions(externalSessionId, permissionMode, accountId, GetConfirmedModels(adapter.ProviderId), mcpBinding),
+                            new AgentSessionOpenOptions(externalSessionId, permissionMode, accountId, GetConfirmedModels(adapter.ProviderId), mcpBinding, GetManualModelId(adapter.ProviderId)),
                             turnCts.Token).ConfigureAwait(false);
 
                         // Guard against DisposeAsync racing with handshake: never orphan a newly spawned subprocess.

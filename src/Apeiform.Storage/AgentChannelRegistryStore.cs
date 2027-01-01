@@ -25,7 +25,8 @@ public sealed record StoredAgentChannel(
     string[] CachedWarnings,
     int SortOrder,
     DateTimeOffset UpdatedAt,
-    AgentConfirmedCatalogModel[]? ConfirmedModels = null);
+    AgentConfirmedCatalogModel[]? ConfirmedModels = null,
+    string? ManualModelId = null);
 
 /// <summary>
 /// App-level SQLite WAL store (`agent-registry.sqlite`) for unified local Agent channels.
@@ -34,7 +35,7 @@ public sealed record StoredAgentChannel(
 /// </summary>
 public sealed partial class AgentChannelRegistryStore : IDisposable
 {
-    private const int SchemaVersion = 5;
+    private const int SchemaVersion = 6;
     private const int ApplicationId = 0x41504143; // "APAC" (Apeiform Agent Channels)
     private const string DatabaseFileName = "agent-registry.sqlite";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -65,7 +66,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         _database.Query(
             """
             SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json
+                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
             FROM agent_channel
             ORDER BY sort_order ASC, id ASC
             """,
@@ -79,7 +80,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         return _database.Query(
             """
             SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json
+                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
             FROM agent_channel
             WHERE id=?
             """,
@@ -101,7 +102,9 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         string? executablePath = null,
         AgentModelInfo[]? cachedModels = null,
         string[]? cachedWarnings = null,
-        int? sortOrder = null) => InLock(() =>
+        int? sortOrder = null,
+        bool updateManualModel = false,
+        string? manualModelId = null) => InLock(() =>
     {
         string cleanId = NormalizeChannelId(id);
         string cleanName = NormalizeDisplayName(displayName);
@@ -113,6 +116,9 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         string nowText = now.ToString("O", CultureInfo.InvariantCulture);
 
         StoredAgentChannel? existing = GetUnlocked(cleanId);
+        string? effectiveManual = updateManualModel
+            ? NormalizeOptionalField(manualModelId, 200, "Manual model ID")
+            : existing?.ManualModelId;
         bool effectiveEnabled = added && enabled;
         bool effectiveDefault = setAsDefault && effectiveEnabled;
         string effectiveStatus = !string.IsNullOrWhiteSpace(status)
@@ -136,8 +142,8 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
                     """
                     INSERT INTO agent_channel(
                         id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                        status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json
-                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     cleanId,
                     kind.ToString(),
@@ -154,7 +160,8 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
                     warningsJson,
                     effectiveSort,
                     nowText,
-                    confirmedModelsJson);
+                    confirmedModelsJson,
+                    effectiveManual);
             }
             else
             {
@@ -163,7 +170,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
                     """
                     UPDATE agent_channel
                     SET kind=?, display_name=?, added=?, enabled=?, is_default=?, account_id=?, default_model_id=?,
-                        status=?, component_version=?, executable_path=?, models_json=?, warnings_json=?, sort_order=?, updated_at=?
+                        status=?, component_version=?, executable_path=?, models_json=?, warnings_json=?, sort_order=?, updated_at=?, manual_model_id=?
                     WHERE id=?
                     """,
                     kind.ToString(),
@@ -180,6 +187,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
                     warningsJson,
                     effectiveSort,
                     nowText,
+                    effectiveManual,
                     cleanId);
             }
         });
@@ -374,6 +382,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         {
             CreateSchema();
             EnsureColumnExists("agent_channel", "confirmed_models_json", "TEXT NOT NULL DEFAULT '[]'");
+            EnsureColumnExists("agent_channel", "manual_model_id", "TEXT");
             EnsureBuiltInCatalogRows();
             if (userVersion < 2)
                 MigrateV1ToV2ScrubCachedPii();
@@ -625,7 +634,8 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
                 warnings_json TEXT NOT NULL,
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
-                confirmed_models_json TEXT NOT NULL DEFAULT '[]'
+                confirmed_models_json TEXT NOT NULL DEFAULT '[]',
+                manual_model_id TEXT
             ) STRICT;
             """);
     }
@@ -694,7 +704,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         _database.Query(
             """
             SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json
+                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
             FROM agent_channel
             ORDER BY sort_order ASC, id ASC
             """,
@@ -704,7 +714,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         _database.Query(
             """
             SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json
+                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
             FROM agent_channel
             WHERE id=?
             """,
@@ -734,10 +744,11 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
             ? ts
             : DateTimeOffset.UtcNow;
         AgentConfirmedCatalogModel[] confirmedModels = ParseConfirmedCatalogModels(id, row.Text(15), out _);
+        string? manualModelId = row.TextOrNull(16);
 
         return new StoredAgentChannel(
             id, kind, displayName, added, enabled, isDefault, accountId, defaultModelId,
-            status, componentVersion, executablePath, models, warnings, sortOrder, updatedAt, confirmedModels);
+            status, componentVersion, executablePath, models, warnings, sortOrder, updatedAt, confirmedModels, manualModelId);
     }
 
     private static T? DeserializeOrEmpty<T>(string json) where T : class

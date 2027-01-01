@@ -1,6 +1,6 @@
 # Apeiform
 
-`v0.7.1` 在**简化节点体系下的 Blender 全链路闭环**基础上去除本地模拟生成链路：生成器只能绑定已配置的真实渠道与模型，不再提供模拟渠道、模拟模型、模拟情景或本地伪造图片/三维/视频结果。文本、图片、多视图、Blender 建模、PBR 材质、组装和验收导出继续使用真实渠道与真实 Blender 执行；旧项目中的模拟历史保留为只读记录，未执行的旧模拟任务不会继续产出结果。
+`v0.7.2` 在 v0.7.1 的真实渠道与 Blender 全链路基础上，接通 **OpenCode ACP 的 Apeiform MCP 注入**：Agent 节点可以选择 OpenCode 与已配置的 magpie 模型（如 DeepSeek、Kimi、GLM），通过 `apeiform_blender_*` 工具真实建模；短期令牌仅经内存环境变量与 `{env:...}` 引用传递，不写入磁盘或命令行。
 
 ## 模块化建筑全链路
 
@@ -43,7 +43,7 @@ Agent 节点仍使用现有本地 Agent 会话渠道与 Apeiform MCP，不需要
 
 ## 本机 Agent 会话、MCP 画布操控与设置中心
 
-点击顶栏「设置」进入五分类设置中心，在「本地 Agent 渠道」通过五步向导（检测 → 组件 → 登录引导 → 验证 → 完成）管理本机渠道，并在同页控制「Apeiform 本机 MCP 服务器与项目授权」（总开关、仅本机 stdio / 0 网络端口状态、18 工具、各渠道 MCP 支持矩阵及活跃短期令牌撤销）与「Blender 5.2 与官方 MCP 建模接入」（路径自动检测/浏览、仅本机回环桥接配置、隔离无头/桥接执行模式、只读检测用户扩展且绝不静默改动配置、官方 `blender-mcp` 白名单安装/更新）：`ChatGPT / Codex`（官方 `codex app-server`，已端到端验证通过本机 stdio MCP 搭建画布工作流、驱动 Blender 5.2 定制建模/渲染/导出/回写、三态权限门控与一键撤销）、`T3 Code`（官方 `t3` CLI / 桌面版 3773 端口，无远端中断，MCP 注入待后续接入）、`Antigravity`（底层经 T3 Code 官方 provider 触达，能力边界与 T3 一致）、`DSH (DeepSeek Harness)`（headless CLI 私有沙箱，不接入 Apeiform MCP），并保留 `OpenCode`（待 `opencode auth login`）与 `Claude Code`（未订阅/未接入）的诚实状态标注。点击顶栏「Agent 会话」或按 `Ctrl+Shift+A` 打开极简侧栏，Agent 通过 MCP 操控画布或驱动 Blender 建模时实时显示工具卡、改动摘要与预览缩略图；画布 Agent 节点直接显示建模/组装/材质/导出任务状态、批次队列、尺寸与枢轴校验、渲染预览和导出路径；权限审批仅允许用户在桌面端操作。Apeiform 绝不存储、不读取任何 Agent 凭证文件，组件安装/更新严格走官方白名单命令与桌面原生确认弹窗（一次性 60s 票据）。
+点击顶栏「设置」进入六分类设置中心，在「本地 Agent 渠道」通过五步向导（检测 → 组件 → 登录引导 → 验证 → 完成）管理本机渠道，并在「MCP 与建模」页控制「Apeiform 本机 MCP 服务器与项目授权」（总开关、仅本机 stdio / 0 网络端口状态、18 工具、各渠道 MCP 支持矩阵及活跃短期令牌撤销）与「Blender 5.2 与官方 MCP 建模接入」（路径自动检测/浏览、仅本机回环桥接配置、隔离无头/桥接执行模式、只读检测用户扩展且绝不静默改动配置、官方 `blender-mcp` 白名单安装/更新）：`ChatGPT / Codex`（官方 `codex app-server`，已端到端验证通过本机 stdio MCP 搭建画布工作流、驱动 Blender 5.2 定制建模/渲染/导出/回写、三态权限门控与一键撤销）、`OpenCode`（经 `OPENCODE_CONFIG_CONTENT` 注入本地 stdio MCP，模型使用 opencode 已配置的 magpie 渠道，ACP 会话按 Ask 逐次审批）、`T3 Code`（官方 `t3` CLI / 桌面版 3773 端口，支持当前项目探测与手动模型 ID，无远端中断）、`Antigravity`（底层经 T3 Code 官方 provider 触达，能力边界与 T3 一致）、`DSH (DeepSeek Harness)`（headless CLI 私有沙箱，不接入 Apeiform MCP），并保留 `Claude Code`（未订阅/未接入）的诚实状态标注。点击顶栏「Agent 会话」或按 `Ctrl+Shift+A` 打开极简侧栏，Agent 通过 MCP 操控画布或驱动 Blender 建模时实时显示工具卡、改动摘要与预览缩略图；画布 Agent 节点直接显示建模/组装/材质/导出任务状态、批次队列、尺寸与枢轴校验、渲染预览和导出路径；权限审批仅允许用户在桌面端操作。Apeiform 绝不存储、不读取任何 Agent 凭证文件，组件安装/更新严格走官方白名单命令与桌面原生确认弹窗（一次性 60s 票据）。
 
 ## 运行环境
 

@@ -182,7 +182,7 @@ public sealed record AgentStreamEvent(
     AgentPlanEntry[]? Plan = null,
     AgentCanvasMutationSummary? CanvasChange = null);
 
-public sealed record AgentListModelsRequest(string ProviderId);
+public sealed record AgentListModelsRequest(string ProviderId, string? ProjectPath = null);
 
 public sealed record AgentUpdateSessionModeRequest(
     string ManifestPath,
@@ -320,7 +320,8 @@ public sealed record AgentChannelRecord(
     string? ModelsSource = null,
     DateTimeOffset? ModelsCachedAt = null,
     AgentConfirmedCatalogModel[]? ConfirmedModels = null,
-    bool SupportsMcpInjection = false);
+    bool SupportsMcpInjection = false,
+    string? ManualModelId = null);
 
 public sealed record AgentChannelProbeRequest(string ChannelId, string? AccountId = null, string? ProjectPath = null);
 
@@ -336,7 +337,9 @@ public sealed record AgentChannelSaveRequest(
     bool Added = true,
     bool SetAsDefault = false,
     string? AccountId = null,
-    string? DefaultModelId = null);
+    string? DefaultModelId = null,
+    string? ManualModelId = null,
+    string? ProjectPath = null);
 
 public sealed record AgentCatalogConfirmPlanRequest(
     string ChannelId,

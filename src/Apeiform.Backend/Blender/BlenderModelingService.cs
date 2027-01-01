@@ -340,11 +340,11 @@ public sealed partial class BlenderModelingService : IDisposable
         bool liveBridge = await BlenderMcpBridgeClient.ProbeReachableAsync(host, port, ct).ConfigureAwait(false);
 
         if (!mcpInstalled)
-            warnings.Add("Blender Lab 官方 MCP 服务（blender-mcp）尚未安装到本机工具环境；可在下方经白名单确认安装，或直接使用 Apeiform 隔离无头 Blender 5.2 参数化建模闭环。");
+            warnings.Add("官方 blender-mcp 尚未安装，请在下方点击安装。");
         if (!addonDetected && !liveBridge)
-            warnings.Add("未在用户 Blender 5.2 扩展目录检测到官方 MCP 扩展（Apeiform 绝不静默修改您的 Blender 配置；默认使用隔离无头 Blender 5.2 建模，如需连接交互窗口请按说明手动启用）。");
+            warnings.Add("尚未检测到 Blender 官方 MCP 扩展；可在下方配置，Apeiform 不会静默修改扩展目录。");
 
-        const string manualHint = "如需在交互式 Blender 5.2 窗口启用官方 MCP 扩展：打开 Blender → 偏好设置 → System 勾选 Allow Online Access → Get Extensions 添加 https://lab.blender.org 并启用官方 MCP 扩展（默认监听 127.0.0.1:9876）。";
+        const string manualHint = "在 Blender 偏好设置 → System 开启 Allow Online Access，再到 Get Extensions 添加 https://lab.blender.org 并启用官方 MCP 扩展。";
 
         return new BlenderStatusInfo(
             Installed: installed,
@@ -416,6 +416,27 @@ public sealed partial class BlenderModelingService : IDisposable
         }
 
         return await DetectStatusAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> LaunchInteractiveAsync(CancellationToken ct = default)
+    {
+        BlenderStatusInfo status = await DetectStatusAsync(ct).ConfigureAwait(false);
+        if (!status.Installed || string.IsNullOrWhiteSpace(status.ExecutablePath))
+            throw new BackendException("blender_not_installed", "未检测到 Blender，请先选择 blender.exe 路径。");
+        try
+        {
+            using Process? process = Process.Start(new ProcessStartInfo
+            {
+                FileName = status.ExecutablePath,
+                WorkingDirectory = Path.GetDirectoryName(status.ExecutablePath) ?? Environment.CurrentDirectory,
+                UseShellExecute = true,
+            });
+            return process is not null;
+        }
+        catch (Exception error)
+        {
+            throw new BackendException("blender_launch_failed", $"无法启动 Blender：{error.Message}");
+        }
     }
 
     public static void ValidateModelingParameters(string templateType, double lengthM, double widthM, double heightM, BlenderModelingParameters? p)
@@ -2942,7 +2963,6 @@ public sealed partial class BlenderModelingService : IDisposable
 
         string[] knownCandidates =
         [
-            @"D:\Software\01_DCC\99_Other\Blender5.2\blender.exe",
             @"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe",
             @"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe",
         ];

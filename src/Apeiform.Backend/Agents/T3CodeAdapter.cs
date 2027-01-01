@@ -119,9 +119,12 @@ public sealed class T3CodeAdapter : IAgentAdapter
             PermissionModes: PermissionModeSupport);
     }
 
-    public async Task<AgentModelListResult> ListModelsAsync(CancellationToken ct = default)
+    public Task<AgentModelListResult> ListModelsAsync(CancellationToken ct = default) =>
+        ListModelsAsync(projectRoot: null, ct);
+
+    public async Task<AgentModelListResult> ListModelsAsync(string? projectRoot, CancellationToken ct = default)
     {
-        T3ProbeSnapshot snap = await ProbeStatusAsync(projectRoot: null, ct).ConfigureAwait(false);
+        T3ProbeSnapshot snap = await ProbeStatusAsync(projectRoot, ct).ConfigureAwait(false);
         if (!snap.CliInstalled)
             return new AgentModelListResult(ProviderId, [], "未检测到 T3 Code CLI（t3.cmd）。");
         if (!snap.ServerRunning)
@@ -129,7 +132,7 @@ public sealed class T3CodeAdapter : IAgentAdapter
 
         int verifiedCount = snap.AllModels.Count(m => m.Verified);
         string? warning = verifiedCount == 0
-            ? "T3 Code 官方 CLI 未提供全局模型列表接口，当前项目尚未观测到实时线程模型；未验证目录项已禁止选择与发送。"
+            ? "本机没有可自动列出的模型。请使用已识别模型，或在设置中手动填写模型 ID。"
             : null;
         return new AgentModelListResult(ProviderId, snap.AllModels, warning);
     }
@@ -164,21 +167,59 @@ public sealed class T3CodeAdapter : IAgentAdapter
                 retryable: true);
         }
 
+        string cleanChannel = callingChannelId.Trim().ToLowerInvariant();
+        string requestedModel = (modelId ?? string.Empty).Trim();
+        bool isManualModel = string.Equals(cleanChannel, "t3-code", StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(options?.ManualModelId) &&
+            string.Equals(options!.ManualModelId!.Trim(), requestedModel, StringComparison.OrdinalIgnoreCase);
+
         (string? providerInstanceId, string? modelSlug) = ParseCompositeModel(forcedProviderInstanceId, modelId);
+        string? FindLiveProvider(string? candidate) =>
+            string.IsNullOrWhiteSpace(candidate)
+                ? null
+                : snap.LiveProviderIds.FirstOrDefault(id => string.Equals(id, candidate.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        string? liveProvider = FindLiveProvider(providerInstanceId);
+        if (liveProvider is not null)
+        {
+            providerInstanceId = liveProvider;
+        }
+        else if (isManualModel)
+        {
+            // A manual ID such as `group/deepseek-v4.1-flash` contains a slash that is part of
+            // the model slug, not a Provider instance. Only split on `/` when the prefix is a
+            // live Provider; otherwise fall back to the single live Provider (or saved account).
+            int slash = requestedModel.IndexOf('/');
+            string? slashProvider = slash > 0 ? FindLiveProvider(requestedModel[..slash]) : null;
+            if (string.IsNullOrWhiteSpace(providerInstanceId) && slashProvider is not null)
+            {
+                providerInstanceId = slashProvider;
+                modelSlug = requestedModel[(slash + 1)..].Trim();
+            }
+            else
+            {
+                string? fallbackProvider = snap.LiveProviderIds.Count == 1
+                    ? snap.LiveProviderIds.First()
+                    : FindLiveProvider(options?.AccountId);
+                if (fallbackProvider is not null)
+                    providerInstanceId = fallbackProvider;
+            }
+        }
         if (string.IsNullOrWhiteSpace(providerInstanceId))
-            throw new BackendException("agent-provider-missing", "T3 Code 发送前必须指定已实时验证的 Provider 实例。");
+            throw new BackendException("agent-provider-missing", "T3 Code 发送前必须指定上游连接；有多个上游连接时请填写 provider::model。");
         if (string.IsNullOrWhiteSpace(modelSlug))
             throw new BackendException("agent-model-missing", "T3 Code 发送前必须指定已验证的模型 ID。");
 
-        if (!snap.LiveProviderIds.Contains(providerInstanceId))
+        string? resolvedProvider = FindLiveProvider(providerInstanceId);
+        if (resolvedProvider is null)
         {
             throw new BackendException(
                 "t3-provider-unavailable",
-                $"Provider 实例 '{providerInstanceId}' 未在当前运行中的 T3 Code 服务中检测到，已拒绝发送。");
+                $"上游连接 '{providerInstanceId}' 未在当前运行中的 T3 Code 服务中检测到，已拒绝发送。");
         }
+        providerInstanceId = resolvedProvider;
 
         // Strict triple check: (callingChannelId, providerInstanceId, modelSlug). ZERO bare-slug cross-account inheritance!
-        string cleanChannel = callingChannelId.Trim().ToLowerInvariant();
         string compositeKey = EncodeCompositeModel(providerInstanceId, modelSlug);
         AgentModelInfo? matchedModel = string.Equals(cleanChannel, "antigravity", StringComparison.Ordinal)
             ? (snap.ModelsByAccount.TryGetValue(providerInstanceId, out AgentModelInfo[]? accList)
@@ -189,7 +230,7 @@ public sealed class T3CodeAdapter : IAgentAdapter
         bool liveVerified = matchedModel is { Verified: true };
         bool tripleConfirmed = matchedModel is { UserConfirmed: true } &&
             HasExactTriple(options?.ConfirmedModels, cleanChannel, providerInstanceId, modelSlug);
-        if (!liveVerified && !tripleConfirmed)
+        if (!liveVerified && !tripleConfirmed && !isManualModel)
         {
             throw new BackendException(
                 "agent-model-unverified",
@@ -401,10 +442,10 @@ public sealed class T3CodeAdapter : IAgentAdapter
                 // Strictly match exact (channelId, accountId, modelSlug) triples! ZERO bare-slug cross-account inheritance.
                 bool agyConfirmed = HasExactTriple(confirmedEntries, "antigravity", acc.AccountId, slug);
                 string agySource = agyConfirmed ? "catalog-confirmed" : "catalog-unverified";
-                string agySuffix = agyConfirmed ? "（用户确认目录·待首次验证）" : "（已知模型目录·未实时验证）";
+                string agySuffix = agyConfirmed ? "（已识别，首次使用时验证）" : "（已识别，待启用）";
                 string agyDesc = agyConfirmed
-                    ? "T3 CLI 无模型枚举接口；此项已针对当前账号在设置页经原生确认用于冷启动，首次回合后将自动升级为实时观测验证"
-                    : "T3 CLI 未提供模型列表接口，此项仅为已知目录参考；未经原生确认前禁止选择与发送";
+                    ? "模型来自已识别的本机列表，首次使用成功后会完成验证。"
+                    : "模型来自已识别的本机列表，使用前需在设置页确认。";
 
                 existingList.Add(new AgentModelInfo(
                     ModelId: slug,
@@ -420,10 +461,10 @@ public sealed class T3CodeAdapter : IAgentAdapter
                 {
                     bool t3Confirmed = HasExactTriple(confirmedEntries, "t3-code", acc.AccountId, slug);
                     string t3Source = t3Confirmed ? "catalog-confirmed" : "catalog-unverified";
-                    string t3Suffix = t3Confirmed ? "（用户确认目录·待首次验证）" : "（已知模型目录·未实时验证）";
+                    string t3Suffix = t3Confirmed ? "（已识别，首次使用时验证）" : "（已识别，待启用）";
                     string t3Desc = t3Confirmed
-                        ? "T3 CLI 无模型枚举接口；此项已针对当前账号在设置页经原生确认用于冷启动，首次回合后将自动升级为实时观测验证"
-                        : "T3 CLI 未提供模型列表接口，此项仅为已知目录参考；未经原生确认前禁止选择与发送";
+                        ? "模型来自已识别的本机列表，首次使用成功后会完成验证。"
+                        : "模型来自已识别的本机列表，使用前需在设置页确认。";
 
                     allModels.Add(new AgentModelInfo(
                         ModelId: composite,
@@ -443,15 +484,15 @@ public sealed class T3CodeAdapter : IAgentAdapter
         int confirmedCount = allModels.Count(m => !m.Verified && m.UserConfirmed);
         if (limitsVerified && verifiedCount == 0 && confirmedCount == 0)
         {
-            warnings.Add("T3 Code 官方 CLI 无模型列表查询接口，当前项目尚无实时观测线程；可在「设置 → 本地 Agent 渠道」显式确认启用目录模型以完成冷启动。");
+            warnings.Add("本机没有可自动列出的模型。请使用已识别模型，或在设置中手动填写模型 ID。");
         }
         else if (limitsVerified && verifiedCount == 0 && confirmedCount > 0)
         {
-            warnings.Add("当前正使用设置页用户显式确认的参考目录模型（状态：catalog-confirmed，非实时验证）；首次回合完成后将自动升级为实时观测验证。");
+            warnings.Add("当前模型会在首次使用成功后完成验证。");
         }
         else if (limitsVerified && accounts.Any(a => !(modelsByAccount.TryGetValue(a.AccountId, out AgentModelInfo[]? list) && list.Any(m => m.Verified || m.UserConfirmed))))
         {
-            warnings.Add("部分 Antigravity 账号在当前项目无实时线程记录，其参考目录项未确认前禁止发送；可在设置页显式确认启用。");
+            warnings.Add("部分账号还没有可用模型，请在设置页确认或手动填写模型 ID。");
         }
 
         string? modelsSource = verifiedCount > 0 ? "t3-thread-observed"

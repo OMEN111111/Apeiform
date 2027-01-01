@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.7.2
+
+- **OpenCode ACP 接入 Apeiform MCP**：`AgentSessionManager` 为 OpenCode 会话签发短期 MCP 授权；`OpenCodeAdapter` 通过 `OPENCODE_CONFIG_CONTENT` 注入本地 stdio `apeiform` 服务，使用 `{env:APEIFORM_MCP_TOKEN}` / `{env:APEIFORM_MCP_DATA_DIR}` 引用，令牌仅存在于子进程内存环境变量；`AcpClient` 支持按会话传入环境变量。
+- **OpenCode 模型选择**：`OPENCODE_CONFIG_CONTENT` 同时写入当前会话选择的模型，支持 `opencode models` 返回的 `magpie/group/deepseek-v4.1-flash`、`magpie/group/kimi-3.1-pro`、`magpie/group/glm-5.4` 等；`OpenCodeRuntimeSession.ModelId` 返回实际模型，切换模型会重建会话。
+- **支持矩阵与文档**：设置页渠道支持矩阵将 OpenCode 标为支持本地 stdio MCP 注入；README、PROJECT 同步 v0.7.2 说明。
+- **版本同步**：`Directory.Build.props`、桌面/MCP 版本兜底、前端关于页统一为 `0.7.2`。
+- **设置中心治理**：新增「MCP 与建模」分类，将本机 MCP 与 Blender/官方 MCP 建模接入从本地 Agent 渠道移出；设置内安装/添加改为原地执行和极简「成功 / 失败+原因」反馈，日志默认折叠；T3 支持按当前项目探测与手动填写模型 ID；渠道向导逐项阻断并区分「仅保存 / 保存并启用」；清理个人标识，补齐存储路径复制/打开目录、生成渠道删除取消/超时与保存下一步提示。
+- **验证**：`dotnet build Apeiform.slnx -c Release` 0 警告 0 错误；Web ES 模块 `node --check` 全部通过；`scripts/verify-v072.mjs` 与既有回归脚本通过；OpenCode 本地 MCP 连通性经 `opencode mcp list` 验证（`apeiform connected`）。
+
 ## v0.7.1
 
 - **移除本地模拟生成链路**：删除 `SimulationArtifacts`、内置 `simulation.webm`、调度器模拟完成路径、`sim-standard` / `sim-fast` 伪模型、生成器情景状态机，以及画布节点、图片/模型/视频工具、任务历史、费用汇总中的 `local-simulation` 入口。新生成器不再默认绑定模拟渠道，渠道和模型为空时必须由用户选择真实渠道；未配置渠道时不提交任务、不产出占位结果。
@@ -173,7 +182,7 @@
   - 项目数据库无损升级至 Schema v9：为 `agent_message` 新增可空 `channel_id`、`channel_name`、`model_id` 列支持每条历史消息永久保留渠道标注，并新增 `agent_session_channel_anchor(session_id, channel_id)` 表按渠道保存外部续接锚点，跨渠道来回切换无损恢复 resume。
 - 新增 **四渠道五步向导接入与官方适配器**（[T3CodeAdapter.cs](src/Apeiform.Backend/Agents/T3CodeAdapter.cs)、[AntigravityAdapter.cs](src/Apeiform.Backend/Agents/AntigravityAdapter.cs)、[DshAdapter.cs](src/Apeiform.Backend/Agents/DshAdapter.cs)、[CodexAdapter.cs](src/Apeiform.Backend/Agents/CodexAdapter.cs)、[AgentCliDetector.cs](src/Apeiform.Backend/Agents/AgentCliDetector.cs)、[AgentSessionManager.cs](src/Apeiform.Backend/Agents/AgentSessionManager.cs)）：
   - **T3 Code**：通过官方 `t3.cmd` CLI 与本地桌面服务（端口 3773）接入，零额度读取版本、`t3 usage limits`、`t3 usage tokens` 与真实 Provider/模型列表；通过 stdin（`-`）向 `t3 thread start`/`send` 派发并轮询 `t3 thread show --json` 实现流式增量与结果回收；未运行时诚实提示并支持一键启动桌面版（交互会话直接启动、Session 0 通过一次性交互计划任务启动并删除任务，启动超时诚实降级为手动提示）。
-  - **Antigravity**：在设置页独立渠道呈现，支持实时读取 `SamediH` / `21` 账号与对应模型列表，底层严格经 T3 Code 官方 provider 触达（不碰独立私有 `language_server.exe` 协议、不读凭证文件）；T3 Code 未添加或未运行时诚实阻断并引导先配置 T3 Code。
+  - **Antigravity**：在设置页独立渠道呈现，支持实时读取本机已登录账号与对应模型列表，底层严格经 T3 Code 官方 provider 触达（不碰独立私有 `language_server.exe` 协议、不读凭证文件）；T3 Code 未添加或未运行时诚实阻断并引导先配置 T3 Code。
   - **DSH (DeepSeek Harness)**：经官方 `dsh --profile headless --json -` 接入，零额度脱敏解析 `dsh --profile headless --dump-config` 发现 12 个模型（默认 `group/glm-5.3-flash`），非默认模型通过临时无 BOM UTF-8 `--patch` overlay 切换（带严格正则防 YAML 注入并在结束后清理）；支持 `--session-id` 续接与内部 `pwsh` 工具崩溃容错；全部子进程绑定 Windows JobObject。
   - **ChatGPT / Codex**：保留既有 `codex app-server` 实时模型列表、ChatGPT 登录态探测与 `Plan / Ask / Auto-Safe` 权限门控，无损迁移旧会话。
 - 新增 **白名单化组件版本检测与确认弹窗更新流程**（[AgentComponentManager.cs](src/Apeiform.Backend/Agents/AgentComponentManager.cs)、[ServiceState.cs](src/Apeiform.Backend/ServiceState.cs)、[MainWindow.Bridge.cs](src/Apeiform.Desktop/MainWindow.Bridge.cs)、[BackendClient.cs](src/Apeiform.Backend/BackendClient.cs)）：
@@ -184,7 +193,7 @@
 - **验证与有限实测冒烟**：
   - `dotnet build src/Apeiform.Desktop/Apeiform.Desktop.csproj` 0 警告 0 错误；`:root` 外 0 硬编码色值；0 `innerHTML`。
   - 零额度自动化回归测试（`T01`–`T11`：注册表 v3 迁移与 PII 清洗、Schema v9 按渠道续接锚点与 `waiting`/`partial` 状态、6 渠道实时零额度诚实探测、组件预览零签发与一次性票据防篡改/防重放、统一 fail-closed 门控与 Codex 空列表/旧 `session.modelId` 阻断、`T3` `unknown` 状态 `t3-state-unverified` 阻断、活跃 T3 删除拒伪造取消、B3 冷启动 `catalog-confirmed` 全流程、切渠道门控拒绝、Named Pipe HMAC 鉴权）全部通过。
-  - 有限真实回合冒烟（共消耗 2 个极短回合，总预算 ≤3，临时项目与临时 T3 项目均已清理）：① `Antigravity`（经 T3 Code `SamediH` / `gemini-helium`）回复 `APEIFORM_T3_OK`，流式与 `external_session_id` 及消息归属落盘通过；② `DSH`（默认 `group/glm-5.3-flash`）回复 `APEIFORM_DSH_OK`，JSONL 流式与 `session-*` 落盘通过。
+  - 有限真实回合冒烟（共消耗 2 个极短回合，总预算 ≤3，临时项目与临时 T3 项目均已清理）：① `Antigravity`（经 T3 Code 本机已配置账号 / `gemini-helium`）回复 `APEIFORM_T3_OK`，流式与 `external_session_id` 及消息归属落盘通过；② `DSH`（默认 `group/glm-5.3-flash`）回复 `APEIFORM_DSH_OK`，JSONL 流式与 `session-*` 落盘通过。
   - 合成数据 UI 截图存本地 `Design_Docs/ui-0.6.6/`（不提交）。
 
 ## v0.6.5

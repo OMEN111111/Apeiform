@@ -34,6 +34,20 @@ function channelDescription(id, text) {
   }
 }
 
+function modelsSourceLabel(source, text) {
+  switch (source) {
+    case 't3-thread-observed': return text('settingsChSourceObserved');
+    case 'manual-model': return text('settingsChSourceManual');
+    case 'catalog-confirmed': return text('settingsChSourceRecognized');
+    case 'catalog-unverified': return text('settingsChSourcePending');
+    case 'registry-cache': return text('settingsChSourceCache');
+    case 'codex-app-server': return text('settingsChSourceCodex');
+    case 'dsh-dump-config': return text('settingsChSourceDsh');
+    case 'opencode-models': return text('settingsChSourceOpenCode');
+    default: return source || '';
+  }
+}
+
 export function createSettingsPane({
   byId,
   text,
@@ -50,16 +64,12 @@ export function createSettingsPane({
   showNotice,
   onChannelsChanged,
 }) {
-  const compTemplate = byId('component-inline-template');
-  const compHost = byId('settings-component-confirm-host');
-  if (compTemplate?.content && compHost) {
-    compHost.replaceChildren(...[...compTemplate.content.children].map((node) => node.cloneNode(true)));
-    compTemplate.remove();
-  }
   const dialog = byId('settings-dialog');
   const navButtons = [...dialog.querySelectorAll('[data-settings-tab]')];
   const panes = [...dialog.querySelectorAll('[data-settings-pane]')];
   const generalForm = byId('settings-form');
+  const generalFeedbackEl = byId('settings-general-feedback');
+  const aboutFeedbackEl = byId('settings-about-feedback');
 
   // Agent channels pane elements
   const channelListEl = byId('settings-agent-list');
@@ -68,17 +78,19 @@ export function createSettingsPane({
   const channelAddOpenBtn = byId('settings-agent-add-btn');
   const channelFeedbackEl = byId('settings-agent-feedback');
 
-  // Apeiform MCP server & grants elements (inside Local Agent Channels tab)
+  // Apeiform MCP server & grants elements (MCP & Modelling tab)
   const mcpEnabledInput = byId('settings-mcp-enabled');
+  const mcpFeedbackEl = byId('settings-mcp-feedback');
   const mcpMetaEl = byId('settings-mcp-meta');
   const mcpChannelsEl = byId('settings-mcp-channels');
   const mcpGrantsEl = byId('settings-mcp-grants');
   const mcpGrantsEmptyEl = byId('settings-mcp-grants-empty');
   const mcpRevokeAllBtn = byId('settings-mcp-revoke-all');
 
-  // Blender 5.2 & Official MCP elements (inside Local Agent Channels tab)
+  // Blender 5.2 & Official MCP elements (MCP & Modelling tab)
   const blenderRefreshBtn = byId('settings-blender-refresh');
   const blenderMetaEl = byId('settings-blender-meta');
+  const blenderFeedbackEl = byId('settings-blender-feedback');
   const blenderPathInput = byId('settings-blender-path');
   const blenderPickBtn = byId('settings-blender-pick');
   const blenderClearBtn = byId('settings-blender-clear');
@@ -94,9 +106,12 @@ export function createSettingsPane({
   const wizardWrap = byId('settings-agent-wizard');
   const wizardStepBar = byId('wizard-step-bar');
   const wizardBody = byId('wizard-body');
+  const wizardFeedbackEl = byId('wizard-feedback');
+  const wizardHintEl = byId('wizard-hint');
   const wizardError = byId('wizard-error');
   const wizardBackBtn = byId('wizard-back-btn');
   const wizardCancelBtn = byId('wizard-cancel-btn');
+  const wizardSaveOnlyBtn = byId('wizard-save-only-btn');
   const wizardNextBtn = byId('wizard-next-btn');
 
   // Providers summary elements
@@ -108,26 +123,18 @@ export function createSettingsPane({
   const clearFfmpegBtn = byId('clear-ffmpeg');
   const saveStorageBtn = byId('settings-storage-save');
   const ffmpegStatusEl = byId('setting-ffmpeg-status');
+  const storageFeedbackEl = byId('settings-storage-feedback');
   const dataDirTextEl = byId('settings-data-dir');
   const projectPathTextEl = byId('settings-project-path');
+  const dataCopyBtn = byId('settings-data-copy');
+  const dataOpenBtn = byId('settings-data-open');
+  const projectCopyBtn = byId('settings-project-copy');
+  const projectOpenBtn = byId('settings-project-open');
 
   // About & component updates elements
   const aboutVersionEl = byId('settings-about-version');
   const componentTableEl = byId('settings-components-list');
   const componentRefreshBtn = byId('settings-components-refresh');
-
-  // Component confirm modal elements
-  const compDialog = byId('settings-component-confirm-host');
-  const compTitleEl = byId('comp-confirm-title');
-  const compSourceEl = byId('comp-confirm-source');
-  const compCurrentVerEl = byId('comp-confirm-version');
-  const compCmdEl = byId('comp-confirm-command');
-  const compNoteEl = byId('comp-confirm-note');
-  const compDryRunCheck = byId('comp-confirm-dryrun');
-  const compLogEl = byId('comp-confirm-log');
-  const compStatusEl = byId('comp-confirm-status');
-  const compRunBtn = byId('comp-confirm-run');
-  const compRetryBtn = byId('comp-confirm-retry');
 
   let activeTab = 'general';
   let channels = [];
@@ -136,6 +143,7 @@ export function createSettingsPane({
   let loadingMcp = false;
   let blenderStatus = null;
   let loadingBlender = false;
+  let savingBlender = false;
 
   // Wizard state
   let wizardOpen = false;
@@ -144,12 +152,9 @@ export function createSettingsPane({
   let wizardProbe = null;
   let wizardAccountId = '';
   let wizardDefaultModel = '';
+  let wizardManualModel = '';
   let wizardSetDefault = false;
   let wizardBusy = false;
-
-  // Component confirm modal state
-  let activePlan = null;
-  let compRunning = false;
 
   function setTab(tabId) {
     activeTab = tabId;
@@ -162,6 +167,7 @@ export function createSettingsPane({
     if (tabId === 'agents') {
       if (!channels.length && !loadingChannels) void refreshChannels();
       else renderChannelsList();
+    } else if (tabId === 'mcp') {
       void refreshMcpStatus();
       void refreshBlenderStatus();
     } else if (tabId === 'providers') {
@@ -198,22 +204,40 @@ export function createSettingsPane({
 
   function renderAbout() {
     const info = getAppInfo?.() ?? {};
-    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.7.1'}`;
+    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.7.2'}`;
   }
 
   // ---- Blender 5.2 & Official Blender Lab MCP ----
 
-  async function refreshBlenderStatus() {
-    if (loadingBlender || !blenderMetaEl) return;
+  function blenderReadiness(status = blenderStatus) {
+    if (!status) return { ready: false, reasons: [text('settingsCompNotDetected')] };
+    const reasons = [];
+    if (!status.installed || !status.meetsMinVersion)
+      reasons.push(status.installed ? text('settingsBlenderVersionLow') : text('settingsBlenderMissing'));
+    if (!status.mcpServerInstalled) reasons.push(text('settingsBlenderMcpMissing'));
+    if (!status.liveBridgeReachable) reasons.push(text('settingsBlenderBridgeOffline'));
+    if (!status.officialAddonDetectedInUserConfig) reasons.push(text('settingsBlenderAddonAbsent'));
+    return { ready: reasons.length === 0, reasons };
+  }
+
+  function showBlenderReadiness() {
+    const readiness = blenderReadiness();
+    if (readiness.ready) showBlenderResult(true);
+    else showBlenderResult('warning', readiness.reasons.join('、'));
+  }
+
+  async function refreshBlenderStatus(notify = false) {
+    if (loadingBlender || !blenderMetaEl) return false;
     loadingBlender = true;
     try {
       blenderStatus = await call('blender.status');
       renderBlenderSection();
       renderComponentsList();
+      if (notify) showBlenderReadiness();
+      return true;
     } catch (err) {
-      if (blenderMetaEl) {
-        blenderMetaEl.replaceChildren(element('span', 'settings-ch-warning', redactText(err?.message || text('genericError'))));
-      }
+      showBlenderResult(false, redactText(err?.message || text('genericError')));
+      return false;
     } finally {
       loadingBlender = false;
     }
@@ -223,20 +247,59 @@ export function createSettingsPane({
     if (!blenderMetaEl || !blenderStatus) return;
     const b = blenderStatus;
     blenderMetaEl.replaceChildren();
-    const pills = [
-      { label: b.installed ? (b.version || text('settingsBlenderReady')) : text('settingsBlenderMissing'), tone: b.installed && b.meetsMinVersion ? 'ready' : (b.installed ? 'warning' : 'error') },
-      { label: b.mcpServerInstalled ? text('settingsBlenderMcpInstalled') : text('settingsBlenderMcpMissing'), tone: b.mcpServerInstalled ? 'ready' : 'muted' },
-      { label: b.liveBridgeReachable ? `${text('settingsBlenderBridgeOnline')} (${b.bridgeHost}:${b.bridgePort})` : text('settingsBlenderBridgeOffline'), tone: b.liveBridgeReachable ? 'ready' : 'muted' },
-      { label: b.officialAddonDetectedInUserConfig ? text('settingsBlenderAddonPresent') : text('settingsBlenderAddonAbsent'), tone: b.officialAddonDetectedInUserConfig ? 'ready' : 'muted' },
-    ];
-    for (const p of pills) {
-      const pill = element('span', 'agent-status-pill', p.label);
-      pill.dataset.status = p.tone;
-      blenderMetaEl.append(pill);
-    }
-    if (b.executablePath) {
-      blenderMetaEl.append(element('span', 'subtle mf-mono settings-comp-path', b.executablePath));
-    }
+
+    const addRow = (title, label, tone, actionLabel, action) => {
+      const row = element('div', 'blender-status-row');
+      const info = element('div', 'blender-status-info');
+      const state = element('span', 'agent-status-pill', label);
+      state.dataset.status = tone;
+      info.append(element('strong', '', title), state);
+      row.append(info);
+      if (actionLabel && action) {
+        const btn = element('button', 'secondary settings-sm-btn', actionLabel);
+        btn.type = 'button';
+        btn.addEventListener('click', () => void action(btn, row));
+        row.append(btn);
+      }
+      blenderMetaEl.append(row);
+      return row;
+    };
+
+    const versionReady = b.installed && b.meetsMinVersion;
+    addRow(text('settingsBlenderVersionLabel'),
+      versionReady ? (b.version || text('settingsBlenderReady')) : (b.installed ? text('settingsBlenderVersionLow') : text('settingsBlenderMissing')),
+      versionReady ? 'ready' : 'error',
+      versionReady ? null : text('settingsBlenderPickBtn'),
+      async (btn) => {
+        try {
+          const picked = await request('desktop.pickBlender');
+          if (!picked) return;
+          if (blenderPathInput) blenderPathInput.value = picked;
+          await saveBlenderConfig(btn);
+        } catch (err) {
+          showBlenderResult(false, redactText(err?.message || text('genericError')));
+        }
+      });
+
+    addRow(text('settingsBlenderMcpLabel'),
+      b.mcpServerInstalled ? text('settingsBlenderMcpInstalled') : text('settingsBlenderMcpMissing'),
+      b.mcpServerInstalled ? 'ready' : 'error',
+      b.mcpServerInstalled ? text('settingsCompCheckUpdate') : text('settingsCompInstall'),
+      async (btn) => runComponentAction('blender-mcp', b.mcpServerInstalled ? 'update' : 'install', btn));
+
+    addRow(text('settingsBlenderBridgeLabel'),
+      b.liveBridgeReachable ? `${text('settingsBlenderBridgeOnline')} (${b.bridgeHost}:${b.bridgePort})` : text('settingsBlenderBridgeOffline'),
+      b.liveBridgeReachable ? 'ready' : 'error',
+      b.liveBridgeReachable ? null : text('settingsBlenderLaunchBtn'),
+      async (btn) => launchBlender(btn));
+
+    const addonRow = addRow(text('settingsBlenderAddonLabel'),
+      b.officialAddonDetectedInUserConfig ? text('settingsBlenderAddonPresent') : text('settingsBlenderAddonAbsent'),
+      b.officialAddonDetectedInUserConfig ? 'ready' : 'warning',
+      b.officialAddonDetectedInUserConfig ? null : text('settingsBlenderConfigureBtn'),
+      async () => showExtensionConfirm(addonRow));
+
+    if (b.executablePath) blenderMetaEl.append(element('span', 'subtle mf-mono settings-comp-path', b.executablePath));
 
     if (blenderPathInput) blenderPathInput.value = b.customExecutablePath || b.executablePath || '';
     if (blenderModeSelect && b.executionMode) blenderModeSelect.value = b.executionMode;
@@ -251,7 +314,43 @@ export function createSettingsPane({
     }
   }
 
-  async function saveBlenderConfig() {
+  function showExtensionConfirm(row) {
+    const existing = row.querySelector('.settings-inline-confirm');
+    if (existing) { existing.remove(); return; }
+    const box = element('div', 'settings-inline-confirm');
+    box.append(element('span', '', text('settingsBlenderExtensionConfirm')));
+    const ok = element('button', 'primary settings-sm-btn', text('continue'));
+    ok.type = 'button';
+    const cancel = element('button', 'quiet settings-sm-btn', text('cancel'));
+    cancel.type = 'button';
+    ok.addEventListener('click', async () => {
+      box.remove();
+      await launchBlender(ok);
+    });
+    cancel.addEventListener('click', () => box.remove());
+    box.append(ok, cancel);
+    row.append(box);
+  }
+
+  async function launchBlender(btn = null) {
+    if (btn) btn.disabled = true;
+    try {
+      const launched = await call('blender.launch');
+      if (!launched) throw new Error(text('settingsBlenderLaunchFailed'));
+      const refreshed = await refreshBlenderStatus();
+      if (refreshed) showBlenderReadiness();
+    } catch (err) {
+      showBlenderResult(false, redactText(err?.message || text('genericError')));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveBlenderConfig(btn = null) {
+    if (savingBlender) return;
+    savingBlender = true;
+    if (btn instanceof HTMLButtonElement) btn.disabled = true;
+    if (blenderSaveBtn) blenderSaveBtn.disabled = true;
     try {
       const portNum = Number(blenderPortInput?.value || 9876);
       blenderStatus = await call('blender.config.save', {
@@ -262,9 +361,13 @@ export function createSettingsPane({
       });
       renderBlenderSection();
       renderComponentsList();
-      showChannelFeedback(text('settingsBlenderSavedNotice'), 'success');
+      showBlenderReadiness();
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showBlenderResult(false, redactText(err?.message || text('genericError')));
+    } finally {
+      savingBlender = false;
+      if (btn instanceof HTMLButtonElement) btn.disabled = false;
+      if (blenderSaveBtn) blenderSaveBtn.disabled = false;
     }
   }
 
@@ -277,9 +380,7 @@ export function createSettingsPane({
       mcpStatus = await call('mcp.status');
       renderMcpSection();
     } catch (err) {
-      if (mcpMetaEl) {
-        mcpMetaEl.replaceChildren(element('span', 'settings-ch-warning', redactText(err?.message || text('genericError'))));
-      }
+      showMcpResult(false, redactText(err?.message || text('genericError')));
     } finally {
       loadingMcp = false;
     }
@@ -349,9 +450,9 @@ export function createSettingsPane({
     try {
       mcpStatus = await call('mcp.setEnabled', { enabled });
       renderMcpSection();
-      showChannelFeedback(enabled ? text('settingsMcpEnabledNotice') : text('settingsMcpDisabledNotice'), enabled ? 'success' : 'info');
+      showMcpResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showMcpResult(false, redactText(err?.message || text('genericError')));
       await refreshMcpStatus();
     }
   }
@@ -360,9 +461,9 @@ export function createSettingsPane({
     try {
       mcpStatus = await call('mcp.revokeGrant', { tokenId });
       renderMcpSection();
-      showChannelFeedback(text('settingsMcpGrantRevoked'), 'info');
+      showMcpResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showMcpResult(false, redactText(err?.message || text('genericError')));
     }
   }
 
@@ -370,9 +471,9 @@ export function createSettingsPane({
     try {
       mcpStatus = await call('mcp.revokeAllGrants');
       renderMcpSection();
-      showChannelFeedback(text('settingsMcpAllRevoked'), 'info');
+      showMcpResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showMcpResult(false, redactText(err?.message || text('genericError')));
     }
   }
 
@@ -410,16 +511,58 @@ export function createSettingsPane({
     }
   }
 
-  function showChannelFeedback(msg, tone = 'info') {
-    if (!channelFeedbackEl) return;
-    if (!msg) {
-      channelFeedbackEl.hidden = true;
-      channelFeedbackEl.textContent = '';
+  function setResult(target, ok, detail = '', log = '') {
+    if (!target) return;
+    target.hidden = false;
+    const tone = typeof ok === 'string' ? ok : (ok ? 'success' : 'error');
+    target.dataset.tone = tone;
+    target.replaceChildren();
+    const message = tone === 'success'
+      ? text('settingsActionOk')
+      : tone === 'warning'
+        ? `${text('settingsNotReady')}${detail ? `：${detail}` : ''}`
+        : `${text('settingsActionFailed')}${detail ? `：${detail}` : ''}`;
+    target.append(element('span', 'settings-action-result-text', message));
+    if (log) {
+      const details = element('details', 'settings-action-log');
+      details.append(element('summary', '', text('settingsActionDetails')));
+      const pre = element('pre', 'settings-action-log-pre', '');
+      pre.textContent = log;
+      details.append(pre);
+      target.append(details);
+    }
+  }
+
+  function clearResult(target) {
+    if (!target) return;
+    target.hidden = true;
+    target.replaceChildren();
+  }
+
+  function showChannelResult(ok, detail = '', log = '') { setResult(channelFeedbackEl, ok, detail, log); }
+  function showMcpResult(ok, detail = '', log = '') { setResult(mcpFeedbackEl, ok, detail, log); }
+  function showBlenderResult(ok, detail = '', log = '') { setResult(blenderFeedbackEl, ok, detail, log); }
+
+  function showInlineResult(trigger, ok, detail = '', log = '') {
+    if (activeTab === 'about') {
+      setResult(aboutFeedbackEl, ok, detail, log);
       return;
     }
-    channelFeedbackEl.hidden = false;
-    channelFeedbackEl.dataset.tone = tone;
-    channelFeedbackEl.textContent = msg;
+    const host = trigger instanceof Element && trigger.isConnected
+      ? trigger.closest('.settings-channel-card, .settings-comp-row, .blender-status-row')
+      : null;
+    if (!host) {
+      if (activeTab === 'mcp') showBlenderResult(ok, detail, log);
+      else if (activeTab === 'about') setResult(aboutFeedbackEl, ok, detail, log);
+      else showChannelResult(ok, detail, log);
+      return;
+    }
+    let box = host.querySelector(':scope > .settings-action-result');
+    if (!box) {
+      box = element('div', 'settings-action-result');
+      host.append(box);
+    }
+    setResult(box, ok, detail, log);
   }
 
   async function refreshChannels({ notify = true } = {}) {
@@ -433,7 +576,7 @@ export function createSettingsPane({
       if (notify) onChannelsChanged?.(channels);
       return channels;
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('agentProbeFailed')), 'error');
+      showChannelResult(false, redactText(err?.message || text('agentProbeFailed')));
       return channels;
     } finally {
       loadingChannels = false;
@@ -493,10 +636,10 @@ export function createSettingsPane({
         const accObj = ch.accounts.find((a) => a.accountId === ch.accountId);
         infoParts.push(`${text('settingsChAccount')}: ${accObj ? accObj.displayName : ch.accountId}`);
       }
-      const verifiedCount = (ch.models ?? []).filter((m) => m.verified !== false).length;
-      infoParts.push(`${text('settingsChModelsCount')}: ${verifiedCount}`);
+      const usableCount = (ch.models ?? []).filter((m) => m.verified !== false || m.userConfirmed === true).length;
+      infoParts.push(`${text('settingsChModelsCount')}: ${usableCount}`);
       if (ch.modelsSource) {
-        infoParts.push(`${text('settingsChModelsSource')}: ${ch.modelsSource}`);
+        infoParts.push(`${text('settingsChModelsSource')}: ${modelsSourceLabel(ch.modelsSource, text)}`);
       }
       if (ch.defaultModelId) {
         infoParts.push(`${text('settingsChDefaultModel')}: ${ch.defaultModelId}`);
@@ -541,9 +684,31 @@ export function createSettingsPane({
         if (cfgRow.childElementCount > 0) card.append(cfgRow);
       }
 
+      if (ch.id === 't3-code') {
+        const manualWrap = element('div', 'settings-ch-inline-field settings-ch-manual-model');
+        manualWrap.append(element('span', '', text('settingsChManualModel')));
+        const manualInput = document.createElement('input');
+        manualInput.type = 'text';
+        manualInput.maxLength = 200;
+        manualInput.placeholder = text('settingsChManualModelPlaceholder');
+        manualInput.value = ch.manualModelId || '';
+        const manualSave = element('button', 'secondary settings-sm-btn', text('save'));
+        manualSave.type = 'button';
+        manualSave.addEventListener('click', () => void handleUpdateChannelConfig(ch, {
+          manualModelId: manualInput.value.trim(),
+          defaultModelId: manualInput.value.trim() || null,
+        }));
+        manualWrap.append(manualInput, manualSave);
+        card.append(manualWrap);
+      }
+
       // Honest warnings
       if (ch.warnings?.length) {
-        card.append(element('p', 'settings-ch-warning', ch.warnings[0]));
+        const warningsWrap = element('div', 'settings-ch-warnings');
+        for (const warning of ch.warnings) {
+          warningsWrap.append(element('p', 'settings-ch-warning', redactText(warning)));
+        }
+        card.append(warningsWrap);
       }
 
       // Action buttons
@@ -562,7 +727,7 @@ export function createSettingsPane({
       }
       if ((ch.id === 't3-code' || ch.id === 'antigravity') && ch.hostRunning && (ch.models ?? []).some((m) => m.verified === false)) {
         const hasUnconfirmed = (ch.models ?? []).some((m) => m.verified === false && !m.userConfirmed);
-        const hasConfirmed = (ch.models ?? []).some((m) => m.userConfirmed === true);
+        const hasConfirmed = (ch.models ?? []).some((m) => m.userConfirmed === true && m.source !== 'manual-model');
         if (hasUnconfirmed) {
           const confirmBtn = element('button', 'secondary settings-sm-btn', text('settingsChConfirmCatalogBtn'));
           confirmBtn.type = 'button';
@@ -584,12 +749,12 @@ export function createSettingsPane({
       }
       const verifyBtn = element('button', 'quiet settings-sm-btn', text('settingsChVerify'));
       verifyBtn.type = 'button';
-      verifyBtn.addEventListener('click', () => void handleVerifyChannel(ch));
+      verifyBtn.addEventListener('click', () => void handleVerifyChannel(ch, verifyBtn));
       actions.append(verifyBtn);
 
       const updateBtn = element('button', 'quiet settings-sm-btn', ch.installed ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       updateBtn.type = 'button';
-      updateBtn.addEventListener('click', () => void openComponentModal(ch.id, ch.installed ? 'update' : 'install', updateBtn));
+      updateBtn.addEventListener('click', () => void runComponentAction(ch.id, ch.installed ? 'update' : 'install', updateBtn));
       actions.append(updateBtn);
 
       const removeBtn = element('button', 'quiet settings-sm-btn settings-ch-remove-btn', text('settingsChRemove'));
@@ -606,13 +771,9 @@ export function createSettingsPane({
     try {
       await call('agents.channels.setEnabled', { id: ch.id, enabled });
       await refreshChannels();
-      showChannelFeedback(
-        enabled ? text('settingsChEnabledNotice').replace('{name}', ch.displayName)
-          : text('settingsChDisabledNotice').replace('{name}', ch.displayName),
-        'info',
-      );
+      showChannelResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showChannelResult(false, redactText(err?.message || text('genericError')));
       await refreshChannels({ notify: false });
     }
   }
@@ -625,30 +786,29 @@ export function createSettingsPane({
         revoke: !confirmAll,
       });
       await refreshChannels();
-      showChannelFeedback(
-        text(confirmAll ? 'settingsChCatalogConfirmedNotice' : 'settingsChCatalogRevokedNotice').replace('{name}', ch.displayName),
-        confirmAll ? 'success' : 'info',
-      );
+      showChannelResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showChannelResult(false, redactText(err?.message || text('genericError')));
     }
   }
 
   async function handleUpdateChannelConfig(ch, patch) {
     try {
-      await call('agents.channels.save', {
+      const payload = {
         id: ch.id,
         displayName: ch.displayName,
         added: true,
         enabled: ch.enabled,
         setAsDefault: ch.isDefault,
         accountId: patch.accountId ?? ch.accountId ?? null,
-        defaultModelId: patch.defaultModelId ?? ch.defaultModelId ?? null,
-      });
+        defaultModelId: 'defaultModelId' in patch ? patch.defaultModelId : (ch.defaultModelId ?? null),
+      };
+      if ('manualModelId' in patch) payload.manualModelId = patch.manualModelId;
+      await call('agents.channels.save', payload);
       await refreshChannels();
-      showChannelFeedback(text('settingsChSavedNotice').replace('{name}', ch.displayName), 'success');
+      showChannelResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showChannelResult(false, redactText(err?.message || text('genericError')));
     }
   }
 
@@ -665,20 +825,23 @@ export function createSettingsPane({
       } else {
         await refreshChannels();
       }
-      showChannelFeedback(text('settingsChDefaultSaved').replace('{name}', ch.displayName), 'success');
+      showChannelResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showChannelResult(false, redactText(err?.message || text('genericError')));
     }
   }
 
-  async function handleVerifyChannel(ch) {
-    showChannelFeedback(text('settingsChVerifying').replace('{name}', ch.displayName), 'info');
+  async function handleVerifyChannel(ch, btn = null) {
+    if (btn) btn.disabled = true;
     try {
       const res = await call('agents.channels.probe', { channelId: ch.id, accountId: ch.accountId || null });
       await refreshChannels();
-      showChannelFeedback(res?.message || text('settingsChVerifyDone'), res?.reachable ? 'success' : 'warning');
+      if (res?.reachable) showChannelResult(true);
+      else showChannelResult(false, res?.message || text('settingsChVerifyFailed'));
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showChannelResult(false, redactText(err?.message || text('genericError')));
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -686,24 +849,24 @@ export function createSettingsPane({
     try {
       await call('agents.channels.delete', { id: ch.id });
       await refreshChannels();
-      showChannelFeedback(text('settingsChRemovedNotice').replace('{name}', ch.displayName), 'info');
+      showChannelResult(true);
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showChannelResult(false, redactText(err?.message || text('genericError')));
     }
   }
 
   async function handleLaunchHost(channelId, btn = null) {
     if (btn) btn.disabled = true;
-    showChannelFeedback(text('settingsChLaunchingT3'), 'info');
     try {
       const res = await call('agents.channels.launchHost', { channelId });
       await refreshChannels();
-      showChannelFeedback(res?.message || '', res?.running ? 'success' : 'warning');
+      if (res?.running) showChannelResult(true);
+      else showChannelResult(false, res?.message || text('settingsChLaunchFailed'));
       if (wizardOpen && wizardChannelId === channelId) {
         await probeWizardChannel();
       }
     } catch (err) {
-      showChannelFeedback(redactText(err?.message || text('genericError')), 'error');
+      showChannelResult(false, redactText(err?.message || text('genericError')));
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -718,6 +881,7 @@ export function createSettingsPane({
     wizardProbe = null;
     wizardAccountId = '';
     wizardDefaultModel = '';
+    wizardManualModel = '';
     wizardSetDefault = false;
     wizardOpen = true;
     wizardWrap.hidden = false;
@@ -771,8 +935,53 @@ export function createSettingsPane({
     }
   }
 
+  function wizardStepBlockReason(ch) {
+    if (!ch) return text('wizardNeedProbe');
+    if (wizardStep === 1) {
+      if (!ch.implemented) return text('wizardChannelUnsupported');
+      return '';
+    }
+    if (wizardStep === 2) {
+      return ch.installed ? '' : text('wizardNeedInstall');
+    }
+    if (wizardStep === 3) {
+      if (wizardChannelId === 'antigravity' && !channels.find((c) => c.id === 't3-code')?.added)
+        return text('wizardNeedT3Added');
+      if (!ch.hostRunning) return text('wizardNeedHost');
+      if (ch.dependencyReady === false) return text('wizardNeedDependency');
+      if (ch.authState === 'loggedOut') return text('wizardNeedLogin');
+      if (wizardChannelId !== 'opencode' && ch.authState === 'unknown' && ch.status !== 'ready' && ch.status !== 'catalog_confirmed')
+        return text('wizardNeedLoginCheck');
+      return '';
+    }
+    if (wizardStep === 4) {
+      const models = ch.models ?? [];
+      const usable = models.some((m) => m.verified !== false || m.userConfirmed === true);
+      const manual = wizardChannelId === 't3-code' && wizardManualModel.trim();
+      return usable || manual ? '' : text('wizardNeedModel');
+    }
+    return '';
+  }
+
+  function syncWizardFooter(ch) {
+    const reason = wizardBusy || wizardStep >= WIZARD_TOTAL_STEPS ? '' : wizardStepBlockReason(ch);
+    if (wizardHintEl) {
+      wizardHintEl.hidden = !reason;
+      wizardHintEl.textContent = reason;
+    }
+    wizardBackBtn.disabled = wizardBusy || wizardStep <= 1;
+    wizardNextBtn.disabled = wizardBusy || Boolean(reason);
+    wizardNextBtn.textContent = wizardStep >= WIZARD_TOTAL_STEPS ? text('wizardSaveEnableBtn') : text('wizardNextBtn');
+    if (wizardSaveOnlyBtn) {
+      wizardSaveOnlyBtn.hidden = wizardStep !== WIZARD_TOTAL_STEPS;
+      wizardSaveOnlyBtn.disabled = wizardBusy;
+      wizardSaveOnlyBtn.textContent = text('wizardSaveOnlyBtn');
+    }
+  }
+
   function renderWizard() {
     if (!wizardOpen) return;
+    clearResult(wizardFeedbackEl);
     const stepLabels = [
       text('wizardStep1'),
       text('wizardStep2'),
@@ -809,6 +1018,7 @@ export function createSettingsPane({
           wizardChannelId = cid;
           wizardAccountId = '';
           wizardDefaultModel = '';
+          wizardManualModel = '';
           void probeWizardChannel();
         });
         grid.append(btn);
@@ -837,7 +1047,9 @@ export function createSettingsPane({
           probeBox.append(element('p', 'subtle mf-mono wizard-path-line', ch.executablePath));
         }
         if (ch.warnings?.length) {
-          probeBox.append(element('p', 'settings-ch-warning', ch.warnings[0]));
+          for (const warning of ch.warnings) {
+            probeBox.append(element('p', 'settings-ch-warning', redactText(warning)));
+          }
         }
       }
       wizardBody.append(probeBox);
@@ -858,7 +1070,7 @@ export function createSettingsPane({
       const compBtn = element('button', installed ? 'secondary settings-sm-btn' : 'primary settings-sm-btn',
         installed ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       compBtn.type = 'button';
-      compBtn.addEventListener('click', () => void openComponentModal(wizardChannelId, installed ? 'update' : 'install', compBtn));
+      compBtn.addEventListener('click', () => void runComponentAction(wizardChannelId, installed ? 'update' : 'install', compBtn));
       const reprobeBtn = element('button', 'quiet settings-sm-btn', text('settingsChReprobe'));
       reprobeBtn.type = 'button';
       reprobeBtn.addEventListener('click', () => void probeWizardChannel());
@@ -935,7 +1147,7 @@ export function createSettingsPane({
           copyBtn.type = 'button';
           copyBtn.addEventListener('click', () => {
             void navigator.clipboard?.writeText(ch.loginCommandHint);
-            showNotice?.(text('agentCopied'), 'info');
+            setResult(wizardFeedbackEl, true);
           });
           cmdRow.append(copyBtn);
           box.append(cmdRow);
@@ -956,7 +1168,7 @@ export function createSettingsPane({
         element('strong', '', text('wizardVerifyTitle')),
         element('p', 'subtle', usableModels.length > 0
           ? text('wizardVerifyModelsFound').replace('{count}', String(usableModels.length))
-          : (ch?.warnings?.[0] || text('agentModelsUnavailable'))),
+          : text('wizardNeedModel')),
       );
       if (models.length > 0) {
         const modField = element('label', 'field');
@@ -973,6 +1185,23 @@ export function createSettingsPane({
         modField.append(modSel);
         box.append(modField);
       }
+      if (wizardChannelId === 't3-code') {
+        const manualField = element('label', 'field');
+        manualField.append(element('span', '', text('settingsChManualModel')));
+        const manualInput = document.createElement('input');
+        manualInput.type = 'text';
+        manualInput.maxLength = 200;
+        manualInput.placeholder = text('settingsChManualModelPlaceholder');
+        manualInput.value = wizardManualModel;
+        const manualHint = element('span', 'subtle', text('settingsChManualModelHint'));
+        manualInput.addEventListener('input', () => {
+          wizardManualModel = manualInput.value.trim();
+          if (wizardManualModel) wizardDefaultModel = wizardManualModel;
+          syncWizardFooter(ch);
+        });
+        manualField.append(manualInput, manualHint);
+        box.append(manualField);
+      }
       if ((wizardChannelId === 't3-code' || wizardChannelId === 'antigravity') && ch?.hostRunning && models.some((m) => !selectable(m))) {
         const confirmBtn = element('button', 'secondary settings-sm-btn', text('settingsChConfirmCatalogBtn'));
         confirmBtn.type = 'button';
@@ -984,8 +1213,11 @@ export function createSettingsPane({
               revoke: false,
             });
             await probeWizardChannel(wizardAccountId || null);
+            showChannelResult(true);
           } catch (err) {
-            setWizardError(redactText(err?.message || text('genericError')));
+            const reason = redactText(err?.message || text('genericError'));
+            setWizardError(reason);
+            showChannelResult(false, reason);
           }
         });
         box.append(confirmBtn);
@@ -1007,31 +1239,29 @@ export function createSettingsPane({
         [text('channel'), ch?.displayName || wizardChannelId],
         [text('settingsChVersionCol'), ch?.componentVersion || '—'],
         ...(wizardAccountId ? [[text('settingsChAccount'), wizardAccountId]] : []),
-        [text('settingsChDefaultModel'), wizardDefaultModel || text('paramDefault')],
+        [text('settingsChDefaultModel'), (wizardChannelId === 't3-code' && wizardManualModel) || wizardDefaultModel || text('paramDefault')],
         [text('settingsChDefaultBadge'), wizardSetDefault ? text('paramOn') : text('paramOff')],
       ];
       for (const [k, v] of rows) {
         dl.append(element('dt', '', k), element('dd', 'mf-mono', v));
       }
       box.append(dl);
+      box.append(element('p', 'subtle', text('wizardFinishChoiceHint')));
       wizardBody.append(box);
     }
 
-    wizardBackBtn.disabled = wizardBusy || wizardStep <= 1;
-    wizardNextBtn.disabled = wizardBusy;
-    wizardNextBtn.textContent = wizardStep >= WIZARD_TOTAL_STEPS ? text('wizardFinishBtn') : text('wizardNextBtn');
+    syncWizardFooter(ch);
   }
 
-  async function advanceWizard() {
+  async function advanceWizard(enable = true) {
     if (wizardBusy) return;
     setWizardError('');
     if (wizardStep < WIZARD_TOTAL_STEPS) {
-      if (wizardStep === 3 && wizardChannelId === 'antigravity') {
-        const t3Row = channels.find((c) => c.id === 't3-code');
-        if (!t3Row?.added) {
-          setWizardError(text('wizardAgyNeedT3Desc'));
-          return;
-        }
+      const current = wizardProbe?.channel ?? channels.find((c) => c.id === wizardChannelId) ?? null;
+      const reason = wizardStepBlockReason(current);
+      if (reason) {
+        if (wizardHintEl) { wizardHintEl.hidden = false; wizardHintEl.textContent = reason; }
+        return;
       }
       wizardStep += 1;
       if (wizardStep === 4) {
@@ -1047,18 +1277,21 @@ export function createSettingsPane({
     renderWizard();
     try {
       const ch = wizardProbe?.channel ?? channels.find((c) => c.id === wizardChannelId);
-      await call('agents.channels.save', {
+      const manual = wizardChannelId === 't3-code' ? wizardManualModel.trim() : '';
+      const payload = {
         id: wizardChannelId,
         displayName: ch?.displayName || null,
         added: true,
-        enabled: Boolean(ch?.implemented ?? true),
-        setAsDefault: wizardSetDefault,
+        enabled: enable,
+        setAsDefault: enable && wizardSetDefault,
         accountId: wizardAccountId || null,
-        defaultModelId: wizardDefaultModel || null,
-      });
+        defaultModelId: manual || wizardDefaultModel || null,
+      };
+      if (manual) payload.manualModelId = manual;
+      await call('agents.channels.save', payload);
       closeWizard();
       await refreshChannels();
-      showChannelFeedback(text('settingsChAddedNotice').replace('{name}', ch?.displayName || wizardChannelId), 'success');
+      showChannelResult(true);
     } catch (err) {
       setWizardError(redactText(err?.message || text('genericError')));
     } finally {
@@ -1087,7 +1320,7 @@ export function createSettingsPane({
       statusPill.dataset.status = ch.installed ? 'ready' : 'error';
       const btn = element('button', 'secondary settings-sm-btn', ch.installed ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       btn.type = 'button';
-      btn.addEventListener('click', () => void openComponentModal(ch.id, ch.installed ? 'update' : 'install', btn));
+      btn.addEventListener('click', () => void runComponentAction(ch.id, ch.installed ? 'update' : 'install', btn));
       actions.append(statusPill, btn);
       row.append(left, actions);
       componentTableEl.append(row);
@@ -1107,80 +1340,68 @@ export function createSettingsPane({
       statusPill.dataset.status = blenderStatus.mcpServerInstalled ? 'ready' : 'muted';
       const btn = element('button', 'secondary settings-sm-btn', blenderStatus.mcpServerInstalled ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
       btn.type = 'button';
-      btn.addEventListener('click', () => void openComponentModal('blender-mcp', blenderStatus.mcpServerInstalled ? 'update' : 'install', btn));
+      btn.addEventListener('click', () => void runComponentAction('blender-mcp', blenderStatus.mcpServerInstalled ? 'update' : 'install', btn));
       actions.append(statusPill, btn);
       row.append(left, actions);
       componentTableEl.append(row);
     }
   }
 
-  async function openComponentModal(channelId, action, trigger = null) {
-    activePlan = null;
-    compLogEl.hidden = true;
-    compLogEl.textContent = '';
-    compStatusEl.hidden = true;
-    compRetryBtn.hidden = true;
-    compRunBtn.disabled = true;
-    compDryRunCheck.checked = true; // Safe default: dry-run preview first unless user opts into live run
-
+  async function runComponentAction(channelId, action, trigger = null) {
+    const inWizard = wizardOpen && trigger instanceof Element && !!trigger.closest('#settings-agent-wizard');
+    if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
     try {
-      const plan = await call('agents.components.plan', { channelId, action });
-      activePlan = plan;
-      compTitleEl.textContent = `${plan.componentName} · ${action === 'install' ? text('settingsCompInstall') : text('settingsCompCheckUpdate')}`;
-      compSourceEl.textContent = plan.officialSource;
-      compCurrentVerEl.textContent = plan.currentVersion || text('settingsCompNotDetected');
-      compCmdEl.textContent = plan.commandSummary || '—';
-      compNoteEl.textContent = plan.note || '';
-      compRunBtn.disabled = !plan.allowed || !plan.canExecuteAutomatically;
-      compDryRunCheck.disabled = !plan.allowed || !plan.canExecuteAutomatically;
-      const triggerEl = trigger instanceof Element ? trigger : document.activeElement;
-      const mount = triggerEl?.closest('.settings-group')
-        ?? triggerEl?.closest('.settings-pane')
-        ?? dialog.querySelector('.settings-pane:not([hidden])');
-      if (compDialog && mount && compDialog.parentElement !== mount) mount.append(compDialog);
-      if (compDialog) {
-        compDialog.hidden = false;
-        compDialog.scrollIntoView({ block: 'nearest' });
+      const res = await call('agents.components.execute', {
+        channelId,
+        action,
+        dryRun: false,
+      });
+      if (res?.succeeded) {
+        await refreshChannels();
+        await refreshBlenderStatus();
+        if (wizardOpen) await probeWizardChannel();
+        if (inWizard) setResult(wizardFeedbackEl, true, '', res.log || '');
+        else if (channelId === 'blender-mcp' && activeTab === 'mcp') showBlenderReadiness();
+        else {
+          const host = activeTab !== 'agents' || channelId === 'blender-mcp'
+            ? null
+            : [...document.querySelectorAll('.settings-channel-card')].find((card) => card.dataset.channelId === channelId) ?? null;
+          if (host) showInlineResult(host, true, '', res.log || '');
+          else showInlineResult(trigger, true, '', res.log || '');
+        }
+      } else {
+        const detail = redactText(res?.errorMessage || text('settingsCompExecFailed'));
+        if (inWizard) setResult(wizardFeedbackEl, false, detail, res?.log || '');
+        else showInlineResult(trigger, false, detail, res?.log || '');
       }
     } catch (err) {
-      showNotice?.(redactText(err?.message || text('genericError')), 'error');
+      const detail = redactText(err?.message || text('genericError'));
+      if (inWizard) setResult(wizardFeedbackEl, false, detail);
+      else showInlineResult(trigger, false, detail);
+    } finally {
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
     }
   }
 
-  async function executeComponentPlan() {
-    if (!activePlan || compRunning) return;
-    compRunning = true;
-    compRunBtn.disabled = true;
-    compRetryBtn.hidden = true;
-    compStatusEl.hidden = false;
-    compStatusEl.dataset.tone = 'info';
-    compStatusEl.textContent = compDryRunCheck.checked ? text('settingsCompRunningDryRun') : text('settingsCompRunningLive');
-
+  async function copyPath(value) {
+    if (!value) {
+      setResult(storageFeedbackEl, false, text('noProject'));
+      return;
+    }
     try {
-      // Native desktop confirmation happens in MainWindow.Bridge.cs (no forgeable frontend confirmed boolean).
-      const res = await call('agents.components.execute', {
-        channelId: activePlan.channelId,
-        action: activePlan.action,
-        dryRun: compDryRunCheck.checked,
-      });
-      compLogEl.hidden = false;
-      compLogEl.textContent = res.log || '';
-      compStatusEl.dataset.tone = res.succeeded ? 'success' : 'error';
-      compStatusEl.textContent = res.succeeded
-        ? (res.dryRun ? text('settingsCompDryRunOk') : text('settingsCompExecOk'))
-        : (res.errorMessage || text('settingsCompExecFailed'));
-      compRetryBtn.hidden = res.succeeded;
-      if (res.succeeded && !res.dryRun) {
-        await refreshChannels();
-        if (wizardOpen) await probeWizardChannel();
-      }
+      await navigator.clipboard.writeText(value);
+      setResult(storageFeedbackEl, true);
     } catch (err) {
-      compStatusEl.dataset.tone = 'error';
-      compStatusEl.textContent = redactText(err?.message || text('settingsCompExecFailed'));
-      compRetryBtn.hidden = false;
-    } finally {
-      compRunning = false;
-      compRunBtn.disabled = !activePlan?.canExecuteAutomatically;
+      setResult(storageFeedbackEl, false, redactText(err?.message || text('genericError')));
+    }
+  }
+
+  async function openFolder(method) {
+    try {
+      await call(method);
+      setResult(storageFeedbackEl, true);
+    } catch (err) {
+      setResult(storageFeedbackEl, false, redactText(err?.message || text('genericError')));
     }
   }
 
@@ -1189,10 +1410,6 @@ export function createSettingsPane({
   for (const btn of navButtons) {
     btn.addEventListener('click', () => setTab(btn.dataset.settingsTab));
   }
-  for (const btn of compDialog?.querySelectorAll('[data-comp-close]') ?? []) {
-    btn.addEventListener('click', () => { compDialog.hidden = true; });
-  }
-
   generalForm.addEventListener('submit', (event) => {
     event.preventDefault();
     void saveSettings({
@@ -1204,7 +1421,7 @@ export function createSettingsPane({
       videoPlayback: byId('setting-video-playback').value,
       ffmpegPath: ffmpegPathInput.value.trim() || null,
     }).then((ok) => {
-      if (ok) showNotice?.(text('settingsSavedNotice'), 'success');
+      setResult(generalFeedbackEl, Boolean(ok), ok ? '' : text('settingsSaveFailed'));
     });
   });
 
@@ -1217,36 +1434,41 @@ export function createSettingsPane({
     }).then((ok) => {
       if (ok) {
         void refreshFfmpegStatus();
-        showNotice?.(text('settingsSavedNotice'), 'success');
+        setResult(storageFeedbackEl, true);
       }
+      else setResult(storageFeedbackEl, false, text('settingsSaveFailed'));
     });
   });
 
   pickFfmpegBtn.addEventListener('click', () => {
     void request('desktop.pickFfmpeg').then((picked) => {
       if (picked) ffmpegPathInput.value = picked;
-    }).catch((err) => showNotice?.(redactText(err?.message || text('genericError')), 'error'));
+    }).catch((err) => setResult(storageFeedbackEl, false, redactText(err?.message || text('genericError'))));
   });
   clearFfmpegBtn.addEventListener('click', () => { ffmpegPathInput.value = ''; });
+  dataCopyBtn?.addEventListener('click', () => void copyPath(getAppInfo?.().dataDirectory || ''));
+  dataOpenBtn?.addEventListener('click', () => void openFolder('desktop.openDataFolder'));
+  projectCopyBtn?.addEventListener('click', () => void copyPath(getProject?.()?.manifestPath || ''));
+  projectOpenBtn?.addEventListener('click', () => void openFolder('desktop.openProjectFolder'));
   channelRefreshBtn.addEventListener('click', () => {
     void refreshChannels();
-    void refreshMcpStatus();
-    void refreshBlenderStatus();
   });
-  blenderRefreshBtn?.addEventListener('click', () => void refreshBlenderStatus());
+  blenderRefreshBtn?.addEventListener('click', () => {
+    void refreshBlenderStatus(true);
+  });
   blenderPickBtn?.addEventListener('click', () => {
     void request('desktop.pickBlender').then((picked) => {
       if (picked && blenderPathInput) blenderPathInput.value = picked;
-    }).catch((err) => showNotice?.(redactText(err?.message || text('genericError')), 'error'));
+    }).catch((err) => showBlenderResult(false, redactText(err?.message || text('genericError'))));
   });
   blenderClearBtn?.addEventListener('click', () => {
     if (blenderPathInput) blenderPathInput.value = '';
     void saveBlenderConfig();
   });
-  blenderSaveBtn?.addEventListener('click', () => void saveBlenderConfig());
+  blenderSaveBtn?.addEventListener('click', () => void saveBlenderConfig(blenderSaveBtn));
   blenderInstallMcpBtn?.addEventListener('click', () => {
     const action = blenderStatus?.mcpServerInstalled ? 'update' : 'install';
-    void openComponentModal('blender-mcp', action, blenderInstallMcpBtn);
+    void runComponentAction('blender-mcp', action, blenderInstallMcpBtn);
   });
   mcpEnabledInput?.addEventListener('change', () => void handleToggleMcpEnabled(mcpEnabledInput.checked));
   mcpRevokeAllBtn?.addEventListener('click', () => void handleRevokeAllMcpGrants());
@@ -1258,17 +1480,25 @@ export function createSettingsPane({
     }
   });
   wizardCancelBtn.addEventListener('click', closeWizard);
-  wizardNextBtn.addEventListener('click', () => void advanceWizard());
+  wizardNextBtn.addEventListener('click', () => void advanceWizard(true));
+  wizardSaveOnlyBtn?.addEventListener('click', () => void advanceWizard(false));
 
-  componentRefreshBtn.addEventListener('click', () => void refreshChannels());
-  compRunBtn.addEventListener('click', () => void executeComponentPlan());
-  compRetryBtn.addEventListener('click', () => void executeComponentPlan());
+  componentRefreshBtn.addEventListener('click', () => {
+    void refreshChannels();
+    void refreshBlenderStatus();
+  });
 
   return {
     open(tabId = 'general') {
       populateGeneralForm();
       closeWizard();
-      showChannelFeedback('');
+      clearResult(channelFeedbackEl);
+      clearResult(mcpFeedbackEl);
+      clearResult(blenderFeedbackEl);
+      clearResult(generalFeedbackEl);
+      clearResult(aboutFeedbackEl);
+      clearResult(wizardFeedbackEl);
+      clearResult(storageFeedbackEl);
       setTab(tabId);
       openDialog('settings-dialog');
     },

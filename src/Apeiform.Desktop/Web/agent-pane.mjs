@@ -656,7 +656,7 @@ export function createAgentPane({
     if (active && active.status !== 'ready' && active.warnings?.length) {
       channelBanner.hidden = false;
       channelBanner.dataset.tone = active.status === 'not_installed' ? 'error' : 'warning';
-      channelBanner.append(element('span', 'agent-banner-text', active.warnings[0]));
+      channelBanner.append(element('span', 'agent-banner-text', active.warnings.join(' · ')));
       const cfgBtn = element('button', 'quiet agent-mini-btn', text('agentGoToSettingsBtn'));
       cfgBtn.type = 'button';
       cfgBtn.addEventListener('click', () => onOpenAgentSettings?.());

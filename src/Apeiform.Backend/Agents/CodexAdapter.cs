@@ -57,12 +57,12 @@ public sealed class CodexAdapter : IAgentAdapter
         if (!baseInfo.Installed || string.IsNullOrWhiteSpace(baseInfo.ExecutablePath))
             return baseInfo;
 
-        (string? appServerVersion, string? probeError) = await CodexAppServerClient.ProbeStartupConfigAsync(baseInfo.ExecutablePath, ct).ConfigureAwait(false);
+        (string? appServerVersion, _) = await CodexAppServerClient.ProbeStartupConfigAsync(baseInfo.ExecutablePath, ct).ConfigureAwait(false);
 
         var warnings = new List<string>();
         warnings.Add(appServerVersion is not null
-            ? $"app-server 协议版本 {appServerVersion}（experimental，按 0.180.0 Schema 绑定）。"
-            : $"无法通过 --print-startup-config 校验 app-server 版本（{probeError}），将直接尝试连接。");
+            ? $"已连接本机 Codex 服务（版本 {appServerVersion}）。"
+            : $"无法确认本机 Codex 服务版本，将直接尝试连接。");
         if (baseInfo.AuthState != AgentAuthState.LoggedIn)
             warnings.Add("Codex 未登录或登录态未知，发消息前请先运行 codex login。");
 
@@ -97,7 +97,7 @@ public sealed class CodexAdapter : IAgentAdapter
             await client.StartAsync(ct).ConfigureAwait(false);
             JsonElement result = await client.SendRequestAsync("model/list", new { }, ModelListTimeout, ct).ConfigureAwait(false);
             List<AgentModelInfo> models = ParseModelList(result);
-            string? warning = models.Count == 0 ? "Codex app-server 未返回任何模型，请确认已登录（codex login）。" : null;
+            string? warning = models.Count == 0 ? "Codex 未返回任何模型，请确认已登录（codex login）。" : null;
             return new AgentModelListResult(ProviderId, [.. models], warning);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -396,7 +396,7 @@ public sealed class CodexAdapter : IAgentAdapter
         public async Task<string> SendPromptAsync(Guid sessionId, Guid turnId, string prompt, CancellationToken ct = default)
         {
             if (!IsRunning)
-                throw new BackendException("agent-process-exited", "Codex app-server 进程已退出，请重新发送。", retryable: true);
+                throw new BackendException("agent-process-exited", "Codex 本机服务进程已退出，请重新发送。", retryable: true);
 
             var waiter = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_sync)
@@ -612,8 +612,8 @@ public sealed class CodexAdapter : IAgentAdapter
                         await EmitAsync(new AgentStreamEvent(
                             NextSeq(), sid, tid, AgentEventKind.Error, DateTimeOffset.UtcNow,
                             ErrorCode: "agent-process-exited",
-                            ErrorMessage: tail.Length > 0 ? tail : "Codex app-server 进程已退出。")).ConfigureAwait(false);
-                        ReleaseWaiterAsFailure("agent-process-exited", tail.Length > 0 ? $"Codex app-server 进程已退出：{tail}" : "Codex app-server 进程已退出。");
+                            ErrorMessage: tail.Length > 0 ? tail : "Codex 本机服务进程已退出。")).ConfigureAwait(false);
+                        ReleaseWaiterAsFailure("agent-process-exited", tail.Length > 0 ? $"Codex 本机服务进程已退出：{tail}" : "Codex 本机服务进程已退出。");
                         break;
                     }
                     case "error":

@@ -299,6 +299,14 @@ internal sealed class ServiceState : IAsyncDisposable
         }
     }
 
+    private Task<AgentModelListResult> ListModelsForUiAsync(AgentListModelsRequest request, CancellationToken token)
+    {
+        string? projectPath = string.IsNullOrWhiteSpace(request.ProjectPath)
+            ? Volatile.Read(ref _activeUiProjectPath)
+            : request.ProjectPath;
+        return _agents.ListModelsAsync(request.ProviderId, projectPath, token);
+    }
+
     internal async Task<WireResponse> RunAgentAsync(WireRequest request, bool isAuthenticatedUi, CancellationToken token)
     {
         if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
@@ -310,7 +318,7 @@ internal sealed class ServiceState : IAsyncDisposable
             object result = request.Method switch
             {
                 "agents.providers" => await WithoutPayloadAsync(request, () => _agents.ListProvidersAsync(token)).ConfigureAwait(false),
-                "agents.models" => await _agents.ListModelsAsync(RequirePayload<AgentListModelsRequest>(request).ProviderId, token).ConfigureAwait(false),
+                "agents.models" => await ListModelsForUiAsync(RequirePayload<AgentListModelsRequest>(request), token).ConfigureAwait(false),
                 "agents.channels.list" => await WithoutPayloadAsync(request, () => _agents.ListChannelsAsync(Volatile.Read(ref _activeUiProjectPath), token)).ConfigureAwait(false),
                 "agents.channels.probe" => await _agents.ProbeChannelAsync(RequirePayload<AgentChannelProbeRequest>(request), token).ConfigureAwait(false),
                 "agents.channels.save" => await _agents.SaveChannelAsync(RequirePayload<AgentChannelSaveRequest>(request), token).ConfigureAwait(false),
@@ -586,6 +594,7 @@ internal sealed class ServiceState : IAsyncDisposable
             {
                 "blender.status" => await WithoutPayloadAsync(request, () => _blender.DetectStatusAsync(token)).ConfigureAwait(false),
                 "blender.config.save" => await _blender.SaveConfigAsync(RequirePayload<BlenderConfigSaveRequest>(request), token).ConfigureAwait(false),
+                "blender.launch" => await WithoutPayloadAsync(request, () => _blender.LaunchInteractiveAsync(token)).ConfigureAwait(false),
                 "blender.model.run" => await _blender.RunModelingAsync(
                     RequirePayload<BlenderRunModelingRequest>(request),
                     actorSource: "ui",

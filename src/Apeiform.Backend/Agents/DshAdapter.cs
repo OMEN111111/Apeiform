@@ -38,9 +38,9 @@ public sealed partial class DshAdapter : IAgentAdapter
         Plan: true,
         Ask: true,
         AutoSafe: false,
-        PlanNote: "DSH 只读沙箱（--permission-mode read-only --approval-policy never）：仅只读分析，不写入工作区（推荐默认）。",
-        AskNote: "DSH 私有工作区策略（非 Apeiform 权限卡）：headless CLI 不支持审批回调，Apeiform 无法逐次弹卡，亦无法应用层隔离 .apeiform/ 与 outputs/。",
-        AutoSafeNote: "DSH headless 不支持 Apeiform 按路径细粒度审批门控，已禁用 Auto-Safe。");
+        PlanNote: "DSH 只读模式：仅只读分析，不写入工作区（推荐默认）。",
+        AskNote: "DSH 使用独立工作区策略：不支持逐次审批，Apeiform 无法在应用层隔离项目数据目录与输出目录。",
+        AutoSafeNote: "DSH 暂不支持按路径细粒度审批，安全自动模式已禁用。");
 
     public async Task<AgentProviderInfo> DetectAsync(CancellationToken ct = default)
     {
@@ -96,7 +96,7 @@ public sealed partial class DshAdapter : IAgentAdapter
             ExecutablePath: cliPath,
             Version: version,
             AuthState: auth,
-            LoginCommandHint: "打开 DeepSeek Harness 配置 headless 模型渠道",
+            LoginCommandHint: "打开 DeepSeek Harness 配置模型渠道",
             InstallCommandHint: "通过 DeepSeek Harness 官方客户端更新",
             Capabilities: caps,
             Warnings: [.. warnings],
@@ -107,11 +107,11 @@ public sealed partial class DshAdapter : IAgentAdapter
     {
         string? cliPath = await AgentCliDetector.ResolveDshCliAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(cliPath))
-            return new AgentModelListResult(ProviderId, [], "未检测到 dsh CLI，无法读取模型列表。");
+            return new AgentModelListResult(ProviderId, [], "未检测到 DeepSeek Harness，无法读取模型列表。");
 
         (DshConfigSnapshot? config, string? err) = await ProbeHeadlessConfigAsync(cliPath, ct).ConfigureAwait(false);
         if (config is null || config.Models.Length == 0)
-            return new AgentModelListResult(ProviderId, [], err ?? "未能从 dsh --profile headless --dump-config 读取到模型列表。");
+            return new AgentModelListResult(ProviderId, [], err ?? "未能从 DeepSeek Harness 本机配置读取模型列表。");
 
         return new AgentModelListResult(ProviderId, config.Models, null);
     }
@@ -126,11 +126,11 @@ public sealed partial class DshAdapter : IAgentAdapter
     {
         string? cliPath = await AgentCliDetector.ResolveDshCliAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(cliPath))
-            throw new BackendException("agent-not-installed", "未在本机检测到 dsh CLI（DeepSeek Harness）。");
+            throw new BackendException("agent-not-installed", "未在本机检测到 DeepSeek Harness。");
 
         string permMode = AgentPermissionModes.Normalize(options?.PermissionMode);
         if (permMode == AgentPermissionModes.AutoSafe)
-            throw new BackendException("agent-mode-unsupported", "DSH headless 渠道不支持 Auto-Safe 模式，请使用 Ask 或 Plan。");
+            throw new BackendException("agent-mode-unsupported", "DSH 渠道不支持安全自动模式，请使用 Ask 或 Plan。");
 
         (DshConfigSnapshot? config, _) = await ProbeHeadlessConfigAsync(cliPath, ct).ConfigureAwait(false);
         string providerName = config?.DefaultProvider ?? FallbackDefaultProvider;
@@ -162,9 +162,9 @@ public sealed partial class DshAdapter : IAgentAdapter
             ct).ConfigureAwait(false);
 
         if (run.TimedOut)
-            return (null, "读取 dsh headless 配置超时（≤8s）。");
+            return (null, "读取 DeepSeek Harness 本机配置超时（≤8s）。");
         if (run.ExitCode != 0 || string.IsNullOrWhiteSpace(run.StdOut))
-            return (null, $"dsh --profile headless --dump-config 返回异常（exit {run.ExitCode}）。");
+            return (null, $"DeepSeek Harness 本机配置返回异常（exit {run.ExitCode}）。");
 
         DshConfigSnapshot parsed = ParseDumpConfigSanitized(run.StdOut);
         return (parsed, null);
@@ -407,7 +407,7 @@ public sealed partial class DshAdapter : IAgentAdapter
 
                 ProcessStartInfo start = AgentProcessLauncher.CreateStartInfo(_cliPath, args, _projectRoot);
                 process = Process.Start(start)
-                    ?? throw new BackendException("dsh-launch-failed", "无法启动 dsh headless 子进程。");
+                    ?? throw new BackendException("dsh-launch-failed", "无法启动 DeepSeek Harness 本机进程。");
                 job = AgentProcessLauncher.TryOwnProcess(process);
 
                 lock (_sync)
@@ -473,7 +473,7 @@ public sealed partial class DshAdapter : IAgentAdapter
                     string detail = reportedError
                         ?? (sawPwshFault
                             ? $"DSH 内部 pwsh 工具异常退出（exit {process.ExitCode}）。{stderrSummary}"
-                            : $"DSH headless 非零退出（exit {process.ExitCode}）。{stderrSummary}");
+                            : $"DeepSeek Harness 进程异常退出（exit {process.ExitCode}）。{stderrSummary}");
                     detail = AgentProcessLauncher.RedactSecrets(detail.Trim());
                     await EmitAsync(new AgentStreamEvent(
                         NextSeq(), sessionId, turnId, AgentEventKind.Error, DateTimeOffset.UtcNow,
@@ -505,7 +505,7 @@ public sealed partial class DshAdapter : IAgentAdapter
             {
                 throw new BackendException(
                     "agent-prompt-timeout",
-                    $"DSH headless 回合超时（{TurnHardTimeout.TotalMinutes:0.#} 分钟），已中止子进程。",
+                    $"DeepSeek Harness 回合超时（{TurnHardTimeout.TotalMinutes:0.#} 分钟），已中止子进程。",
                     retryable: true);
             }
             catch (Win32Exception ex)

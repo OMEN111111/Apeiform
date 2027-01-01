@@ -17,7 +17,7 @@ public sealed class ClaudeCodeAdapter : IAgentAdapter
         Plan: false,
         Ask: false,
         AutoSafe: false,
-        AskNote: "Claude Code 渠道尚未实现（未订阅，无 ACP；stream-json 无头模式未接入）。",
+        AskNote: "Claude Code 渠道尚未实现（本机未订阅，所需本机接口未接入）。",
         PlanNote: "Claude Code 渠道尚未实现。",
         AutoSafeNote: "Claude Code 渠道尚未实现。");
 
@@ -31,7 +31,7 @@ public sealed class ClaudeCodeAdapter : IAgentAdapter
         Task.FromResult(new AgentModelListResult(
             ProviderId,
             [],
-            "Claude Code 渠道尚未接入：本机未订阅，且 CLI 无 ACP 接口（stream-json 无头模式未实现）。"));
+            "Claude Code 渠道尚未接入：本机未订阅，且当前命令行工具不提供所需本机接口。"));
 
     public Task<IAgentRuntimeSession> OpenSessionAsync(
         string projectRoot,
@@ -42,5 +42,5 @@ public sealed class ClaudeCodeAdapter : IAgentAdapter
         CancellationToken ct = default) =>
         Task.FromException<IAgentRuntimeSession>(new BackendException(
             "agent-not-implemented",
-            "Claude Code 渠道尚未实现：本机未订阅，且 CLI 无 ACP 接口（stream-json 无头模式未接入）。"));
+            "Claude Code 渠道尚未实现：本机未订阅，且当前命令行工具不提供所需本机接口。"));
 }

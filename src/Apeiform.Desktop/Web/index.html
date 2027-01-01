@@ -723,6 +723,7 @@
       <nav class="settings-center-nav" role="tablist" data-label="settingsCenterTitle">
         <button type="button" class="settings-nav-item" role="tab" aria-selected="true" data-settings-tab="general" data-i18n="settingsTabGeneral"></button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="agents" data-i18n="settingsTabAgents"></button>
+        <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="mcp" data-i18n="settingsTabMcp"></button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="providers" data-i18n="settingsTabProviders"></button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="storage" data-i18n="settingsTabStorage"></button>
         <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-settings-tab="about" data-i18n="settingsTabAbout"></button>
@@ -735,6 +736,7 @@
             <h3 data-i18n="settingsTabGeneral"></h3>
             <p class="subtle" data-i18n="settingsGeneralDesc"></p>
           </div>
+          <div id="settings-general-feedback" class="settings-feedback" role="status" hidden></div>
           <details open class="settings-group">
             <summary data-i18n="settingsGeneralGroup"></summary>
             <form id="settings-form" class="settings-form-grid">
@@ -782,7 +784,7 @@
             </div>
           </div>
 
-          <p id="settings-agent-feedback" class="settings-feedback" role="status" hidden></p>
+          <div id="settings-agent-feedback" class="settings-feedback" role="status" hidden></div>
 
           <section id="settings-agent-wizard" class="settings-wizard" hidden>
             <div class="wizard-header">
@@ -790,11 +792,14 @@
               <div id="wizard-step-bar" class="wizard-step-bar"></div>
             </div>
             <div id="wizard-body" class="wizard-body"></div>
+            <div id="wizard-feedback" class="settings-feedback" role="status" hidden></div>
+            <p id="wizard-hint" class="subtle wizard-step-hint" hidden></p>
             <p id="wizard-error" class="issue" role="alert" hidden></p>
             <div class="wizard-footer">
               <button id="wizard-cancel-btn" type="button" class="quiet settings-sm-btn" data-i18n="cancel"></button>
               <div class="grow"></div>
               <button id="wizard-back-btn" type="button" class="secondary settings-sm-btn" data-i18n="wizardBackBtn"></button>
+              <button id="wizard-save-only-btn" type="button" class="secondary settings-sm-btn" data-i18n="wizardSaveOnlyBtn" hidden></button>
               <button id="wizard-next-btn" type="button" class="primary settings-sm-btn" data-i18n="wizardNextBtn"></button>
             </div>
           </section>
@@ -804,6 +809,19 @@
             <div id="settings-agent-list" class="settings-channel-list"></div>
             <p id="settings-agent-empty" class="subtle" data-i18n="settingsChEmpty" hidden></p>
           </details>
+
+        </section>
+
+        <!-- 2.5 MCP 与建模 -->
+        <section class="settings-pane" data-settings-pane="mcp" hidden>
+          <div class="settings-pane-head settings-pane-head-row">
+            <div>
+              <h3 data-i18n="settingsTabMcp"></h3>
+              <p class="subtle" data-i18n="settingsMcpModellingDesc"></p>
+            </div>
+          </div>
+
+          <div id="settings-mcp-feedback" class="settings-feedback" role="status" hidden></div>
 
           <details open id="settings-mcp-section" class="settings-mcp-section settings-group">
             <summary data-i18n="settingsMcpHeading"></summary>
@@ -834,12 +852,13 @@
               </div>
               <button id="settings-blender-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>
             </div>
-            <div id="settings-blender-meta" class="settings-mcp-meta"></div>
+            <div id="settings-blender-meta" class="blender-status-list"></div>
+            <div id="settings-blender-feedback" class="settings-feedback" role="status" hidden></div>
             <div class="settings-form-grid">
               <div class="field">
                 <span data-i18n="settingsBlenderPathLabel"></span>
                 <div class="path-row">
-                  <input id="settings-blender-path" class="mf-mono" placeholder="D:\Software\...\blender.exe" autocomplete="off">
+                  <input id="settings-blender-path" class="mf-mono" placeholder="C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" autocomplete="off">
                   <button id="settings-blender-pick" type="button" class="secondary settings-sm-btn" data-i18n="browse"></button>
                   <button id="settings-blender-clear" type="button" class="quiet settings-sm-btn" data-i18n="resetDefault"></button>
                 </div>
@@ -869,7 +888,6 @@
             </div>
             <p id="settings-blender-manual-note" class="subtle settings-mcp-ch-note"></p>
             <div id="settings-blender-warnings" class="settings-blender-warnings"></div>
-            <div id="settings-component-confirm-host" class="settings-component-confirm-host" hidden></div>
           </details>
         </section>
 
@@ -892,6 +910,7 @@
             <h3 data-i18n="settingsTabStorage"></h3>
             <p class="subtle" data-i18n="settingsStorageDesc"></p>
           </div>
+          <div id="settings-storage-feedback" class="settings-feedback" role="status" hidden></div>
           <details open class="settings-group">
             <summary data-i18n="settingsStorageGroup"></summary>
             <div class="settings-form-grid">
@@ -910,11 +929,19 @@
             <div class="settings-path-card">
               <div class="settings-path-row">
                 <span class="subtle" data-i18n="settingsAppDataDir"></span>
-                <code id="settings-data-dir" class="mf-mono"></code>
+                <div class="settings-path-line">
+                  <code id="settings-data-dir" class="mf-mono"></code>
+                  <button id="settings-data-copy" type="button" class="quiet settings-sm-btn" data-i18n="copyPath"></button>
+                  <button id="settings-data-open" type="button" class="quiet settings-sm-btn" data-i18n="openFolder"></button>
+                </div>
               </div>
               <div class="settings-path-row">
                 <span class="subtle" data-i18n="settingsActiveProjectDir"></span>
-                <code id="settings-project-path" class="mf-mono"></code>
+                <div class="settings-path-line">
+                  <code id="settings-project-path" class="mf-mono"></code>
+                  <button id="settings-project-copy" type="button" class="quiet settings-sm-btn" data-i18n="copyPath"></button>
+                  <button id="settings-project-open" type="button" class="quiet settings-sm-btn" data-i18n="openFolder"></button>
+                </div>
               </div>
               <p class="subtle" data-i18n="settingsZeroCredNote"></p>
             </div>
@@ -922,15 +949,16 @@
           </details>
         </section>
 
-        <!-- 5. 关于与更新 -->
+        <!-- 5. 关于与组件 -->
         <section class="settings-pane" data-settings-pane="about" hidden>
           <div class="settings-pane-head settings-pane-head-row">
             <div>
-              <h3 id="settings-about-version">Apeiform v0.7.1</h3>
+              <h3 id="settings-about-version">Apeiform v0.7.2</h3>
               <p class="subtle" data-i18n="settingsAboutDesc"></p>
             </div>
             <button id="settings-components-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>
           </div>
+          <div id="settings-about-feedback" class="settings-feedback" role="status" hidden></div>
           <details open class="settings-group">
             <summary data-i18n="settingsComponentsHeading"></summary>
             <p class="subtle" data-i18n="settingsComponentsNote"></p>
@@ -940,33 +968,6 @@
       </div>
     </div>
   </dialog>
-
-  <template id="component-inline-template">
-    <header class="channel-header">
-      <h2 id="comp-confirm-title"></h2>
-      <button type="button" class="icon-button" data-comp-close data-label="close">×</button>
-    </header>
-    <dl class="wizard-summary-list">
-      <dt data-i18n="settingsCompSource"></dt><dd id="comp-confirm-source"></dd>
-      <dt data-i18n="settingsCompCurrentVer"></dt><dd id="comp-confirm-version" class="mf-mono"></dd>
-    </dl>
-    <div class="field">
-      <span data-i18n="settingsCompCmdSummary"></span>
-      <code id="comp-confirm-command" class="wizard-cmd-box"></code>
-    </div>
-    <p id="comp-confirm-note" class="subtle"></p>
-    <label class="check-label">
-      <input id="comp-confirm-dryrun" type="checkbox" checked>
-      <span data-i18n="settingsCompDryRunLabel"></span>
-    </label>
-    <p id="comp-confirm-status" class="settings-feedback" role="status" hidden></p>
-    <pre id="comp-confirm-log" class="agent-tool-code" hidden></pre>
-    <div class="dialog-actions">
-      <button type="button" class="quiet" data-comp-close data-i18n="close"></button>
-      <button id="comp-confirm-retry" type="button" class="secondary" hidden data-i18n="agentRetry"></button>
-      <button id="comp-confirm-run" type="button" class="primary" data-i18n="settingsCompConfirmRun"></button>
-    </div>
-  </template>
 
   <template id="providers-inline-template">
     <nav class="channel-tabs" data-label="providerCategory">
@@ -978,7 +979,7 @@
       <h3 data-i18n="savedChannels"></h3>
       <ul id="provider-list" class="channel-list"></ul>
       <p id="provider-empty" class="subtle" data-i18n="noChannels"></p>
-      <p id="provider-list-feedback" role="status" hidden></p>
+      <p id="provider-list-feedback" class="settings-feedback" role="status" hidden></p>
       <button id="provider-add" type="button" class="primary" data-i18n="addChannel" aria-expanded="false" aria-controls="provider-methods"></button>
       <div id="provider-methods" class="channel-methods" hidden>
         <button type="button" class="secondary" data-channel-method="login" data-i18n="subscriptionChannel"></button>
@@ -1142,7 +1143,7 @@
           </details>
         </div>
       </details>
-      <p id="provider-feedback" role="status" aria-live="polite" hidden></p>
+      <p id="provider-feedback" class="settings-feedback" role="status" aria-live="polite" hidden></p>
       <div class="dialog-actions provider-actions">
         <button id="provider-remove" type="button" class="secondary settings-sm-btn settings-ch-remove-btn" data-i18n="removeProvider"></button>
         <button id="provider-check" type="button" class="secondary" data-i18n="checkProvider"></button>

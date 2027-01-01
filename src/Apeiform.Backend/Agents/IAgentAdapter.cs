@@ -31,7 +31,8 @@ public sealed record AgentSessionOpenOptions(
     string? PermissionMode = null,
     string? AccountId = null,
     IReadOnlyCollection<AgentConfirmedCatalogModel>? ConfirmedModels = null,
-    McpLaunchBinding? McpServer = null);
+    McpLaunchBinding? McpServer = null,
+    string? ManualModelId = null);
 
 public interface IAgentAdapter
 {

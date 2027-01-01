@@ -122,11 +122,11 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         Process process;
         try
         {
-            process = Process.Start(start) ?? throw new BackendException("agent-start-failed", "Failed to start the Codex app-server subprocess.");
+            process = Process.Start(start) ?? throw new BackendException("agent-start-failed", "无法启动 Codex 本机服务。");
         }
         catch (Exception ex) when (ex is not BackendException)
         {
-            throw new BackendException("agent-start-failed", $"Failed to start the Codex app-server subprocess: {AgentProcessLauncher.RedactSecrets(ex.Message)}");
+            throw new BackendException("agent-start-failed", $"无法启动 Codex 本机服务：{AgentProcessLauncher.RedactSecrets(ex.Message)}");
         }
 
         _process = process;
@@ -230,7 +230,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     private void EnsureStarted()
     {
         if (_process is null || _process.HasExited)
-            throw new BackendException("agent-process-exited", "Codex app-server subprocess is not running.", retryable: true);
+            throw new BackendException("agent-process-exited", "Codex 本机服务未运行。", retryable: true);
     }
 
     private async Task<JsonElement> SendRequestCoreAsync(string method, object? parameters, TimeSpan timeout, CancellationToken ct)
@@ -252,7 +252,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !ct.IsCancellationRequested)
             {
-                throw new BackendException("agent-request-timeout", $"Codex app-server request '{method}' timed out after {timeout.TotalSeconds:0.#}s.", retryable: true);
+                throw new BackendException("agent-request-timeout", $"Codex 本机服务请求 '{method}' 超时（{timeout.TotalSeconds:0.#} 秒）。", retryable: true);
             }
         }
         finally
@@ -265,7 +265,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
     {
         Process? process = _process;
         if (process is null || process.HasExited)
-            throw new BackendException("agent-process-exited", "Codex app-server subprocess has exited.", retryable: true);
+            throw new BackendException("agent-process-exited", "Codex 本机服务进程已退出。", retryable: true);
 
         try
         {
@@ -273,18 +273,18 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         }
         catch (ObjectDisposedException)
         {
-            throw new BackendException("agent-process-exited", "Codex app-server subprocess has been closed.", retryable: true);
+            throw new BackendException("agent-process-exited", "Codex 本机服务已关闭。", retryable: true);
         }
         try
         {
             if (_process is null || _process.HasExited)
-                throw new BackendException("agent-process-exited", "Codex app-server subprocess has exited.", retryable: true);
+                throw new BackendException("agent-process-exited", "Codex 本机服务进程已退出。", retryable: true);
             await _process.StandardInput.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
         {
-            throw new BackendException("agent-process-exited", "Codex app-server stdin closed unexpectedly.", retryable: true);
+            throw new BackendException("agent-process-exited", "Codex 本机服务输入通道意外关闭。", retryable: true);
         }
         finally
         {
@@ -441,7 +441,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         if (root.TryGetProperty("error", out JsonElement errorObj) && errorObj.ValueKind == JsonValueKind.Object)
         {
             int code = TryGetInt(errorObj, "code") ?? -32000;
-            string message = AgentProcessLauncher.RedactSecrets(TryGetString(errorObj, "message") ?? "Codex app-server returned an error.");
+            string message = AgentProcessLauncher.RedactSecrets(TryGetString(errorObj, "message") ?? "Codex 本机服务返回错误。");
             tcs.TrySetException(new BackendException($"codex-rpc-{code}", message));
             return;
         }
@@ -468,9 +468,9 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         string stderr = FormatStderrTail();
         string message = exitCode is int code
             ? (stderr.Length == 0
-                ? $"Codex app-server 子进程意外退出（退出码 {code}）。"
-                : $"Codex app-server 子进程意外退出（退出码 {code}）：{stderr}")
-            : "Codex app-server 通信中断。";
+                ? $"Codex 本机服务意外退出（退出码 {code}）。"
+                : $"Codex 本机服务意外退出（退出码 {code}）：{stderr}")
+            : "Codex 本机服务通信中断。";
 
         var exitError = new BackendException("agent-process-exited", message, retryable: true);
         foreach (var pair in _pending)
