@@ -43,10 +43,36 @@ public sealed class BackendClient : IAsyncDisposable
     {
         var client = new BackendClient(dataDirectory, startService, uiAuthKey);
         ServiceStatus status = await client.CallAsync<ServiceStatus>("service.status", token: token).ConfigureAwait(false);
-        if (uiAuthKey is not null && !status.UiAuthenticationAvailable)
+        if (uiAuthKey is not null)
         {
-            await client.DisposeAsync().ConfigureAwait(false);
-            throw new BackendException("ui-auth-unavailable", "正在运行的后台服务未启用桌面 UI 认证。请退出旧后台服务后重新打开 Apeiform。", retryable: true);
+            if (!status.UiAuthenticationAvailable)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+                throw new BackendException("ui-auth-unavailable",
+                    "正在运行的后台服务版本较旧，无法与当前窗口建立安全连接。请完全退出所有 Apeiform 窗口与后台进程后重新打开。",
+                    retryable: true);
+            }
+            if (!status.UiAuthenticated)
+            {
+                // A previous service owned by an exiting UI may still be releasing its pipe.
+                // Retry once after a short pause; if the old pipe closed, OpenPipeAsync will start our own service.
+                await Task.Delay(TimeSpan.FromMilliseconds(350), token).ConfigureAwait(false);
+                status = await client.CallAsync<ServiceStatus>("service.status", token: token).ConfigureAwait(false);
+                if (!status.UiAuthenticationAvailable)
+                {
+                    await client.DisposeAsync().ConfigureAwait(false);
+                    throw new BackendException("ui-auth-unavailable",
+                        "正在运行的后台服务版本较旧，无法与当前窗口建立安全连接。请完全退出所有 Apeiform 窗口与后台进程后重新打开。",
+                        retryable: true);
+                }
+                if (!status.UiAuthenticated)
+                {
+                    await client.DisposeAsync().ConfigureAwait(false);
+                    throw new BackendException("ui-auth-mismatch",
+                        "检测到后台服务正被另一个 Apeiform 窗口或残留进程占用，当前窗口无法连接。请切换到已打开的 Apeiform 窗口（可查看系统托盘），或完全退出所有 Apeiform 进程后重新打开。",
+                        retryable: true);
+                }
+            }
         }
         return client;
     }

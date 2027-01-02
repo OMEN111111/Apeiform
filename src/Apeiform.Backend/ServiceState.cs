@@ -101,7 +101,7 @@ internal sealed class ServiceState : IAsyncDisposable
                 "tasks.costSummary" => _generation.CostSummary(RequirePayload<OpenProjectRequest>(request)),
                 "tasks.priority" => _generation.Reorder(RequirePayload<GenerationPriorityRequest>(request), NotifyTask),
                 "tasks.pause" => PauseTasks(RequirePayload<CanvasPauseRequest>(request)),
-                "service.status" => WithoutPayload(request, () => new ServiceStatus(_instanceId, _generation.PendingCount, _uiAuthenticationAvailable)),
+                "service.status" => WithoutPayload(request, () => new ServiceStatus(_instanceId, _generation.PendingCount, _uiAuthenticationAvailable, isAuthenticatedUi)),
                 "service.events" => GetEvents(RequirePayload<ServiceEventRequest>(request)),
                 "service.shutdown" => RequireUiChannel(isAuthenticatedUi, () => WithoutPayload(request, () => true)),
                 _ => throw new BackendException("unknown-method", "Unknown background service method.")
@@ -223,7 +223,7 @@ internal sealed class ServiceState : IAsyncDisposable
         if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
             return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
         if (!isAuthenticatedUi && request.Method is not ("media.ffmpegStatus" or "media.inspect"))
-            return WireResponse.Failure(request.RequestId, "ui-auth-required", "此操作仅允许经认证的 Apeiform 桌面 UI 通道调用。");
+            return WireResponse.Failure(request.RequestId, "ui-auth-required", "当前窗口与后台服务的连接已失效，无法处理媒体操作。请先切换到已打开的 Apeiform 窗口（可查看系统托盘），或完全退出 Apeiform 后重新打开。");
         if (request.Method == "media.ffmpegStatus")
         {
             try
@@ -312,7 +312,7 @@ internal sealed class ServiceState : IAsyncDisposable
         if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
             return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
         if (!isAuthenticatedUi)
-            return WireResponse.Failure(request.RequestId, "ui-auth-required", "Agent 会话与审批仅允许经认证的 Apeiform 桌面 UI 通道访问。");
+            return WireResponse.Failure(request.RequestId, "ui-auth-required", "当前窗口与后台服务的连接已失效，无法访问 Agent 会话或审批。请先切换到已打开的 Apeiform 窗口（可查看系统托盘），或完全退出 Apeiform 后重新打开。");
         try
         {
             object result = request.Method switch
@@ -441,7 +441,7 @@ internal sealed class ServiceState : IAsyncDisposable
             }
 
             if (!isAuthenticatedUi)
-                return WireResponse.Failure(request.RequestId, "ui-auth-required", "MCP 管理与授权操作仅允许经认证的 Apeiform 桌面 UI 通道调用。");
+                return WireResponse.Failure(request.RequestId, "ui-auth-required", "当前窗口与后台服务的连接已失效，无法修改 MCP 设置。请先切换到已打开的 Apeiform 窗口（可查看系统托盘），或完全退出 Apeiform 后重新打开。");
 
             object result = request.Method switch
             {
@@ -589,7 +589,7 @@ internal sealed class ServiceState : IAsyncDisposable
         if (request.Version != PipeProtocol.Version || request.RequestId == Guid.Empty)
             return WireResponse.Failure(request.RequestId, "invalid-request", "A supported protocol version and request ID are required.");
         if (!isAuthenticatedUi)
-            return WireResponse.Failure(request.RequestId, "ui-auth-required", "Blender 桌面配置与建模管理接口仅允许经认证的 Apeiform 桌面 UI 通道调用（Agent 请通过已授权 MCP 工具调用）。");
+            return WireResponse.Failure(request.RequestId, "ui-auth-required", "当前窗口与后台服务的连接已失效，无法执行 Blender 桌面管理操作。请先切换到已打开的 Apeiform 窗口（可查看系统托盘），或完全退出 Apeiform 后重新打开。");
         try
         {
             object result = request.Method switch
@@ -635,7 +635,7 @@ internal sealed class ServiceState : IAsyncDisposable
     private static T RequireUiChannel<T>(bool isAuthenticatedUi, Func<T> action)
     {
         if (!isAuthenticatedUi)
-            throw new BackendException("ui-auth-required", "此操作仅允许经认证的 Apeiform 桌面 UI 通道调用。");
+            throw new BackendException("ui-auth-required", "当前窗口与后台服务的连接已失效，无法完成此操作。请先切换到已打开的 Apeiform 窗口（可查看系统托盘），或完全退出 Apeiform 后重新打开。");
         return action();
     }
 

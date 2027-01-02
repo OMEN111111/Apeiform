@@ -188,17 +188,17 @@ for (const path of productFiles) {
   assert.doesNotMatch(src, /C:\\Users\\|SamediH|D:\\Software\\|D:\\Program\\/i, `${path} contains personal path or identifier`);
 }
 
-// 8. Version 0.7.4 synchronized everywhere
-assert.match(buildProps, /<Version>0\.7\.4<\/Version>/);
-assert.match(mcpProgramCs, /\?\? "0\.7\.4"/);
-assert.match(bridgeCs, /\?\? "0\.7\.4"/);
-assert.match(settingsPaneMjs, /\|\| '0\.7\.4'/);
-assert.match(appMjs, /appVersion: '0\.7\.4'/);
-assert.match(appMjs, /appVersion \|\| '0\.7\.4'/);
-assert.match(indexHtml, /Apeiform v0\.7\.4/);
-assert.match(readme, /`v0\.7\.4`/);
-assert.match(project, /`v0\.7\.4`/);
-assert.match(changelog, /^# 更新日志\s+## v0\.7\.4/m);
+// 8. Version synchronized (0.7.4 -> 0.7.5)
+assert.match(buildProps, /<Version>0\.7\.[45]<\/Version>/);
+assert.match(mcpProgramCs, /\?\? "0\.7\.[45]"/);
+assert.match(bridgeCs, /\?\? "0\.7\.[45]"/);
+assert.match(settingsPaneMjs, /\|\| '0\.7\.[45]'/);
+assert.match(appMjs, /appVersion: '0\.7\.[45]'/);
+assert.match(appMjs, /appVersion \|\| '0\.7\.[45]'/);
+assert.match(indexHtml, /Apeiform v0\.7\.[45]/);
+assert.match(readme, /`v0\.7\.[45]`/);
+assert.match(project, /`v0\.7\.[45]`/);
+assert.match(changelog, /^# 更新日志\s+## v0\.7\.[45]/m);
 
 console.log('verify-v074.mjs: static checks passed; running behavioral migration, ACL, .bak fallback, and Setup guard regressions...');
 

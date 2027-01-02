@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Apeiform.Backend;
 using Apeiform.Contracts;
@@ -22,20 +24,28 @@ internal sealed partial class MainWindow : Form
     private readonly Preferences preferences;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim connectGate = new(1);
+    private readonly object servicePipeLock = new();
     private readonly byte[] uiChannelKey = RandomNumberGenerator.GetBytes(32);
     private readonly HashSet<string> openable = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> authorizedDropPaths = new(StringComparer.OrdinalIgnoreCase);
     private BackendClient? backend;
+    private BackendException? authConnectFailure;
+    private Process? serviceProcess;
+    private StreamWriter? serviceLifetimeStdin;
     private string? pickedDirectory;
     private string? pickedAsset;
     private string? activeManifest;
+    private string? pendingActivationManifest;
     private bool frontendReady;
     private bool? closeRequest;
     private bool allowClose;
     private bool reloading;
     private bool uiAuthUnavailableShown;
 
-    public MainWindow(LaunchOptions launch)
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    public MainWindow(LaunchOptions launch, SingleInstance? singleInstance = null)
     {
         this.launch = launch;
         preferences = new Preferences(launch.DataDirectory);
@@ -61,6 +71,7 @@ internal sealed partial class MainWindow : Form
         tray.BalloonTipClicked += (_, _) => LocateTaskFromTray();
         taskObserver.Tick += ObserveTaskEvents;
         UpdateTray();
+        singleInstance?.StartActivationListener(ActivateFromSecondInstance);
     }
 
     protected override async void OnLoad(EventArgs e)
@@ -147,16 +158,20 @@ internal sealed partial class MainWindow : Form
         }
         catch (BackendException error)
         {
-            if (error.Code == "ui-auth-unavailable")
+            if (error.Code is "ui-auth-unavailable" or "ui-auth-mismatch")
             {
                 PostError(call.Id, error.Code, error.Message, error.Retryable);
                 if (!uiAuthUnavailableShown)
                 {
                     uiAuthUnavailableShown = true;
-                    MessageBox.Show(this, NativeText(
-                        "正在运行的 Apeiform 后台服务未启用桌面认证。请退出旧后台服务（service 模式）后重新打开 Apeiform。",
-                        "The running Apeiform background service does not have desktop authentication enabled. Exit the old background service (service mode), then reopen Apeiform."),
-                        "Apeiform", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    string dialogText = error.Code == "ui-auth-mismatch"
+                        ? NativeText(
+                            "检测到后台服务正被另一个 Apeiform 窗口或残留进程占用，当前窗口无法连接。\n\n请切换到已打开的 Apeiform 窗口（可查看任务栏右下角系统托盘图标）；如果找不到窗口，请在任务管理器中结束残留的 Apeiform 进程后重新打开。",
+                            "The background service is already owned by another Apeiform window or leftover process, so this window cannot connect.\n\nSwitch to the existing Apeiform window (check the system tray), or end any leftover Apeiform processes in Task Manager and reopen Apeiform.")
+                        : NativeText(
+                            "正在运行的 Apeiform 后台服务版本较旧，无法与当前窗口建立安全连接。\n\n请先从系统托盘完全退出 Apeiform（或结束旧进程）后重新打开。",
+                            "The running Apeiform background service is from an older session and cannot connect securely to this window.\n\nExit Apeiform completely from the system tray (or close the old process) and reopen it.");
+                    MessageBox.Show(this, dialogText, "Apeiform", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     allowClose = true;
                     if (!IsDisposed)
                         BeginInvoke(Close);
@@ -199,9 +214,19 @@ internal sealed partial class MainWindow : Form
         await connectGate.WaitAsync(lifetime.Token);
         try
         {
+            if (authConnectFailure is not null)
+                throw authConnectFailure;
             if (backend is null)
             {
-                backend = await BackendClient.ConnectAsync(launch.DataDirectory, StartService, lifetime.Token, uiChannelKey);
+                try
+                {
+                    backend = await BackendClient.ConnectAsync(launch.DataDirectory, StartService, lifetime.Token, uiChannelKey);
+                }
+                catch (BackendException error) when (error.Code is "ui-auth-unavailable" or "ui-auth-mismatch")
+                {
+                    authConnectFailure = error;
+                    throw;
+                }
                 StartTaskObservation();
             }
             return backend;
@@ -221,6 +246,7 @@ internal sealed partial class MainWindow : Form
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden,
             RedirectStandardInput = true,
+            StandardInputEncoding = Encoding.ASCII,
         };
         if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
@@ -228,10 +254,93 @@ internal sealed partial class MainWindow : Form
         start.ArgumentList.Add("--data-dir");
         start.ArgumentList.Add(launch.DataDirectory);
         start.ArgumentList.Add("--ui-auth-stdin");
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Apeiform service.");
-        process.StandardInput.WriteLine(Convert.ToBase64String(uiChannelKey));
-        process.StandardInput.Flush();
-        process.StandardInput.Close();
+        start.ArgumentList.Add("--bind-parent-stdin");
+        var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Apeiform service.");
+        try
+        {
+            StreamWriter stdin = process.StandardInput;
+            stdin.WriteLine(Convert.ToBase64String(uiChannelKey));
+            stdin.Flush();
+            lock (servicePipeLock)
+            {
+                DisposeServiceHandlesUnlocked();
+                serviceProcess = process;
+                serviceLifetimeStdin = stdin;
+            }
+        }
+        catch
+        {
+            try { process.Dispose(); } catch { }
+            throw;
+        }
+    }
+
+    private void DisposeServiceHandles()
+    {
+        lock (servicePipeLock)
+            DisposeServiceHandlesUnlocked();
+    }
+
+    private void DisposeServiceHandlesUnlocked()
+    {
+        try { serviceLifetimeStdin?.Dispose(); } catch { }
+        serviceLifetimeStdin = null;
+        try { serviceProcess?.Dispose(); } catch { }
+        serviceProcess = null;
+    }
+
+    private void ActivateFromSecondInstance(string? manifestPath)
+    {
+        string? validated = TryValidateActivationManifest(manifestPath);
+        if (validated is not null)
+            Volatile.Write(ref pendingActivationManifest, validated);
+        if (IsDisposed || !IsHandleCreated)
+            return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed)
+                    return;
+                RestoreWindow();
+                string? target = Interlocked.Exchange(ref pendingActivationManifest, null);
+                if (target is not null)
+                {
+                    openable.Add(target);
+                    if (frontendReady)
+                        Post(new { version = BridgeVersion, @event = "openProject", manifestPath = target });
+                    else
+                        Volatile.Write(ref pendingActivationManifest, target);
+                }
+            });
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private static string? TryValidateActivationManifest(string? manifestPath)
+    {
+        if (string.IsNullOrWhiteSpace(manifestPath))
+            return null;
+        try
+        {
+            string full = Path.GetFullPath(manifestPath.Trim());
+            if (!string.Equals(Path.GetExtension(full), ".apeiform", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (!File.Exists(full))
+                return null;
+            if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                return null;
+            return full;
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private void UpdateTray()
@@ -249,9 +358,13 @@ internal sealed partial class MainWindow : Form
     private void RestoreWindow()
     {
         Show();
-        WindowState = FormWindowState.Normal;
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = FormWindowState.Normal;
         tray.Visible = false;
+        BringToFront();
         Activate();
+        if (IsHandleCreated)
+            SetForegroundWindow(Handle);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -323,6 +436,7 @@ internal sealed partial class MainWindow : Form
         ownedIcon?.Dispose();
         if (backend is not null)
             _ = backend.DisposeAsync();
+        DisposeServiceHandles();
         base.OnFormClosed(e);
     }
 

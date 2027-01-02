@@ -209,16 +209,16 @@ for (const language of ['zh-CN', 'en-US']) {
   }
 }
 
-// Version synchronized (0.7.3 -> 0.7.4)
-assert.match(buildProps, /<Version>0\.7\.[34]<\/Version>/);
-assert.match(mcpSource, /\?\? "0\.7\.[34]"/);
-assert.match(bridgeSource, /\?\? "0\.7\.[34]"/);
-assert.match(settingsSource, /\|\| '0\.7\.[34]'/);
-assert.match(appSource, /appVersion: '0\.7\.[34]'/);
-assert.match(appSource, /appVersion \|\| '0\.7\.[34]'/);
-assert.match(indexHtml, /Apeiform v0\.7\.[34]/);
-assert.match(readme, /`v0\.7\.[34]`/);
-assert.match(project, /`v0\.7\.[34]`/);
-assert.match(changelog, /^# 更新日志\s+## v0\.7\.[34]/m);
+// Version synchronized (0.7.3 -> 0.7.5)
+assert.match(buildProps, /<Version>0\.7\.[345]<\/Version>/);
+assert.match(mcpSource, /\?\? "0\.7\.[345]"/);
+assert.match(bridgeSource, /\?\? "0\.7\.[345]"/);
+assert.match(settingsSource, /\|\| '0\.7\.[345]'/);
+assert.match(appSource, /appVersion: '0\.7\.[345]'/);
+assert.match(appSource, /appVersion \|\| '0\.7\.[345]'/);
+assert.match(indexHtml, /Apeiform v0\.7\.[345]/);
+assert.match(readme, /`v0\.7\.[345]`/);
+assert.match(project, /`v0\.7\.[345]`/);
+assert.match(changelog, /^# 更新日志\s+## v0\.7\.[345]/m);
 
 console.log('verify-v073.mjs: selection, minimal nodes, failure recovery, A02/A06/A07/A08/A09/A12/A13/A21, locale, and version assertions passed.');

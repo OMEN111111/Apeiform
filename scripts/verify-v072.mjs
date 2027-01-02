@@ -143,12 +143,12 @@ const versioned = await Promise.all([
   read('src/Apeiform.Desktop/Web/app.mjs'),
   read('src/Apeiform.Desktop/Web/index.html'),
 ]);
-assert.match(versioned[0], /<Version>0\.7\.[2-4]<\/Version>/);
-assert.match(versioned[1], /`v0\.7\.[2-4]`/);
-assert.match(versioned[2], /`v0\.7\.[2-4]`/);
-assert.match(versioned[3], /^# 更新日志\s+## v0\.7\.[2-4]/m);
+assert.match(versioned[0], /<Version>0\.7\.[2-5]<\/Version>/);
+assert.match(versioned[1], /`v0\.7\.[2-5]`/);
+assert.match(versioned[2], /`v0\.7\.[2-5]`/);
+assert.match(versioned[3], /^# 更新日志\s+## v0\.7\.[2-5]/m);
 for (const source of versioned.slice(4)) {
-  assert.match(source, /0\.7\.[2-4]/);
+  assert.match(source, /0\.7\.[2-5]/);
 }
 for (const legacyFile of ['src/Apeiform.Mcp/Program.cs', 'src/Apeiform.Desktop/MainWindow.Bridge.cs',
   'src/Apeiform.Desktop/Web/settings-pane.mjs', 'src/Apeiform.Desktop/Web/app.mjs']) {

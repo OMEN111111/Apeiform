@@ -30,7 +30,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.7.4', dataDirectory: '' },
+  appInfo: { appVersion: '0.7.5', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -611,6 +611,7 @@ function showError(error) {
   const errors = {
     revision_conflict: 'conflict', project_conflict: 'conflict', 'outcome-unknown': 'conflict',
     local_io: 'localError', pending_jobs: 'closePending',
+    'ui-auth-required': 'uiAuthRequired', 'ui-auth-mismatch': 'uiAuthMismatch', 'ui-auth-unavailable': 'uiAuthUnavailable',
   };
   const message = errors[error.code] ? t(errors[error.code]) : error.message || t('genericError');
   const resolved = error.code === 'missing-prompt' ? (error.message || t('failedMissingPrompt')) : message;
@@ -2985,6 +2986,14 @@ desktopEvents.addEventListener('prepareClose', async ({ detail }) => {
   }
 });
 
+desktopEvents.addEventListener('openProject', ({ detail }) => {
+  if (!detail?.manifestPath) return;
+  run(async () => {
+    await save();
+    await openProject(detail.manifestPath);
+  });
+});
+
 desktopEvents.addEventListener('locateTask', ({ detail }) => {
   run(async () => {
     const scope = taskScope();
@@ -3008,7 +3017,7 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.4', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.5', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');

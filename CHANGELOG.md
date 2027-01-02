@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.7.5
+
+- **紧急修复桌面 UI 通道认证失效（根因：多实例/托盘常驻与孤儿后台服务导致的内存 HMAC 密钥失配）**：
+  - **单实例互斥与窗口唤醒接力（`SingleInstance.cs`、`Program.cs`、`MainWindow.cs`）**：按规范化 `DataDirectory` 隔离会话级命名互斥量（`Local\Apeiform-UI-v1-...`）与 `CurrentUserOnly` 唤醒管道；当主窗口已打开或关闭收入系统托盘后再次启动 Apeiform（含双击 `.apeiform` 项目文件）时，自动唤醒并置前既有主窗口（并安全转交项目路径），不再拉起持有不同随机密钥的第二个 UI 实例。唤醒管道绝不传输密钥，不具备后端写权限。
+  - **后台 `--service` 父进程存活绑定（`--bind-parent-stdin`）**：`MainWindow.StartService()` 以显式 `ASCII` 编码经 stdin 传递 32 字节 Base64 密钥并保持管道打开至主窗口退出；`--service` 读取首行密钥（同步剥离潜在 BOM）后持续监听 stdin EOF，正常最小化到托盘时持续运行，一旦父 UI 崩溃或被强杀即刻优雅退出并释放 `service.lock` 与命名管道，彻底杜绝残留孤儿服务永久阻断后续打开。
+  - **握手显式验签（Fail-Closed 提前拦截）**：`ServiceStatus` 新增向后兼容字段 `UiAuthenticated`（默认 `false`），由 `ServiceState.Dispatch` 按当前请求的 `isAuthenticatedUi` 如实返回；`BackendClient.ConnectAsync` 强制校验 `UiAuthenticationAvailable && UiAuthenticated`，遇旧版残留服务短暂重试一次后仍失配即抛出 `ui-auth-mismatch` 并给出人话恢复指引，不再静默进入半残窗口。
+  - **安全边界完整保留 + 错误提示改人话**：完整保留 32 字节内存密钥经 stdin 传递、每帧 HMAC-SHA256、RFC 6479 单调滑动窗口防重放与未认证 fail-closed 机制（MCP 通道仍无法冒充 UI 或自批确认门）；将 `ServiceState.cs`、`BackendClient.cs`、`MainWindow.cs`、`app.mjs`、`locale.mjs` 中所有内部术语提示统一改为人话，明确告知原因与恢复操作。
+- **版本同步与回归验证**：`Directory.Build.props`、桌面/MCP 版本兜底、关于页、README、PROJECT 同步 `0.7.5`；新增 `scripts/verify-v075.mjs` 行为级回归（覆盖认证握手成功、未认证 fail-closed 拒绝、确认门防冒充、失配密钥拦截、旧无认证服务拦截、父进程退出自动清理后台服务与双启动单实例唤醒），并通过实机全项操作验证。
+
 ## v0.7.4
 
 - **节点参数与外置悬浮详情按钮**：恢复文本、图片/模型/视频、图片/多视图/三维/视频生成器、多视图与 Agent 节点的可调整参数默认常驻可见；仅只读详情与元信息折叠至详情区。详情按钮移至卡片外右上角悬浮圆形按钮（与图片结果节点历史按钮一致，双按钮并排防重叠），选中节点时出现。

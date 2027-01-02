@@ -13,14 +13,17 @@ internal sealed partial class MainWindow
         {
             case "desktop.ready":
                 frontendReady = true;
+                string? activationManifest = Interlocked.Exchange(ref pendingActivationManifest, null);
+                if (activationManifest is not null)
+                    openable.Add(activationManifest);
                 if (activeManifest is not null)
                     openable.Add(activeManifest);
                 return new
                 {
                     settings = preferences.Value,
-                    initialProject = activeManifest ?? launch.ManifestPath,
+                    initialProject = activationManifest ?? activeManifest ?? launch.ManifestPath,
                     maximized = WindowState == FormWindowState.Maximized,
-                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.4",
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.5",
                     dataDirectory = launch.DataDirectory,
                 };
             case "desktop.windowAction":
