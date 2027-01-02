@@ -1,5 +1,6 @@
 const WIZARD_CHANNEL_ORDER = ['t3-code', 'antigravity', 'dsh', 'codex', 'opencode', 'claude'];
 const WIZARD_TOTAL_STEPS = 5;
+const ALL_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 function redactText(value) {
   return String(value ?? '')
@@ -8,18 +9,21 @@ function redactText(value) {
     .replace(/(api[_-]?key|token|secret|authorization)\s*[:=]\s*[^\s,;"']+/gi, '$1=[redacted]');
 }
 
-function statusMeta(status, text) {
-  switch (status) {
-    case 'ready': return { tone: 'ready', label: text('agentStatusReady') };
-    case 'catalog_confirmed': return { tone: 'warning', label: text('settingsChStatusCatalogConfirmed') };
-    case 'not_running': return { tone: 'warning', label: text('settingsChStatusNotRunning') };
-    case 'dependency_missing': return { tone: 'warning', label: text('settingsChStatusDepMissing') };
-    case 'logged_out': return { tone: 'warning', label: text('agentStatusLoggedOut') };
-    case 'auth_unknown': return { tone: 'warning', label: text('agentStatusAuthUnknown') };
-    case 'not_implemented': return { tone: 'muted', label: text('agentStatusNotImplemented') };
-    case 'not_installed': return { tone: 'error', label: text('agentStatusNotInstalled') };
-    default: return { tone: 'muted', label: text('agentStatusUnknown') };
+function statusMeta(ch, text) {
+  if (typeof ch === 'string') {
+    const avail = ch === 'ready';
+    return {
+      tone: avail ? 'ready' : 'error',
+      label: avail ? text('settingsChStatusAvailable') : text('settingsChStatusUnavailable'),
+    };
   }
+  const avail = Boolean(ch?.available);
+  return {
+    tone: avail ? 'ready' : 'error',
+    label: avail
+      ? text('settingsChStatusAvailable')
+      : `${text('settingsChStatusUnavailable')}${ch?.unavailableReason ? `：${ch.unavailableReason}` : ''}`,
+  };
 }
 
 function channelDescription(id, text) {
@@ -44,7 +48,7 @@ function modelsSourceLabel(source, text) {
     case 'codex-app-server': return text('settingsChSourceCodex');
     case 'dsh-dump-config': return text('settingsChSourceDsh');
     case 'opencode-models': return text('settingsChSourceOpenCode');
-    default: return source || '';
+    default: return '';
   }
 }
 
@@ -61,6 +65,7 @@ export function createSettingsPane({
   getProject,
   getProviderSummary,
   onProvidersTabOpened,
+  onTabChanged,
   showNotice,
   onChannelsChanged,
 }) {
@@ -71,12 +76,12 @@ export function createSettingsPane({
   const generalFeedbackEl = byId('settings-general-feedback');
   const aboutFeedbackEl = byId('settings-about-feedback');
 
-  // Agent channels pane elements
+  // Agent channels pane elements (no top verify banner; per-card feedback renders inside each card)
+  const channelListErrorEl = byId('settings-agent-list-error');
   const channelListEl = byId('settings-agent-list');
   const channelEmptyEl = byId('settings-agent-empty');
   const channelRefreshBtn = byId('settings-agent-refresh');
   const channelAddOpenBtn = byId('settings-agent-add-btn');
-  const channelFeedbackEl = byId('settings-agent-feedback');
 
   // Apeiform MCP server & grants elements (MCP & Modelling tab)
   const mcpEnabledInput = byId('settings-mcp-enabled');
@@ -145,6 +150,15 @@ export function createSettingsPane({
   let loadingBlender = false;
   let savingBlender = false;
 
+  // Per-card expand state, busy state, and inline feedback (with auto-dismiss + close button)
+  const expandedChannelIds = new Set();
+  const expandedModelKeys = new Set();
+  const verifyingKeys = new Set();
+  const cardFeedbackMap = new Map(); // channelId -> { tone, message, log, timer }
+  const modelFeedbackMap = new Map(); // `${channelId}::${modelId}` -> { tone, message, timer }
+  const modelParamDrafts = new Map(); // `${channelId}::${modelId}` -> { contextWindow, maxOutputTokens, imageChecked, efforts, defaultEffort, dirty }
+  const resultTimers = new WeakMap();
+
   // Wizard state
   let wizardOpen = false;
   let wizardStep = 1;
@@ -158,6 +172,14 @@ export function createSettingsPane({
 
   function setTab(tabId) {
     activeTab = tabId;
+    clearResult(generalFeedbackEl);
+    clearResult(mcpFeedbackEl);
+    clearResult(blenderFeedbackEl);
+    clearResult(storageFeedbackEl);
+    clearResult(aboutFeedbackEl);
+    clearResult(wizardFeedbackEl);
+    clearResult(channelListErrorEl);
+    onTabChanged?.(tabId);
     for (const btn of navButtons) {
       btn.setAttribute('aria-selected', String(btn.dataset.settingsTab === tabId));
     }
@@ -204,7 +226,7 @@ export function createSettingsPane({
 
   function renderAbout() {
     const info = getAppInfo?.() ?? {};
-    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.7.3'}`;
+    aboutVersionEl.textContent = `Apeiform v${info.appVersion || '0.7.4'}`;
   }
 
   // ---- Blender 5.2 & Official Blender Lab MCP ----
@@ -296,7 +318,7 @@ export function createSettingsPane({
     const addonRow = addRow(text('settingsBlenderAddonLabel'),
       b.officialAddonDetectedInUserConfig ? text('settingsBlenderAddonPresent') : text('settingsBlenderAddonAbsent'),
       b.officialAddonDetectedInUserConfig ? 'ready' : 'warning',
-      b.officialAddonDetectedInUserConfig ? null : text('settingsBlenderConfigureBtn'),
+      text('settingsBlenderConfigureBtn'),
       async () => showExtensionConfirm(addonRow));
 
     if (b.executablePath) blenderMetaEl.append(element('span', 'subtle mf-mono settings-comp-path', b.executablePath));
@@ -319,16 +341,16 @@ export function createSettingsPane({
     if (existing) { existing.remove(); return; }
     const box = element('div', 'settings-inline-confirm');
     box.append(element('span', '', text('settingsBlenderExtensionConfirm')));
-    const ok = element('button', 'primary settings-sm-btn', text('continue'));
-    ok.type = 'button';
-    const cancel = element('button', 'quiet settings-sm-btn', text('cancel'));
-    cancel.type = 'button';
-    ok.addEventListener('click', async () => {
-      box.remove();
-      await launchBlender(ok);
-    });
-    cancel.addEventListener('click', () => box.remove());
-    box.append(ok, cancel);
+    const launchBtn = element('button', 'primary settings-sm-btn', text('settingsBlenderLaunchBtn'));
+    launchBtn.type = 'button';
+    const recheckBtn = element('button', 'secondary settings-sm-btn', text('settingsChReprobe'));
+    recheckBtn.type = 'button';
+    const closeBtn = element('button', 'quiet settings-sm-btn', text('close'));
+    closeBtn.type = 'button';
+    launchBtn.addEventListener('click', () => void launchBlender(launchBtn));
+    recheckBtn.addEventListener('click', () => void refreshBlenderStatus(true));
+    closeBtn.addEventListener('click', () => box.remove());
+    box.append(launchBtn, recheckBtn, closeBtn);
     row.append(box);
   }
 
@@ -513,16 +535,28 @@ export function createSettingsPane({
 
   function setResult(target, ok, detail = '', log = '') {
     if (!target) return;
+    const prevTimer = resultTimers.get(target);
+    if (prevTimer) clearTimeout(prevTimer);
     target.hidden = false;
     const tone = typeof ok === 'string' ? ok : (ok ? 'success' : 'error');
     target.dataset.tone = tone;
     target.replaceChildren();
+    const row = element('div', 'settings-feedback-row');
     const message = tone === 'success'
-      ? text('settingsActionOk')
+      ? (detail || text('settingsActionOk'))
       : tone === 'warning'
         ? `${text('settingsNotReady')}${detail ? `：${detail}` : ''}`
         : `${text('settingsActionFailed')}${detail ? `：${detail}` : ''}`;
-    target.append(element('span', 'settings-action-result-text', message));
+    row.append(element('span', 'settings-action-result-text', message));
+    const closeBtn = element('button', 'icon-button settings-feedback-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', text('close'));
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      clearResult(target);
+    });
+    row.append(closeBtn);
+    target.append(row);
     if (log) {
       const details = element('details', 'settings-action-log');
       details.append(element('summary', '', text('settingsActionDetails')));
@@ -531,30 +565,98 @@ export function createSettingsPane({
       details.append(pre);
       target.append(details);
     }
+    if (tone === 'success') {
+      const timer = setTimeout(() => clearResult(target), 8000);
+      resultTimers.set(target, timer);
+    }
   }
 
   function clearResult(target) {
     if (!target) return;
+    const prevTimer = resultTimers.get(target);
+    if (prevTimer) clearTimeout(prevTimer);
+    resultTimers.delete(target);
     target.hidden = true;
     target.replaceChildren();
   }
 
-  function showChannelResult(ok, detail = '', log = '') { setResult(channelFeedbackEl, ok, detail, log); }
+  function setCardFeedback(channelId, channelName, ok, detail = '', log = '') {
+    if (!channelId) return;
+    const prev = cardFeedbackMap.get(channelId);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const tone = typeof ok === 'string' ? ok : (ok ? 'success' : 'error');
+    const prefix = channelName ? `${channelName}：` : '';
+    const body = detail || (tone === 'success' ? text('settingsActionOk') : text('settingsActionFailed'));
+    const entry = {
+      tone,
+      message: body.startsWith(channelName || '\u0000') ? body : `${prefix}${body}`,
+      log: log || '',
+      timer: null,
+    };
+    if (tone === 'success') {
+      entry.timer = setTimeout(() => {
+        if (cardFeedbackMap.get(channelId) === entry) {
+          cardFeedbackMap.delete(channelId);
+          renderChannelsList();
+        }
+      }, 8000);
+    }
+    cardFeedbackMap.set(channelId, entry);
+    renderChannelsList();
+  }
+
+  function clearCardFeedback(channelId) {
+    const prev = cardFeedbackMap.get(channelId);
+    if (prev?.timer) clearTimeout(prev.timer);
+    cardFeedbackMap.delete(channelId);
+    renderChannelsList();
+  }
+
+  function setModelFeedback(channelId, modelId, ok, detail = '') {
+    const key = `${channelId}::${modelId}`;
+    const prev = modelFeedbackMap.get(key);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const tone = typeof ok === 'string' ? ok : (ok ? 'success' : 'error');
+    const entry = {
+      tone,
+      message: detail || (tone === 'success' ? text('settingsActionOk') : text('settingsActionFailed')),
+      timer: null,
+    };
+    if (tone === 'success') {
+      entry.timer = setTimeout(() => {
+        if (modelFeedbackMap.get(key) === entry) {
+          modelFeedbackMap.delete(key);
+          renderChannelsList();
+        }
+      }, 8000);
+    }
+    modelFeedbackMap.set(key, entry);
+    renderChannelsList();
+  }
+
+  function clearModelFeedback(channelId, modelId) {
+    const key = `${channelId}::${modelId}`;
+    const prev = modelFeedbackMap.get(key);
+    if (prev?.timer) clearTimeout(prev.timer);
+    modelFeedbackMap.delete(key);
+    renderChannelsList();
+  }
+
   function showMcpResult(ok, detail = '', log = '') { setResult(mcpFeedbackEl, ok, detail, log); }
   function showBlenderResult(ok, detail = '', log = '') { setResult(blenderFeedbackEl, ok, detail, log); }
 
   function showInlineResult(trigger, ok, detail = '', log = '') {
-    if (activeTab === 'about') {
-      setResult(aboutFeedbackEl, ok, detail, log);
-      return;
-    }
     const host = trigger instanceof Element && trigger.isConnected
       ? trigger.closest('.settings-channel-card, .settings-comp-row, .blender-status-row')
       : null;
+    if (host?.classList.contains('settings-channel-card') && host.dataset.channelId) {
+      const ch = channels.find((c) => c.id === host.dataset.channelId);
+      setCardFeedback(host.dataset.channelId, ch?.displayName || host.dataset.channelId, ok, detail, log);
+      return;
+    }
     if (!host) {
       if (activeTab === 'mcp') showBlenderResult(ok, detail, log);
       else if (activeTab === 'about') setResult(aboutFeedbackEl, ok, detail, log);
-      else showChannelResult(ok, detail, log);
       return;
     }
     let box = host.querySelector(':scope > .settings-action-result');
@@ -573,10 +675,11 @@ export function createSettingsPane({
     try {
       const list = await call('agents.channels.list');
       channels = Array.isArray(list) ? list : [];
+      clearResult(channelListErrorEl);
       if (notify) onChannelsChanged?.(channels);
       return channels;
     } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('agentProbeFailed')));
+      setResult(channelListErrorEl, false, redactText(err?.message || text('agentProbeFailed')));
       return channels;
     } finally {
       loadingChannels = false;
@@ -587,6 +690,22 @@ export function createSettingsPane({
     }
   }
 
+  function toModelConfigPayload(m) {
+    return {
+      modelId: m.modelId,
+      displayName: m.displayName || m.modelId,
+      isUserAdded: Boolean(m.isUserAdded),
+      contextWindow: m.contextWindow ?? null,
+      maxOutputTokens: m.maxOutputTokens ?? null,
+      inputTypes: Array.isArray(m.inputTypes) && m.inputTypes.length ? [...m.inputTypes] : null,
+      reasoningEfforts: Array.isArray(m.reasoningEfforts) ? [...m.reasoningEfforts] : null,
+      defaultReasoningEffort: m.defaultReasoningEffort ?? null,
+      lastVerifiedOk: m.lastVerifiedOk ?? null,
+      lastVerifiedReason: m.lastVerifiedReason ?? null,
+      lastVerifiedAt: m.lastVerifiedAt ?? null,
+    };
+  }
+
   function renderChannelsList() {
     if (!channelListEl) return;
     channelListEl.replaceChildren();
@@ -594,30 +713,76 @@ export function createSettingsPane({
     channelEmptyEl.hidden = addedChannels.length > 0;
 
     for (const ch of addedChannels) {
-      const meta = statusMeta(ch.status, text);
+      const expanded = expandedChannelIds.has(ch.id);
+      const available = Boolean(ch.available);
+      const caps = ch.modelParamCapabilities ?? {
+        supportsContextWindow: true,
+        supportsMaxOutputTokens: false,
+        supportsImageInput: false,
+        supportsReasoningEffort: false,
+      };
+      const chVerifyKey = `ch:${ch.id}`;
+      const isVerifyingCh = verifyingKeys.has(chVerifyKey);
+
       const card = element('article', 'settings-channel-card');
       card.dataset.enabled = String(Boolean(ch.enabled));
       card.dataset.default = String(Boolean(ch.isDefault));
+      card.dataset.available = String(available);
+      card.dataset.expanded = String(expanded);
       card.dataset.channelId = ch.id;
 
-      // Top row: Name + status + version + enable toggle
+      // Collapsed rounded rectangle card header: strictly status dot, channel name, verify button, delete button, enable switch
       const head = element('div', 'settings-ch-head');
-      const left = element('div', 'settings-ch-title-group');
-      const dot = element('span', 'agent-status-dot');
-      dot.dataset.status = meta.tone;
-      left.append(dot, element('strong', 'settings-ch-name', ch.displayName));
-      if (ch.isDefault) {
-        left.append(element('span', 'settings-ch-default-pill', text('settingsChDefaultBadge')));
-      }
-      const statusPill = element('span', 'agent-status-pill', meta.label);
-      statusPill.dataset.status = meta.tone;
-      left.append(statusPill);
-      if (ch.componentVersion) {
-        left.append(element('span', 'settings-ch-version mf-mono', ch.componentVersion));
-      }
+      const toggleExpand = () => {
+        if (expandedChannelIds.has(ch.id)) expandedChannelIds.delete(ch.id);
+        else expandedChannelIds.add(ch.id);
+        renderChannelsList();
+      };
 
-      const right = element('div', 'settings-ch-toggle-wrap');
+      const titleTrigger = element('div', 'settings-ch-title-group');
+      titleTrigger.setAttribute('role', 'button');
+      titleTrigger.tabIndex = 0;
+      titleTrigger.setAttribute('aria-expanded', String(expanded));
+      const statusTooltip = available
+        ? text('settingsChStatusAvailable')
+        : `${text('settingsChStatusUnavailable')}${ch.unavailableReason ? `：${ch.unavailableReason}` : ''}`;
+
+      const dot = element('span', 'agent-status-dot');
+      dot.dataset.status = available ? 'ready' : 'error';
+      dot.dataset.available = String(available);
+      dot.title = statusTooltip;
+      dot.setAttribute('aria-label', statusTooltip);
+
+      const nameEl = element('strong', 'settings-ch-name', ch.displayName);
+      titleTrigger.append(dot, nameEl);
+      titleTrigger.addEventListener('click', toggleExpand);
+      titleTrigger.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          toggleExpand();
+        }
+      });
+
+      const controls = element('div', 'settings-ch-card-controls');
+      const verifyBtn = element('button', 'secondary settings-sm-btn settings-ch-verify-btn',
+        isVerifyingCh ? text('settingsChVerifyingShort') : text('settingsChVerify'));
+      verifyBtn.type = 'button';
+      verifyBtn.disabled = isVerifyingCh || !ch.supportsRealVerify;
+      verifyBtn.title = ch.supportsRealVerify ? text('settingsChVerifyCostNote') : text('settingsChVerifyUnsupported');
+      verifyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void handleVerifyChannel(ch, null);
+      });
+
+      const removeBtn = element('button', 'quiet settings-sm-btn settings-ch-remove-btn', text('settingsChRemove'));
+      removeBtn.type = 'button';
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void handleRemoveChannel(ch);
+      });
+
       const toggleLabel = element('label', 'settings-switch');
+      toggleLabel.addEventListener('click', (e) => e.stopPropagation());
       const toggleInput = document.createElement('input');
       toggleInput.type = 'checkbox';
       toggleInput.checked = Boolean(ch.enabled);
@@ -625,31 +790,79 @@ export function createSettingsPane({
       toggleInput.setAttribute('aria-label', `${text('settingsChEnableToggle')} ${ch.displayName}`);
       toggleInput.addEventListener('change', () => void handleToggleEnabled(ch, toggleInput.checked));
       toggleLabel.append(toggleInput, element('span', 'settings-switch-slider'));
-      right.append(toggleLabel);
-      head.append(left, right);
+
+      controls.append(verifyBtn, removeBtn, toggleLabel);
+      head.append(titleTrigger, controls);
       card.append(head);
 
-      // Meta line: kind, account, model count, default model selector
-      const infoRow = element('div', 'settings-ch-meta');
-      const infoParts = [];
-      if (ch.accountId && ch.accounts?.length) {
-        const accObj = ch.accounts.find((a) => a.accountId === ch.accountId);
-        infoParts.push(`${text('settingsChAccount')}: ${accObj ? accObj.displayName : ch.accountId}`);
+      // Inline card-scoped feedback (with channel name, close button, and auto-dismiss on success)
+      const cardFb = cardFeedbackMap.get(ch.id);
+      if (cardFb) {
+        const fbBox = element('div', 'settings-action-result settings-card-feedback');
+        fbBox.dataset.tone = cardFb.tone;
+        fbBox.setAttribute('role', 'status');
+        const fbRow = element('div', 'settings-feedback-row');
+        fbRow.append(element('span', 'settings-action-result-text', cardFb.message));
+        const fbClose = element('button', 'icon-button settings-feedback-close', '×');
+        fbClose.type = 'button';
+        fbClose.setAttribute('aria-label', text('close'));
+        fbClose.addEventListener('click', (e) => {
+          e.stopPropagation();
+          clearCardFeedback(ch.id);
+        });
+        fbRow.append(fbClose);
+        fbBox.append(fbRow);
+        if (cardFb.log) {
+          const det = element('details', 'settings-action-log');
+          det.append(element('summary', '', text('settingsActionDetails')));
+          const pre = element('pre', 'settings-action-log-pre', '');
+          pre.textContent = cardFb.log;
+          det.append(pre);
+          fbBox.append(det);
+        }
+        card.append(fbBox);
       }
-      const usableCount = (ch.models ?? []).filter((m) => m.verified !== false || m.userConfirmed === true).length;
-      infoParts.push(`${text('settingsChModelsCount')}: ${usableCount}`);
-      if (ch.modelsSource) {
-        infoParts.push(`${text('settingsChModelsSource')}: ${modelsSourceLabel(ch.modelsSource, text)}`);
-      }
-      if (ch.defaultModelId) {
-        infoParts.push(`${text('settingsChDefaultModel')}: ${ch.defaultModelId}`);
-      }
-      infoRow.append(element('span', 'subtle', infoParts.join(' · ')));
-      card.append(infoRow);
 
-      // Inline model/account quick selector for implemented & added channels
-      if (ch.implemented && (ch.models?.length > 0 || ch.accounts?.length > 0)) {
-        const cfgRow = element('div', 'settings-ch-config-row');
+      // Expanded internal configuration drawer
+      if (expanded) {
+        const drawer = element('div', 'settings-ch-drawer');
+
+        // Honest availability summary + verify cost note + quick channel actions
+        const statusBar = element('div', 'settings-ch-drawer-status');
+        const statusBadge = element('span', 'agent-status-pill', statusTooltip);
+        statusBadge.dataset.status = available ? 'ready' : 'error';
+        statusBar.append(statusBadge);
+        if (ch.isDefault) {
+          statusBar.append(element('span', 'settings-ch-default-pill', text('settingsChDefaultBadge')));
+        }
+        if (ch.componentVersion) {
+          statusBar.append(element('span', 'settings-ch-version mf-mono', ch.componentVersion));
+        }
+        if (ch.enabled && ch.implemented && !ch.isDefault) {
+          const defBtn = element('button', 'quiet settings-sm-btn', text('settingsChSetDefault'));
+          defBtn.type = 'button';
+          defBtn.addEventListener('click', () => void handleSetDefault(ch));
+          statusBar.append(defBtn);
+        }
+        if (ch.id === 't3-code' && ch.installed && !ch.hostRunning) {
+          const launchBtn = element('button', 'primary settings-sm-btn', text('settingsChLaunchT3'));
+          launchBtn.type = 'button';
+          launchBtn.addEventListener('click', () => void handleLaunchHost('t3-code', launchBtn));
+          statusBar.append(launchBtn);
+        }
+        if (ch.id === 'antigravity' && !ch.dependencyReady) {
+          const gotoT3Btn = element('button', 'secondary settings-sm-btn', text('settingsChSetupT3First'));
+          gotoT3Btn.type = 'button';
+          gotoT3Btn.addEventListener('click', () => openWizard('t3-code'));
+          statusBar.append(gotoT3Btn);
+        }
+        drawer.append(statusBar);
+
+        if (ch.supportsRealVerify) {
+          drawer.append(element('p', 'subtle settings-ch-cost-note', text('settingsChVerifyCostNote')));
+        }
+
+        // Antigravity account picker when multiple accounts exist
         if (ch.id === 'antigravity' && ch.accounts?.length > 0) {
           const accWrap = element('label', 'settings-ch-inline-field');
           accWrap.append(element('span', '', text('settingsChAccount')));
@@ -662,107 +875,369 @@ export function createSettingsPane({
           }
           accSel.addEventListener('change', () => void handleUpdateChannelConfig(ch, { accountId: accSel.value }));
           accWrap.append(accSel);
-          cfgRow.append(accWrap);
+          drawer.append(accWrap);
         }
 
-        if (ch.models?.length > 0) {
-          const modWrap = element('label', 'settings-ch-inline-field');
-          modWrap.append(element('span', '', text('settingsChDefaultModel')));
-          const modSel = document.createElement('select');
-          const selectable = (m) => m.verified !== false || m.userConfirmed === true;
-          for (const m of ch.models) {
-            const opt = new Option(m.displayName || m.modelId, m.modelId);
-            if (!selectable(m)) opt.disabled = true;
-            if (m.modelId === ch.defaultModelId && selectable(m)) opt.selected = true;
-            modSel.append(opt);
+        // Models section (only for implemented channels)
+        if (ch.implemented) {
+          const modelsSec = element('div', 'settings-ch-models-section');
+          const modelsHead = element('div', 'settings-ch-models-head');
+          modelsHead.append(element('strong', '', text('settingsChModelsHeading')));
+          const fetchBtn = element('button', 'secondary settings-sm-btn', text('settingsChFetchModels'));
+          fetchBtn.type = 'button';
+          fetchBtn.addEventListener('click', () => void handleFetchChannelModels(ch, fetchBtn));
+          modelsHead.append(fetchBtn);
+          modelsSec.append(modelsHead);
+
+          // Add model inline form
+          const addRow = element('div', 'settings-model-add-row');
+          const addIdInput = document.createElement('input');
+          addIdInput.type = 'text';
+          addIdInput.maxLength = 200;
+          addIdInput.placeholder = text('settingsChAddModelIdPlaceholder');
+          addIdInput.setAttribute('aria-label', text('settingsChAddModelIdPlaceholder'));
+          const addNameInput = document.createElement('input');
+          addNameInput.type = 'text';
+          addNameInput.maxLength = 120;
+          addNameInput.placeholder = text('settingsChAddModelNamePlaceholder');
+          addNameInput.setAttribute('aria-label', text('settingsChAddModelNamePlaceholder'));
+          const addModelBtn = element('button', 'secondary settings-sm-btn', text('settingsChAddModelBtn'));
+          addModelBtn.type = 'button';
+          addModelBtn.addEventListener('click', () => {
+            const rawId = addIdInput.value.trim();
+            const rawName = addNameInput.value.trim();
+            if (!rawId) {
+              setCardFeedback(ch.id, ch.displayName, false, text('settingsChModelIdRequired'));
+              return;
+            }
+            const existing = ch.models ?? [];
+            if (existing.some((m) => m.modelId.toLowerCase() === rawId.toLowerCase())) {
+              setCardFeedback(ch.id, ch.displayName, false, text('settingsChModelDuplicate'));
+              return;
+            }
+            const nextConfigs = [
+              ...existing.map(toModelConfigPayload),
+              {
+                modelId: rawId,
+                displayName: rawName || rawId,
+                isUserAdded: true,
+                contextWindow: null,
+                maxOutputTokens: null,
+                inputTypes: caps.supportsImageInput ? ['text', 'image'] : ['text'],
+                reasoningEfforts: caps.supportsReasoningEffort ? ['low', 'medium', 'high'] : null,
+                defaultReasoningEffort: caps.supportsReasoningEffort ? 'medium' : null,
+              },
+            ];
+            void handleSaveChannelModels(
+              ch,
+              nextConfigs,
+              ch.defaultModelId || rawId,
+              text('settingsChModelAdded').replace('{name}', rawName || rawId),
+            );
+          });
+          addRow.append(addIdInput, addNameInput, addModelBtn);
+          modelsSec.append(addRow);
+
+          // Model list
+          const modelsListEl = element('div', 'settings-model-list');
+          const models = ch.models ?? [];
+          if (!models.length) {
+            modelsListEl.append(element('p', 'subtle settings-model-empty', text('settingsChNoModelsYet')));
+          } else {
+            for (const m of models) {
+              const mKey = `${ch.id}::${m.modelId}`;
+              const mExpanded = expandedModelKeys.has(mKey);
+              const mVerifying = verifyingKeys.has(`m:${mKey}`);
+              const mStatusState = m.lastVerifiedOk === true
+                ? 'ready'
+                : m.lastVerifiedOk === false
+                  ? 'error'
+                  : 'untested';
+              const mAvail = mStatusState !== 'error';
+              const mStatusTitle = mStatusState === 'ready'
+                ? text('settingsChModelVerifiedLive')
+                : mStatusState === 'untested'
+                  ? text('settingsChModelUntested')
+                  : `${text('settingsChStatusUnavailable')}${m.lastVerifiedReason ? `：${m.lastVerifiedReason}` : ''}`;
+              const isDefModel = ch.defaultModelId && ch.defaultModelId.toLowerCase() === m.modelId.toLowerCase();
+
+              const mRow = element('div', 'settings-model-item');
+              mRow.dataset.modelId = m.modelId;
+              mRow.dataset.available = String(mAvail);
+              mRow.dataset.verifyState = mStatusState;
+
+              const mTop = element('div', 'settings-model-row');
+              const mLeft = element('div', 'settings-model-info');
+              const mDot = element('span', 'agent-status-dot');
+              mDot.dataset.status = mStatusState;
+              mDot.title = mStatusTitle;
+              mDot.setAttribute('aria-label', mStatusTitle);
+              mLeft.append(mDot, element('span', 'settings-model-name', m.displayName || m.modelId));
+              if (m.displayName && m.displayName !== m.modelId) {
+                mLeft.append(element('span', 'subtle mf-mono settings-model-id', m.modelId));
+              }
+              if (isDefModel) {
+                mLeft.append(element('span', 'settings-ch-default-pill', text('settingsChDefaultBadge')));
+              }
+
+              const mActions = element('div', 'settings-model-actions');
+              if (!isDefModel) {
+                const setDefModelBtn = element('button', 'quiet settings-xs-btn', text('settingsChSetDefault'));
+                setDefModelBtn.type = 'button';
+                setDefModelBtn.addEventListener('click', () => {
+                  const configs = models.map(toModelConfigPayload);
+                  void handleSaveChannelModels(ch, configs, m.modelId, text('settingsChDefaultSaved').replace('{name}', m.displayName || m.modelId));
+                });
+                mActions.append(setDefModelBtn);
+              }
+
+              const mVerifyBtn = element('button', 'secondary settings-xs-btn',
+                mVerifying ? text('settingsChVerifyingShort') : text('settingsChVerify'));
+              mVerifyBtn.type = 'button';
+              mVerifyBtn.disabled = mVerifying || !ch.supportsRealVerify;
+              mVerifyBtn.title = text('settingsChVerifyCostNote');
+              mVerifyBtn.addEventListener('click', () => void handleVerifyChannel(ch, m.modelId));
+              mActions.append(mVerifyBtn);
+
+              const hasAnyEditableParam = caps.supportsContextWindow || caps.supportsMaxOutputTokens || caps.supportsImageInput || caps.supportsReasoningEffort;
+              if (hasAnyEditableParam) {
+                const mParamBtn = element('button', 'quiet settings-xs-btn', text('settingsChModelParamsBtn'));
+                mParamBtn.type = 'button';
+                mParamBtn.setAttribute('aria-expanded', String(mExpanded));
+                mParamBtn.addEventListener('click', () => {
+                  if (expandedModelKeys.has(mKey)) expandedModelKeys.delete(mKey);
+                  else expandedModelKeys.add(mKey);
+                  renderChannelsList();
+                });
+                mActions.append(mParamBtn);
+              }
+
+              const mDelBtn = element('button', 'quiet settings-xs-btn settings-ch-remove-btn', text('settingsChRemove'));
+              mDelBtn.type = 'button';
+              mDelBtn.addEventListener('click', () => {
+                const remaining = models.filter((item) => item.modelId !== m.modelId).map(toModelConfigPayload);
+                const nextDefault = isDefModel ? (remaining[0]?.modelId || '') : (ch.defaultModelId || '');
+                void handleSaveChannelModels(
+                  ch,
+                  remaining,
+                  nextDefault,
+                  text('settingsChModelDeleted').replace('{name}', m.displayName || m.modelId),
+                );
+              });
+              mActions.append(mDelBtn);
+
+              mTop.append(mLeft, mActions);
+              mRow.append(mTop);
+
+              // Per-model inline feedback
+              const mFb = modelFeedbackMap.get(mKey);
+              if (mFb) {
+                const mFbBox = element('div', 'settings-action-result settings-model-feedback');
+                mFbBox.dataset.tone = mFb.tone;
+                const mFbRow = element('div', 'settings-feedback-row');
+                mFbRow.append(element('span', 'settings-action-result-text', mFb.message));
+                const mFbClose = element('button', 'icon-button settings-feedback-close', '×');
+                mFbClose.type = 'button';
+                mFbClose.setAttribute('aria-label', text('close'));
+                mFbClose.addEventListener('click', () => clearModelFeedback(ch.id, m.modelId));
+                mFbRow.append(mFbClose);
+                mFbBox.append(mFbRow);
+                mRow.append(mFbBox);
+              }
+
+              // Per-model parameter editor (only genuinely wired parameters for this channel; preserves unsaved drafts across re-renders)
+              if (mExpanded && hasAnyEditableParam) {
+                const draft = modelParamDrafts.get(mKey) ?? null;
+                const pBox = element('div', 'settings-model-params');
+                const pGrid = element('div', 'settings-model-params-grid');
+                const saveParamsBtn = element('button', 'primary settings-xs-btn', text('settingsChModelSaveParamsBtn'));
+                saveParamsBtn.type = 'button';
+
+                let ctxInput = null;
+                let maxOutInput = null;
+                let imageCheck = null;
+                let currentEfforts = caps.supportsReasoningEffort
+                  ? [...(draft?.efforts ?? (Array.isArray(m.reasoningEfforts) ? m.reasoningEfforts : ['low', 'medium', 'high']))]
+                  : null;
+                let chosenDefault = caps.supportsReasoningEffort
+                  ? (draft?.defaultEffort ?? m.defaultReasoningEffort ?? currentEfforts?.[0] ?? '')
+                  : '';
+
+                const persistDraft = () => {
+                  modelParamDrafts.set(mKey, {
+                    contextWindow: ctxInput ? ctxInput.value : (m.contextWindow != null ? String(m.contextWindow) : ''),
+                    maxOutputTokens: maxOutInput ? maxOutInput.value : (m.maxOutputTokens != null ? String(m.maxOutputTokens) : ''),
+                    imageChecked: imageCheck ? imageCheck.checked : (Array.isArray(m.inputTypes) ? m.inputTypes.includes('image') : true),
+                    efforts: currentEfforts ? [...currentEfforts] : null,
+                    defaultEffort: chosenDefault,
+                    dirty: true,
+                  });
+                  saveParamsBtn.textContent = `${text('settingsChModelSaveParamsBtn')} *`;
+                };
+                if (draft?.dirty) saveParamsBtn.textContent = `${text('settingsChModelSaveParamsBtn')} *`;
+
+                if (caps.supportsContextWindow) {
+                  const f = element('label', 'settings-ch-inline-field');
+                  f.append(element('span', '', text('settingsChModelContextWindow')));
+                  ctxInput = document.createElement('input');
+                  ctxInput.type = 'number';
+                  ctxInput.min = '1024';
+                  ctxInput.max = '10000000';
+                  ctxInput.step = '1024';
+                  ctxInput.placeholder = '128000';
+                  ctxInput.value = draft ? draft.contextWindow : (m.contextWindow != null ? String(m.contextWindow) : '');
+                  ctxInput.addEventListener('input', persistDraft);
+                  f.append(ctxInput);
+                  pGrid.append(f);
+                }
+
+                if (caps.supportsMaxOutputTokens) {
+                  const f = element('label', 'settings-ch-inline-field');
+                  f.append(element('span', '', text('settingsChModelMaxOutput')));
+                  maxOutInput = document.createElement('input');
+                  maxOutInput.type = 'number';
+                  maxOutInput.min = '64';
+                  maxOutInput.max = '2000000';
+                  maxOutInput.step = '256';
+                  maxOutInput.placeholder = '16384';
+                  maxOutInput.value = draft ? draft.maxOutputTokens : (m.maxOutputTokens != null ? String(m.maxOutputTokens) : '');
+                  maxOutInput.addEventListener('input', persistDraft);
+                  f.append(maxOutInput);
+                  pGrid.append(f);
+                }
+
+                if (caps.supportsImageInput) {
+                  const f = element('div', 'settings-ch-inline-field');
+                  f.append(element('span', '', text('settingsChModelInputTypes')));
+                  const checks = element('div', 'settings-model-input-checks');
+                  const textLbl = element('label', 'check-label');
+                  const textCb = document.createElement('input');
+                  textCb.type = 'checkbox';
+                  textCb.checked = true;
+                  textCb.disabled = true;
+                  textLbl.append(textCb, element('span', '', text('settingsChModelInputText')));
+                  const imgLbl = element('label', 'check-label');
+                  imageCheck = document.createElement('input');
+                  imageCheck.type = 'checkbox';
+                  imageCheck.checked = draft ? Boolean(draft.imageChecked) : (Array.isArray(m.inputTypes) ? m.inputTypes.includes('image') : true);
+                  imageCheck.addEventListener('change', persistDraft);
+                  imgLbl.append(imageCheck, element('span', '', text('settingsChModelInputImage')));
+                  checks.append(textLbl, imgLbl);
+                  f.append(checks);
+                  pGrid.append(f);
+                }
+
+                pBox.append(pGrid);
+
+                // Reasoning effort tiers (add/remove tiers from low/medium/high/xhigh/max + default tier)
+                let defaultEffortSel = null;
+                if (caps.supportsReasoningEffort) {
+                  const effWrap = element('div', 'settings-model-efforts');
+                  effWrap.append(element('span', 'settings-model-efforts-label', text('settingsChModelReasoningEfforts')));
+                  const chipRow = element('div', 'settings-effort-chips');
+                  const addRowEff = element('div', 'settings-effort-add-row');
+                  const defWrap = element('label', 'settings-ch-inline-field settings-effort-default-field');
+                  defWrap.append(element('span', '', text('settingsChModelDefaultEffort')));
+                  defaultEffortSel = document.createElement('select');
+                  defWrap.append(defaultEffortSel);
+
+                  const renderEffortControls = () => {
+                    chipRow.replaceChildren();
+                    if (!currentEfforts.length) {
+                      chipRow.append(element('span', 'subtle', text('settingsChModelNoEfforts')));
+                    } else {
+                      for (const tier of currentEfforts) {
+                        const chip = element('span', 'settings-effort-chip');
+                        chip.dataset.tier = tier;
+                        chip.append(element('span', '', tier));
+                        const rm = element('button', 'settings-effort-chip-rm', '×');
+                        rm.type = 'button';
+                        rm.setAttribute('aria-label', `${text('settingsChRemove')} ${tier}`);
+                        rm.addEventListener('click', () => {
+                          currentEfforts = currentEfforts.filter((t) => t !== tier);
+                          if (chosenDefault === tier) chosenDefault = currentEfforts[0] || '';
+                          persistDraft();
+                          renderEffortControls();
+                        });
+                        chip.append(rm);
+                        chipRow.append(chip);
+                      }
+                    }
+
+                    addRowEff.replaceChildren();
+                    const remainingTiers = ALL_REASONING_EFFORTS.filter((t) => !currentEfforts.includes(t));
+                    for (const tier of remainingTiers) {
+                      const addTierBtn = element('button', 'quiet settings-xs-btn settings-effort-add-btn', `+ ${tier}`);
+                      addTierBtn.type = 'button';
+                      addTierBtn.addEventListener('click', () => {
+                        currentEfforts = ALL_REASONING_EFFORTS.filter((t) => currentEfforts.includes(t) || t === tier);
+                        if (!chosenDefault) chosenDefault = tier;
+                        persistDraft();
+                        renderEffortControls();
+                      });
+                      addRowEff.append(addTierBtn);
+                    }
+
+                    defaultEffortSel.replaceChildren();
+                    if (!currentEfforts.length) {
+                      defaultEffortSel.append(new Option('—', ''));
+                      defaultEffortSel.disabled = true;
+                    } else {
+                      defaultEffortSel.disabled = false;
+                      if (!currentEfforts.includes(chosenDefault)) chosenDefault = currentEfforts[0];
+                      for (const tier of currentEfforts) {
+                        const opt = new Option(tier, tier);
+                        if (tier === chosenDefault) opt.selected = true;
+                        defaultEffortSel.append(opt);
+                      }
+                    }
+                  };
+                  defaultEffortSel.addEventListener('change', () => {
+                    chosenDefault = defaultEffortSel.value;
+                    persistDraft();
+                  });
+                  renderEffortControls();
+                  effWrap.append(chipRow, addRowEff, defWrap);
+                  pBox.append(effWrap);
+                }
+
+                const saveRow = element('div', 'settings-model-save-row');
+                saveParamsBtn.addEventListener('click', () => {
+                  const ctxVal = ctxInput && ctxInput.value.trim() !== '' ? Math.round(Number(ctxInput.value)) : null;
+                  const maxOutVal = maxOutInput && maxOutInput.value.trim() !== '' ? Math.round(Number(maxOutInput.value)) : null;
+                  const nextInputs = caps.supportsImageInput
+                    ? (imageCheck?.checked ? ['text', 'image'] : ['text'])
+                    : ['text'];
+                  const updatedConfigs = models.map((item) => {
+                    const base = toModelConfigPayload(item);
+                    if (item.modelId !== m.modelId) return base;
+                    return {
+                      ...base,
+                      contextWindow: Number.isFinite(ctxVal) && ctxVal >= 1024 ? ctxVal : null,
+                      maxOutputTokens: Number.isFinite(maxOutVal) && maxOutVal >= 64 ? maxOutVal : null,
+                      inputTypes: nextInputs,
+                      reasoningEfforts: caps.supportsReasoningEffort ? [...(currentEfforts ?? [])] : null,
+                      defaultReasoningEffort: caps.supportsReasoningEffort ? (defaultEffortSel?.value || null) : null,
+                    };
+                  });
+                  modelParamDrafts.delete(mKey);
+                  void handleSaveChannelModels(ch, updatedConfigs, ch.defaultModelId || null, text('settingsChModelParamsSaved'), m.modelId);
+                });
+                saveRow.append(saveParamsBtn);
+                pBox.append(saveRow);
+                mRow.append(pBox);
+              }
+
+              modelsListEl.append(mRow);
+            }
           }
-          modSel.disabled = !ch.models.some(selectable);
-          modSel.addEventListener('change', () => void handleUpdateChannelConfig(ch, { defaultModelId: modSel.value }));
-          modWrap.append(modSel);
-          cfgRow.append(modWrap);
+          modelsSec.append(modelsListEl);
+          drawer.append(modelsSec);
         }
-        if (cfgRow.childElementCount > 0) card.append(cfgRow);
+
+        card.append(drawer);
       }
 
-      if (ch.id === 't3-code') {
-        const manualWrap = element('div', 'settings-ch-inline-field settings-ch-manual-model');
-        manualWrap.append(element('span', '', text('settingsChManualModel')));
-        const manualInput = document.createElement('input');
-        manualInput.type = 'text';
-        manualInput.maxLength = 200;
-        manualInput.placeholder = text('settingsChManualModelPlaceholder');
-        manualInput.value = ch.manualModelId || '';
-        const manualSave = element('button', 'secondary settings-sm-btn', text('save'));
-        manualSave.type = 'button';
-        manualSave.addEventListener('click', () => void handleUpdateChannelConfig(ch, {
-          manualModelId: manualInput.value.trim(),
-          defaultModelId: manualInput.value.trim() || null,
-        }));
-        manualWrap.append(manualInput, manualSave);
-        card.append(manualWrap);
-      }
-
-      // Honest warnings
-      if (ch.warnings?.length) {
-        const warningsWrap = element('div', 'settings-ch-warnings');
-        for (const warning of ch.warnings) {
-          warningsWrap.append(element('p', 'settings-ch-warning', redactText(warning)));
-        }
-        card.append(warningsWrap);
-      }
-
-      // Action buttons
-      const actions = element('div', 'settings-ch-actions');
-      if (ch.id === 't3-code' && ch.installed && !ch.hostRunning) {
-        const launchBtn = element('button', 'primary settings-sm-btn', text('settingsChLaunchT3'));
-        launchBtn.type = 'button';
-        launchBtn.addEventListener('click', () => void handleLaunchHost('t3-code', launchBtn));
-        actions.append(launchBtn);
-      }
-      if (ch.id === 'antigravity' && !ch.dependencyReady) {
-        const gotoT3Btn = element('button', 'secondary settings-sm-btn', text('settingsChSetupT3First'));
-        gotoT3Btn.type = 'button';
-        gotoT3Btn.addEventListener('click', () => openWizard('t3-code'));
-        actions.append(gotoT3Btn);
-      }
-      if ((ch.id === 't3-code' || ch.id === 'antigravity') && ch.hostRunning && (ch.models ?? []).some((m) => m.verified === false)) {
-        const hasUnconfirmed = (ch.models ?? []).some((m) => m.verified === false && !m.userConfirmed);
-        const hasConfirmed = (ch.models ?? []).some((m) => m.userConfirmed === true && m.source !== 'manual-model');
-        if (hasUnconfirmed) {
-          const confirmBtn = element('button', 'secondary settings-sm-btn', text('settingsChConfirmCatalogBtn'));
-          confirmBtn.type = 'button';
-          confirmBtn.addEventListener('click', () => void handleConfirmCatalogModels(ch, true));
-          actions.append(confirmBtn);
-        }
-        if (hasConfirmed) {
-          const revokeBtn = element('button', 'quiet settings-sm-btn', text('settingsChRevokeCatalogBtn'));
-          revokeBtn.type = 'button';
-          revokeBtn.addEventListener('click', () => void handleConfirmCatalogModels(ch, false));
-          actions.append(revokeBtn);
-        }
-      }
-      if (ch.enabled && ch.implemented && !ch.isDefault) {
-        const defBtn = element('button', 'secondary settings-sm-btn', text('settingsChSetDefault'));
-        defBtn.type = 'button';
-        defBtn.addEventListener('click', () => void handleSetDefault(ch));
-        actions.append(defBtn);
-      }
-      const verifyBtn = element('button', 'quiet settings-sm-btn', text('settingsChVerify'));
-      verifyBtn.type = 'button';
-      verifyBtn.addEventListener('click', () => void handleVerifyChannel(ch, verifyBtn));
-      actions.append(verifyBtn);
-
-      const updateBtn = element('button', 'quiet settings-sm-btn', ch.installed ? text('settingsCompCheckUpdate') : text('settingsCompInstall'));
-      updateBtn.type = 'button';
-      updateBtn.addEventListener('click', () => void runComponentAction(ch.id, ch.installed ? 'update' : 'install', updateBtn));
-      actions.append(updateBtn);
-
-      const removeBtn = element('button', 'quiet settings-sm-btn settings-ch-remove-btn', text('settingsChRemove'));
-      removeBtn.type = 'button';
-      removeBtn.addEventListener('click', () => void handleRemoveChannel(ch));
-      actions.append(removeBtn);
-
-      card.append(actions);
       channelListEl.append(card);
     }
   }
@@ -771,24 +1246,15 @@ export function createSettingsPane({
     try {
       await call('agents.channels.setEnabled', { id: ch.id, enabled });
       await refreshChannels();
-      showChannelResult(true);
+      setCardFeedback(
+        ch.id,
+        ch.displayName,
+        true,
+        text(enabled ? 'settingsChEnabledNotice' : 'settingsChDisabledNotice').replace('{name}', ch.displayName),
+      );
     } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('genericError')));
+      setCardFeedback(ch.id, ch.displayName, false, redactText(err?.message || text('genericError')));
       await refreshChannels({ notify: false });
-    }
-  }
-
-  async function handleConfirmCatalogModels(ch, confirmAll) {
-    try {
-      await call('agents.channels.catalog.apply', {
-        channelId: ch.id,
-        accountId: ch.id === 'antigravity' ? (ch.accountId ?? null) : null,
-        revoke: !confirmAll,
-      });
-      await refreshChannels();
-      showChannelResult(true);
-    } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('genericError')));
     }
   }
 
@@ -806,9 +1272,50 @@ export function createSettingsPane({
       if ('manualModelId' in patch) payload.manualModelId = patch.manualModelId;
       await call('agents.channels.save', payload);
       await refreshChannels();
-      showChannelResult(true);
+      setCardFeedback(ch.id, ch.displayName, true, text('settingsChSavedNotice').replace('{name}', ch.displayName));
     } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('genericError')));
+      setCardFeedback(ch.id, ch.displayName, false, redactText(err?.message || text('genericError')));
+    }
+  }
+
+  async function handleSaveChannelModels(ch, modelConfigs, defaultModelId, successMessage, targetModelId = null) {
+    try {
+      const updated = await call('agents.channels.models.save', {
+        channelId: ch.id,
+        models: modelConfigs,
+        defaultModelId: defaultModelId ?? null,
+      });
+      if (updated?.id) {
+        const idx = channels.findIndex((c) => c.id === updated.id);
+        if (idx >= 0) channels[idx] = updated;
+        onChannelsChanged?.(channels);
+      } else {
+        await refreshChannels();
+      }
+      if (targetModelId) setModelFeedback(ch.id, targetModelId, true, successMessage);
+      else setCardFeedback(ch.id, ch.displayName, true, successMessage);
+    } catch (err) {
+      const msg = redactText(err?.message || text('genericError'));
+      if (targetModelId) setModelFeedback(ch.id, targetModelId, false, msg);
+      else setCardFeedback(ch.id, ch.displayName, false, msg);
+    }
+  }
+
+  async function handleFetchChannelModels(ch, btn = null) {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await call('agents.channels.probe', { channelId: ch.id, accountId: ch.accountId || null });
+      await refreshChannels();
+      const count = res?.channel?.models?.length ?? 0;
+      if (count > 0) {
+        setCardFeedback(ch.id, ch.displayName, true, text('settingsChModelsFetched').replace('{count}', String(count)));
+      } else {
+        setCardFeedback(ch.id, ch.displayName, false, res?.message || text('settingsChNoModelsYet'));
+      }
+    } catch (err) {
+      setCardFeedback(ch.id, ch.displayName, false, redactText(err?.message || text('genericError')));
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -821,52 +1328,76 @@ export function createSettingsPane({
       if (Array.isArray(updated)) {
         channels = updated;
         onChannelsChanged?.(channels);
-        renderChannelsList();
       } else {
         await refreshChannels();
       }
-      showChannelResult(true);
+      setCardFeedback(ch.id, ch.displayName, true, text('settingsChDefaultSaved').replace('{name}', ch.displayName));
     } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('genericError')));
+      setCardFeedback(ch.id, ch.displayName, false, redactText(err?.message || text('genericError')));
     }
   }
 
-  async function handleVerifyChannel(ch, btn = null) {
-    if (btn) btn.disabled = true;
+  async function handleVerifyChannel(ch, modelId = null) {
+    const busyKey = modelId ? `m:${ch.id}::${modelId}` : `ch:${ch.id}`;
+    if (verifyingKeys.has(busyKey)) return;
+    verifyingKeys.add(busyKey);
+    renderChannelsList();
     try {
-      const res = await call('agents.channels.probe', { channelId: ch.id, accountId: ch.accountId || null });
-      await refreshChannels();
-      if (res?.reachable) showChannelResult(true);
-      else showChannelResult(false, res?.message || text('settingsChVerifyFailed'));
+      const res = await call('agents.channels.verify', {
+        channelId: ch.id,
+        modelId: modelId || null,
+        accountId: ch.accountId || null,
+      });
+      if (res?.channel?.id) {
+        const idx = channels.findIndex((c) => c.id === res.channel.id);
+        if (idx >= 0) channels[idx] = res.channel;
+        onChannelsChanged?.(channels);
+      } else {
+        await refreshChannels();
+      }
+      const msg = res?.message || (res?.available ? text('settingsChStatusAvailable') : text('settingsChVerifyFailed'));
+      const fullMsg = res?.costNote ? `${msg}（${res.costNote}）` : msg;
+      if (modelId) setModelFeedback(ch.id, modelId, Boolean(res?.available), fullMsg);
+      else setCardFeedback(ch.id, ch.displayName, Boolean(res?.available), fullMsg);
     } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('genericError')));
+      const msg = redactText(err?.message || text('genericError'));
+      if (modelId) setModelFeedback(ch.id, modelId, false, msg);
+      else setCardFeedback(ch.id, ch.displayName, false, msg);
     } finally {
-      if (btn) btn.disabled = false;
+      verifyingKeys.delete(busyKey);
+      renderChannelsList();
     }
   }
 
   async function handleRemoveChannel(ch) {
     try {
       await call('agents.channels.delete', { id: ch.id });
+      expandedChannelIds.delete(ch.id);
+      cardFeedbackMap.delete(ch.id);
       await refreshChannels();
-      showChannelResult(true);
     } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('genericError')));
+      setCardFeedback(ch.id, ch.displayName, false, redactText(err?.message || text('genericError')));
     }
   }
 
   async function handleLaunchHost(channelId, btn = null) {
     if (btn) btn.disabled = true;
+    const ch = channels.find((c) => c.id === channelId);
+    const inWizard = wizardOpen && wizardChannelId === channelId;
     try {
       const res = await call('agents.channels.launchHost', { channelId });
       await refreshChannels();
-      if (res?.running) showChannelResult(true);
-      else showChannelResult(false, res?.message || text('settingsChLaunchFailed'));
-      if (wizardOpen && wizardChannelId === channelId) {
+      const msg = res?.message || text('settingsChLaunchFailed');
+      if (inWizard) {
+        setResult(wizardFeedbackEl, Boolean(res?.running), msg);
         await probeWizardChannel();
+      } else {
+        setCardFeedback(channelId, ch?.displayName || channelId, Boolean(res?.running), msg);
       }
     } catch (err) {
-      showChannelResult(false, redactText(err?.message || text('genericError')));
+      const msg = redactText(err?.message || text('genericError'));
+      if (inWizard) setResult(wizardFeedbackEl, false, msg);
+      else setCardFeedback(channelId, ch?.displayName || channelId, false, msg);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -955,10 +1486,8 @@ export function createSettingsPane({
       return '';
     }
     if (wizardStep === 4) {
-      const models = ch.models ?? [];
-      const usable = models.some((m) => m.verified !== false || m.userConfirmed === true);
-      const manual = wizardChannelId === 't3-code' && wizardManualModel.trim();
-      return usable || manual ? '' : text('wizardNeedModel');
+      // Allow proceeding with any model or after adding; user can also add/verify models inside the channel card
+      return '';
     }
     return '';
   }
@@ -1029,7 +1558,7 @@ export function createSettingsPane({
       if (wizardBusy) {
         probeBox.append(element('p', 'subtle', text('agentProbing')));
       } else if (ch) {
-        const meta = statusMeta(ch.status, text);
+        const meta = statusMeta(ch, text);
         const row = element('div', 'wizard-probe-head');
         const pill = element('span', 'agent-status-pill', meta.label);
         pill.dataset.status = meta.tone;
@@ -1135,7 +1664,7 @@ export function createSettingsPane({
           box.append(accField);
         }
       } else {
-        const meta = statusMeta(ch?.status || 'unknown', text);
+        const meta = statusMeta(ch || 'unknown', text);
         box.append(
           element('strong', '', `${ch?.displayName || wizardChannelId} · ${meta.label}`),
           element('p', 'subtle', text('wizardLoginPrivacyNote')),
@@ -1159,15 +1688,13 @@ export function createSettingsPane({
       }
       wizardBody.append(box);
     } else if (wizardStep === 4) {
-      // Step 4: Verify & pick default model
+      // Step 4: Pick default model or add manual model ID
       const box = element('div', 'wizard-info-box');
-      const models = ch?.models ?? [];
-      const selectable = (m) => m.verified !== false || m.userConfirmed === true;
-      const usableModels = models.filter(selectable);
+      const models = (ch?.models ?? []).filter((m) => m && m.lastVerifiedOk !== false);
       box.append(
         element('strong', '', text('wizardVerifyTitle')),
-        element('p', 'subtle', usableModels.length > 0
-          ? text('wizardVerifyModelsFound').replace('{count}', String(usableModels.length))
+        element('p', 'subtle', models.length > 0
+          ? text('wizardVerifyModelsFound').replace('{count}', String(models.length))
           : text('wizardNeedModel')),
       );
       if (models.length > 0) {
@@ -1176,16 +1703,14 @@ export function createSettingsPane({
         const modSel = document.createElement('select');
         for (const m of models) {
           const opt = new Option(m.displayName || m.modelId, m.modelId);
-          if (!selectable(m)) opt.disabled = true;
-          if (m.modelId === wizardDefaultModel && selectable(m)) opt.selected = true;
+          if (m.modelId === wizardDefaultModel) opt.selected = true;
           modSel.append(opt);
         }
-        modSel.disabled = usableModels.length === 0;
         modSel.addEventListener('change', () => { wizardDefaultModel = modSel.value; });
         modField.append(modSel);
         box.append(modField);
       }
-      if (wizardChannelId === 't3-code') {
+      if (wizardChannelId === 't3-code' || models.length === 0) {
         const manualField = element('label', 'field');
         manualField.append(element('span', '', text('settingsChManualModel')));
         const manualInput = document.createElement('input');
@@ -1201,26 +1726,6 @@ export function createSettingsPane({
         });
         manualField.append(manualInput, manualHint);
         box.append(manualField);
-      }
-      if ((wizardChannelId === 't3-code' || wizardChannelId === 'antigravity') && ch?.hostRunning && models.some((m) => !selectable(m))) {
-        const confirmBtn = element('button', 'secondary settings-sm-btn', text('settingsChConfirmCatalogBtn'));
-        confirmBtn.type = 'button';
-        confirmBtn.addEventListener('click', async () => {
-          try {
-            await call('agents.channels.catalog.apply', {
-              channelId: wizardChannelId,
-              accountId: wizardChannelId === 'antigravity' ? (wizardAccountId || ch?.accountId || null) : null,
-              revoke: false,
-            });
-            await probeWizardChannel(wizardAccountId || null);
-            showChannelResult(true);
-          } catch (err) {
-            const reason = redactText(err?.message || text('genericError'));
-            setWizardError(reason);
-            showChannelResult(false, reason);
-          }
-        });
-        box.append(confirmBtn);
       }
       const defLabel = element('label', 'check-label');
       const defCheck = document.createElement('input');
@@ -1239,7 +1744,7 @@ export function createSettingsPane({
         [text('channel'), ch?.displayName || wizardChannelId],
         [text('settingsChVersionCol'), ch?.componentVersion || '—'],
         ...(wizardAccountId ? [[text('settingsChAccount'), wizardAccountId]] : []),
-        [text('settingsChDefaultModel'), (wizardChannelId === 't3-code' && wizardManualModel) || wizardDefaultModel || text('paramDefault')],
+        [text('settingsChDefaultModel'), wizardManualModel || wizardDefaultModel || text('paramDefault')],
         [text('settingsChDefaultBadge'), wizardSetDefault ? text('paramOn') : text('paramOff')],
       ];
       for (const [k, v] of rows) {
@@ -1277,7 +1782,7 @@ export function createSettingsPane({
     renderWizard();
     try {
       const ch = wizardProbe?.channel ?? channels.find((c) => c.id === wizardChannelId);
-      const manual = wizardChannelId === 't3-code' ? wizardManualModel.trim() : '';
+      const manual = wizardManualModel.trim();
       const payload = {
         id: wizardChannelId,
         displayName: ch?.displayName || null,
@@ -1288,10 +1793,13 @@ export function createSettingsPane({
         defaultModelId: manual || wizardDefaultModel || null,
       };
       if (manual) payload.manualModelId = manual;
+      const addedChannelId = wizardChannelId;
+      const addedName = ch?.displayName || wizardChannelId;
       await call('agents.channels.save', payload);
       closeWizard();
+      expandedChannelIds.add(addedChannelId);
       await refreshChannels();
-      showChannelResult(true);
+      setCardFeedback(addedChannelId, addedName, true, text('settingsChAddedNotice').replace('{name}', addedName));
     } catch (err) {
       setWizardError(redactText(err?.message || text('genericError')));
     } finally {
@@ -1492,7 +2000,6 @@ export function createSettingsPane({
     open(tabId = 'general') {
       populateGeneralForm();
       closeWizard();
-      clearResult(channelFeedbackEl);
       clearResult(mcpFeedbackEl);
       clearResult(blenderFeedbackEl);
       clearResult(generalFeedbackEl);

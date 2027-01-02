@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.7.4
+
+- **节点参数与外置悬浮详情按钮**：恢复文本、图片/模型/视频、图片/多视图/三维/视频生成器、多视图与 Agent 节点的可调整参数默认常驻可见；仅只读详情与元信息折叠至详情区。详情按钮移至卡片外右上角悬浮圆形按钮（与图片结果节点历史按钮一致，双按钮并排防重叠），选中节点时出现。
+- **API 生成渠道升级迁移与容错**：`Program.cs` 与 `ProviderRegistry` 新增安装版/便携版数据目录无损迁移（仅在目标目录尚无 `accounts.json` 且非显式 `--data-dir` 时原子迁移，不改原文件）；`ProviderRegistry` 读取改用兼容多余字段的宽容反序列化，并新增 `accounts.json.bak` 备份与损坏兜底读取，升级不再丢失渠道。
+- **本地 Agent 渠道卡片 UI 重做与卡内提示**：移除顶部固定验证横幅与下拉列表外壳；已添加渠道直接以圆角矩形卡片展示（收起态仅显示状态灯珠绿/红、渠道名、验证按钮、删除按钮、启用开关；未添加渠道不显示）。点击卡片展开内部模型配置：模型列表、添加模型、获取可用模型、每模型单独验证与每模型可调参数（上下文窗口、最大输出 token、输入类型文本/图片、推理等级档位 `low/medium/high/xhigh/max` 增删，仅显示该渠道真实接通的参数）。所有验证与操作反馈内联至对应渠道卡片或模型条目内，带名称、可关闭且成功 8 秒自动消失。
+- **真实可用性验证与文案清查**：移除「已识别，首次使用时验证」「本机没有可自动列出的模型……」等含糊文案；验证按钮改为发送 1 条极短测试消息（界面明确提示消耗）真实校验可用性并落盘 SQLite Schema v7，状态严格只显示可用（绿）或不可用+明确原因（红）。
+- **Agent 节点与会话联动**：Agent 节点渠道下拉仅显示已添加且启用的渠道及其模型；每模型推理等级档位、上下文窗口预算、最大输出 token 与图片输入能力真实接通到 Agent 节点、Agent 面板和对应适配器执行层。
+- **版本同步与回归验证**：`Directory.Build.props`、MCP/桌面兜底版本、关于页、README、PROJECT 同步 `0.7.4`；新增 `scripts/verify-v074.mjs` 覆盖渠道升级迁移、卡片结构、卡内提示、节点参数、外置悬浮按钮与 Agent 节点渠道过滤。
+
 ## v0.7.3
 
 - **画布选区治理**：画布根容器 `user-select: none`（输入框恢复文本选择）；`pointerdown`、空白点击、Esc、框选和逻辑选区切换统一清除 DOM 原生选区，拖动画布/节点不再产生蓝色文字高亮。
@@ -282,28 +291,28 @@
 ## v0.6.0
 
 - 新增 **阶段 06 视频与音频系统（本地 LGPL v3 FFmpeg 工具链 + 全流程媒体编辑工作台）**：
-  - **严格合规 FFmpeg LGPL v3 打包与硬件加速回退**：随应用分发 `BtbN/FFmpeg-Builds` 固定版本 LGPL v3 共享库（`ffmpeg.exe`、`ffprobe.exe`、7 个 DLL 与 `FFMPEG-LICENSE.txt`，剔除 `ffplay.exe` 与任何 GPL 模块），并在「设置」面板提供 FFmpeg 状态核验与可选可执行文件覆盖路径（[MediaCodec.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/MediaCodec.cs)、[Preferences.cs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Preferences.cs)、[build-release.ps1](file:///d:/Program/Apeiform/scripts/build-release.ps1)）。
-  - **静帧优先视频卡片、音频波形卡片与 HTTP `Range` / 代理流服务**：画布视频卡默认显示 `?poster=1` 缩略首帧且不创建解码器；支持「点击播放 / 悬停播放且离开释放」全局设置、音量/进度/前后帧步进及 `?proxy=1` 720p 本地代理流；[MainWindow.Previews.cs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/MainWindow.Previews.cs) 新增 2 MiB 分块 HTTP `206 Partial Content` / `416` 字节流按需读取并即时释放文件句柄；画布与检视窗绘制真实音频振幅波形（[node-editor.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/node-editor.mjs)）。
-  - **统一视频生成器、首尾帧节点与多模型能力矩阵**：新增 `keyframe-pair` 结构节点（支持从资产栏或画布卡片拖拽图片绑定首帧/尾帧）；新增 [video-capabilities.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/video-capabilities.mjs) 适配 Seedance、Wanx、Kling、Runway/Sora、ComfyUI 与通用适配器动态显隐时长、分辨率、比例、帧率、音频开关、运动强度及延展/超分/插帧参数；`CustomJsonApi` 与「生成渠道」新增火山/阿里/可灵/通用视频预设及 `{{firstFrame?}}`/`{{lastFrame?}}`/`{{video?}}`/`{{audio?}}`/`{{mask?}}` 与视频 URL 标量下载支持。
-  - **独立编辑/延展工作流、关键帧遮罩追踪与局部增强**：新增播放器抽帧（当前/首尾/指定时间与帧号/等距多帧）、关键帧画笔涂抹遮罩与基于 SAD 块匹配的本地位移传播追踪（`videos.trackMask`，可导出遮罩 PNG 与遮罩视频）、粗剪拼接工作台（`videos.roughCut`，支持入出点裁剪、重排、单条/全局静音与变速，不含复杂转场特效）、本地 FFmpeg 超分/插帧（`videos.enhanceLocal`）与独立非破坏视频编辑/延展节点（[video-tools.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/video-tools.mjs)）。
-  - **音轨提取、非破坏格式转码、同步双视频对比与安全删档**：支持提取 WAV/MP3/FLAC/OGG/M4A 音轨及 MP4/MOV/MOV ProRes 422/WebM/MKV/GIF 非破坏转码；多选 2 个视频支持并排与分割滑块同步对比及 **B 视频时间偏移（`-10s..+10s`）**；节点右键新增「删除本地资产文件…」（`assets.inspectDelete` / `assets.delete`），强制校验进行中任务与画布/历史引用确认，优先移入系统回收站并绝不删除外部引用模式源文件（[ProjectAssets.cs](file:///d:/Program/Apeiform/src/Apeiform.Storage/ProjectAssets.cs)）。
-  - **并发控制与全量无付费验收**：后台通过 2 槽位 `_mediaGate` 并发隔离（不阻塞常规项目与任务指令）及 SQLite 锁自动重试，在零付费条件下通过 `P06-01..P06-12` 全部后端 `lavfi`、Named-Pipe IPC、Node 双语/能力矩阵与 Headless Edge UI 截图验收及 `测试安装060` 隔离打包实测（[ACCEPTANCE.md](file:///d:/Program/Apeiform/.agent/test-reports/phase06/v0.6.0/ACCEPTANCE.md)）。
+  - **严格合规 FFmpeg LGPL v3 打包与硬件加速回退**：随应用分发 `BtbN/FFmpeg-Builds` 固定版本 LGPL v3 共享库（`ffmpeg.exe`、`ffprobe.exe`、7 个 DLL 与 `FFMPEG-LICENSE.txt`，剔除 `ffplay.exe` 与任何 GPL 模块），并在「设置」面板提供 FFmpeg 状态核验与可选可执行文件覆盖路径（[MediaCodec.cs](src/Apeiform.Backend/MediaCodec.cs)、[Preferences.cs](src/Apeiform.Desktop/Preferences.cs)、[build-release.ps1](scripts/build-release.ps1)）。
+  - **静帧优先视频卡片、音频波形卡片与 HTTP `Range` / 代理流服务**：画布视频卡默认显示 `?poster=1` 缩略首帧且不创建解码器；支持「点击播放 / 悬停播放且离开释放」全局设置、音量/进度/前后帧步进及 `?proxy=1` 720p 本地代理流；[MainWindow.Previews.cs](src/Apeiform.Desktop/MainWindow.Previews.cs) 新增 2 MiB 分块 HTTP `206 Partial Content` / `416` 字节流按需读取并即时释放文件句柄；画布与检视窗绘制真实音频振幅波形（[node-editor.mjs](src/Apeiform.Desktop/Web/node-editor.mjs)）。
+  - **统一视频生成器、首尾帧节点与多模型能力矩阵**：新增 `keyframe-pair` 结构节点（支持从资产栏或画布卡片拖拽图片绑定首帧/尾帧）；新增 [video-capabilities.mjs](src/Apeiform.Desktop/Web/video-capabilities.mjs) 适配 Seedance、Wanx、Kling、Runway/Sora、ComfyUI 与通用适配器动态显隐时长、分辨率、比例、帧率、音频开关、运动强度及延展/超分/插帧参数；`CustomJsonApi` 与「生成渠道」新增火山/阿里/可灵/通用视频预设及 `{{firstFrame?}}`/`{{lastFrame?}}`/`{{video?}}`/`{{audio?}}`/`{{mask?}}` 与视频 URL 标量下载支持。
+  - **独立编辑/延展工作流、关键帧遮罩追踪与局部增强**：新增播放器抽帧（当前/首尾/指定时间与帧号/等距多帧）、关键帧画笔涂抹遮罩与基于 SAD 块匹配的本地位移传播追踪（`videos.trackMask`，可导出遮罩 PNG 与遮罩视频）、粗剪拼接工作台（`videos.roughCut`，支持入出点裁剪、重排、单条/全局静音与变速，不含复杂转场特效）、本地 FFmpeg 超分/插帧（`videos.enhanceLocal`）与独立非破坏视频编辑/延展节点（[video-tools.mjs](src/Apeiform.Desktop/Web/video-tools.mjs)）。
+  - **音轨提取、非破坏格式转码、同步双视频对比与安全删档**：支持提取 WAV/MP3/FLAC/OGG/M4A 音轨及 MP4/MOV/MOV ProRes 422/WebM/MKV/GIF 非破坏转码；多选 2 个视频支持并排与分割滑块同步对比及 **B 视频时间偏移（`-10s..+10s`）**；节点右键新增「删除本地资产文件…」（`assets.inspectDelete` / `assets.delete`），强制校验进行中任务与画布/历史引用确认，优先移入系统回收站并绝不删除外部引用模式源文件（[ProjectAssets.cs](src/Apeiform.Storage/ProjectAssets.cs)）。
+  - **并发控制与全量无付费验收**：后台通过 2 槽位 `_mediaGate` 并发隔离（不阻塞常规项目与任务指令）及 SQLite 锁自动重试，在零付费条件下通过 `P06-01..P06-12` 全部后端 `lavfi`、Named-Pipe IPC、Node 双语/能力矩阵与 Headless Edge UI 截图验收及 `测试安装060` 隔离打包实测（[ACCEPTANCE.md](.agent/test-reports/phase06/v0.6.0/ACCEPTANCE.md)）。
 
 ## v0.5.10
 
 - 新增 **项目列表删除与点击左上角返回项目页**：
-  - 在欢迎页「最近项目」列表每行右侧新增移除按钮（`×`），可一键从最近列表移除已添加项目，完全保留本地项目文件夹与数据（[RecentProjects.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/RecentProjects.cs)、[app.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/app.mjs)）。
-  - 将左上角 `Apeiform` 标识升级为可点击按钮（`#brand-home`），打开项目后点击可先自动保存并一键返回项目选择界面（[index.html](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/index.html)）。
-- 新增 **生成节点内显示渠道实时余额并区分货币与积分**（[CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs)、[providers-pane.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/providers-pane.mjs)、[node-editor.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/node-editor.mjs)）：
+  - 在欢迎页「最近项目」列表每行右侧新增移除按钮（`×`），可一键从最近列表移除已添加项目，完全保留本地项目文件夹与数据（[RecentProjects.cs](src/Apeiform.Backend/RecentProjects.cs)、[app.mjs](src/Apeiform.Desktop/Web/app.mjs)）。
+  - 将左上角 `Apeiform` 标识升级为可点击按钮（`#brand-home`），打开项目后点击可先自动保存并一键返回项目选择界面（[index.html](src/Apeiform.Desktop/Web/index.html)）。
+- 新增 **生成节点内显示渠道实时余额并区分货币与积分**（[CustomJsonApi.cs](src/Apeiform.Backend/CustomJsonApi.cs)、[providers-pane.mjs](src/Apeiform.Desktop/Web/providers-pane.mjs)、[node-editor.mjs](src/Apeiform.Desktop/Web/node-editor.mjs)）：
   - 在图片生成、模型生成、多视图生成、视频生成节点内展示当前选中 API 渠道的余额与手动刷新按钮（`↻`，60 秒缓存并发去重）。
   - 自动区分 **积分余额**（如 Tripo3D / Meshy 与 `PTS`/`CRD` 积分单位，展示「积分余额 XXX 积分」，并修正预设币种为 `PTS`）与 **货币余额**（展示货币符号与标准币种代码，如 `¥120.50 CNY` / `$1.20 USD`）。
 - 修复 **3D 四边面模型线框模式对角线问题并新增右上角网格统计**：
-  - 在 [model-viewport.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-viewport.mjs) 中新增流式四边面拓扑识别 `analyzePrimitiveTopology`，重构 `ensureWireVao` 抑制共面凸四边面对角线渲染，使四边面模型（以及立方体等规整四边面几何体）在线框与材质+线框模式下均显示真实四边面边线；同时保护纯三角面模型与大面数雕刻模型不误合并且性能流畅。
+  - 在 [model-viewport.mjs](src/Apeiform.Desktop/Web/model-viewport.mjs) 中新增流式四边面拓扑识别 `analyzePrimitiveTopology`，重构 `ensureWireVao` 抑制共面凸四边面对角线渲染，使四边面模型（以及立方体等规整四边面几何体）在线框与材质+线框模式下均显示真实四边面边线；同时保护纯三角面模型与大面数雕刻模型不误合并且性能流畅。
   - 在 3D 预览节点右上角新增半透明悬浮统计框（`.model-viewport-stats`），实时展示 **四边面数 / 三角面数 / 顶点数**，并在 3D 检视与属性面板同步显示拆分后的四边面与三角面计数。
 
 ## v0.5.9
 
-- 修复 **Tripo3D 智能 UV（`smart_uv`）报错 `The request body is malformed` 及外部导入/跨渠道模型后处理兼容性**（[ProviderHttp.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/ProviderHttp.cs)、[CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs)）：
+- 修复 **Tripo3D 智能 UV（`smart_uv`）报错 `The request body is malformed` 及外部导入/跨渠道模型后处理兼容性**（[ProviderHttp.cs](src/Apeiform.Backend/ProviderHttp.cs)、[CustomJsonApi.cs](src/Apeiform.Backend/CustomJsonApi.cs)）：
   - 在 `ProviderHttp` 新增 Tripo v3 安全域名白名单映射（`tripo3d.ai` → `https://openapi.tripo3d.ai/v3/`、`tripo3d.com` / `tripo3d.cn` → `https://openapi.tripo3d.com/v3/`），保持既有 v2 渠道配置零改动无缝兼容。
   - 将 **智能 UV（`smart_uv`）** 路由至 Tripo v3 `POST /v3/mesh/uv`（发送 `{"input": "<task_id 或 file_token>", "model": "default", "bake": <bool>}`），并将 **组件拆分（`segment`）** 路由至 `POST /v3/mesh/segment`（移除生模 `model_version` 参数）。
   - 当所选 3D 模型无同渠道 `RemoteTaskId`（本地导入或跨渠道模型）时，自动通过 `POST /v3/files` 上传换取 `file_token` 并走对应 v3 后处理接口（`models/texture`、`models/convert`、`animations/rig`、`animations/retarget`）；保留同渠道 v2 上游 `RemoteTaskId` 的原链路兼容。
@@ -311,10 +320,10 @@
 
 ## v0.5.8
 
-- 新增 **3D 检视与属性：骨骼动画播放与绑骨测试**（[model-viewport.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-viewport.mjs)、[model-tools.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-tools.mjs)）：
+- 新增 **3D 检视与属性：骨骼动画播放与绑骨测试**（[model-viewport.mjs](src/Apeiform.Desktop/Web/model-viewport.mjs)、[model-tools.mjs](src/Apeiform.Desktop/Web/model-tools.mjs)）：
   - 支持解析 glTF 2.0 `skins`、`animations`（`STEP` / `LINEAR` / `CUBICSPLINE`）与 `JOINTS_0`/`WEIGHTS_0`，实现 WebGL2 GPU 蒙皮渲染与透视骨骼线框叠加（`显示骨骼`）。
   - 内置动作片段选择、播放/暂停、进度条拖动、倍速与循环开关；针对已绑骨资产提供内置测试姿态（挥手、行走、脊柱扭转）及单关节 X/Y/Z（`-90°..+90°`）实时旋转测试与一键重置姿态。
-- 新增 **弹窗窗口可拖动与自由缩放**（[dialog-window.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/dialog-window.mjs)、[style.css](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/style.css)）：
+- 新增 **弹窗窗口可拖动与自由缩放**（[dialog-window.mjs](src/Apeiform.Desktop/Web/dialog-window.mjs)、[style.css](src/Apeiform.Desktop/Web/style.css)）：
   - 「查看大图」、「3D 检视与属性」及所有工作弹窗支持按住标题栏自由拖拽位置（双击标题栏复位），拖拽右下角手柄自由调整窗口大小，画布与 3D 视口随窗口尺寸自适应重绘。
 - 优化 **三维生成器组件拆分参数与模型工具栏交互**：
   - 在 `组件拆分`（`segment`）任务下新增 **拆分粒度**（`simple` / `balanced` / `detailed`）与 **按连通分量拆分网格**（`splitByConnectivity`）参数面板并同步映射至 Tripo3D（`segmentation_granularity`、`split_by_connectivity`）及自定义 JSON 模板占位符（`{{segmentGranularity}}`、`{{splitByConnectivity}}`）。
@@ -352,14 +361,14 @@
 - 新增 **Tripo3D 图生 3D / 多视图生 3D 完整协议接入与模板兼容增强**：
   - 支持先通过 Tripo `POST upload`（`multipart/form-data`）上传参考图换取 `file_token`，再自动按单视图（`image_to_model` + `file`）或多视图（`multiview_to_model` + `[front, left, back, right]`）提交任务。
   - 当模板引用 `{{prompt}}` 但本次仅提供图片无文本输入时自动省略 `"prompt"` 字段（图文皆空仍拦截报错）。
-- 优化 **JSON API HTTP 提交稳定性与错误诊断**（[ProviderHttp.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/ProviderHttp.cs)、[CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs)）：
+- 优化 **JSON API HTTP 提交稳定性与错误诊断**（[ProviderHttp.cs](src/Apeiform.Backend/ProviderHttp.cs)、[CustomJsonApi.cs](src/Apeiform.Backend/CustomJsonApi.cs)）：
   - POST JSON 统一使用显式 `Content-Length`；非 2xx 响应提取并脱敏（`[redacted]`）上游真实错误码/描述附带展示；在提交阶段对未计费的偶发 HTTP `404`/`429` 自动退避重试最多 2 次。
 
 ## v0.5.4
 
 - 修复 **API 渠道运行「多视图生成」与图生图报 `Map all selected inputs to the request template.`（`api-input-unmapped`）的问题**：
-  - 后端 [CustomJsonApi.cs](file:///d:/Program/Apeiform/src/Apeiform.Backend/CustomJsonApi.cs) 新增可选及数组形式的数据 URI/Base64 占位符（`{{image}}`、`{{images}}`、`{{assets}}`、`{{assetUri:N}}`、`{{asset:N?}}`、`{{assetUri:N?}}`），并在检测到已保存的图片类 API 模板未声明文件占位符时自动为参考图注入标准 `image` 字段（0 图省略、单图 Data URI、多图数组）。
-  - 更新 [providers-pane.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/providers-pane.mjs) 内置图片 API Key 预设及默认图片模板以显式包含 `{{image}}`，并同步更新 [locale.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/locale.mjs) 模板提示与 [model-tools.mjs](file:///d:/Program/Apeiform/src/Apeiform.Desktop/Web/model-tools.mjs) 多图兼容校验。
+  - 后端 [CustomJsonApi.cs](src/Apeiform.Backend/CustomJsonApi.cs) 新增可选及数组形式的数据 URI/Base64 占位符（`{{image}}`、`{{images}}`、`{{assets}}`、`{{assetUri:N}}`、`{{asset:N?}}`、`{{assetUri:N?}}`），并在检测到已保存的图片类 API 模板未声明文件占位符时自动为参考图注入标准 `image` 字段（0 图省略、单图 Data URI、多图数组）。
+  - 更新 [providers-pane.mjs](src/Apeiform.Desktop/Web/providers-pane.mjs) 内置图片 API Key 预设及默认图片模板以显式包含 `{{image}}`，并同步更新 [locale.mjs](src/Apeiform.Desktop/Web/locale.mjs) 模板提示与 [model-tools.mjs](src/Apeiform.Desktop/Web/model-tools.mjs) 多图兼容校验。
 
 ## v0.5.3
 

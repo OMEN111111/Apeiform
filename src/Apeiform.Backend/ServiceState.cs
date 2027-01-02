@@ -321,6 +321,8 @@ internal sealed class ServiceState : IAsyncDisposable
                 "agents.models" => await ListModelsForUiAsync(RequirePayload<AgentListModelsRequest>(request), token).ConfigureAwait(false),
                 "agents.channels.list" => await WithoutPayloadAsync(request, () => _agents.ListChannelsAsync(Volatile.Read(ref _activeUiProjectPath), token)).ConfigureAwait(false),
                 "agents.channels.probe" => await _agents.ProbeChannelAsync(RequirePayload<AgentChannelProbeRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.verify" => await _agents.VerifyChannelAsync(RequirePayload<AgentChannelVerifyRequest>(request), token).ConfigureAwait(false),
+                "agents.channels.models.save" => await _agents.UpdateChannelModelsAsync(RequirePayload<AgentChannelModelsUpdateRequest>(request), token).ConfigureAwait(false),
                 "agents.channels.save" => await _agents.SaveChannelAsync(RequirePayload<AgentChannelSaveRequest>(request), token).ConfigureAwait(false),
                 "agents.channels.delete" => await _agents.DeleteChannelAsync(RequirePayload<AgentChannelDeleteRequest>(request), token).ConfigureAwait(false),
                 "agents.channels.setEnabled" => await _agents.SetChannelEnabledAsync(RequirePayload<AgentChannelToggleRequest>(request), token).ConfigureAwait(false),

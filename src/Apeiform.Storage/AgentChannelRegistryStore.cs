@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Apeiform.Contracts;
@@ -26,7 +28,11 @@ public sealed record StoredAgentChannel(
     int SortOrder,
     DateTimeOffset UpdatedAt,
     AgentConfirmedCatalogModel[]? ConfirmedModels = null,
-    string? ManualModelId = null);
+    string? ManualModelId = null,
+    AgentModelConfig[]? ModelConfigs = null,
+    bool? VerifiedOk = null,
+    string? VerifiedReason = null,
+    DateTimeOffset? VerifiedAt = null);
 
 /// <summary>
 /// App-level SQLite WAL store (`agent-registry.sqlite`) for unified local Agent channels.
@@ -35,10 +41,12 @@ public sealed record StoredAgentChannel(
 /// </summary>
 public sealed partial class AgentChannelRegistryStore : IDisposable
 {
-    private const int SchemaVersion = 6;
+    private const int SchemaVersion = 7;
     private const int ApplicationId = 0x41504143; // "APAC" (Apeiform Agent Channels)
     private const string DatabaseFileName = "agent-registry.sqlite";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly string[] AllowedReasoningEfforts = ["low", "medium", "high", "xhigh", "max"];
+    private static readonly string[] AllowedInputTypes = ["text", "image"];
 
     private readonly object _gate = new();
     private readonly SqliteDatabase _database;
@@ -54,6 +62,9 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         try
         {
             InitializeOrMigrate();
+            ApplyOwnerOnlyFileAcl(dbPath);
+            if (File.Exists(dbPath + "-wal"))
+                ApplyOwnerOnlyFileAcl(dbPath + "-wal");
         }
         catch
         {
@@ -62,14 +73,74 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Creates a consistent, WAL-folded snapshot of <paramref name="sourceDbPath"/> at
+    /// <paramref name="targetDbPath"/> using SQLite <c>VACUUM INTO</c>, avoiding raw WAL/SHM
+    /// file copy tearing, and enforces an owner-only file ACL on the destination database.
+    /// Never modifies or locks out the source directory and never overwrites an existing target.
+    /// </summary>
+    public static bool TryBackupDatabase(string sourceDbPath, string targetDbPath)
+    {
+        if (string.IsNullOrWhiteSpace(sourceDbPath) || string.IsNullOrWhiteSpace(targetDbPath))
+            return false;
+        if (File.Exists(targetDbPath) || !File.Exists(sourceDbPath))
+            return false;
+        try
+        {
+            if ((File.GetAttributes(sourceDbPath) & FileAttributes.ReparsePoint) != 0)
+                return false;
+            string? targetDir = Path.GetDirectoryName(targetDbPath);
+            if (string.IsNullOrWhiteSpace(targetDir))
+                return false;
+            Directory.CreateDirectory(targetDir);
+            if ((File.GetAttributes(targetDir) & FileAttributes.ReparsePoint) != 0)
+                return false;
+
+            string tempPath = Path.Combine(targetDir, $"{Path.GetFileName(targetDbPath)}.{Guid.NewGuid():N}.tmp");
+            try
+            {
+                using (var sourceDb = new SqliteDatabase(sourceDbPath, create: false))
+                {
+                    string escaped = tempPath.Replace("'", "''", StringComparison.Ordinal);
+                    sourceDb.Execute($"VACUUM INTO '{escaped}'");
+                }
+                ApplyOwnerOnlyFileAcl(tempPath);
+                File.Move(tempPath, targetDbPath, overwrite: false);
+                ApplyOwnerOnlyFileAcl(targetDbPath);
+                return true;
+            }
+            finally
+            {
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ProjectException)
+        {
+            return false;
+        }
+    }
+
+    public static void ApplyOwnerOnlyFileAcl(string filePath)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return;
+        using var identity = WindowsIdentity.GetCurrent();
+        SecurityIdentifier owner = identity.User ?? throw new UnauthorizedAccessException();
+        var access = new FileSecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl, AccessControlType.Allow));
+        new FileInfo(filePath).SetAccessControl(access);
+    }
+
+    private const string SelectColumns = """
+        id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
+        status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at,
+        confirmed_models_json, manual_model_id, model_configs_json, verified_ok, verified_reason, verified_at
+        """;
+
     public StoredAgentChannel[] List() => InLock(() =>
         _database.Query(
-            """
-            SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
-            FROM agent_channel
-            ORDER BY sort_order ASC, id ASC
-            """,
+            $"SELECT {SelectColumns} FROM agent_channel ORDER BY sort_order ASC, id ASC",
             ReadRow).ToArray());
 
     public StoredAgentChannel? Get(string channelId) => InLock(() =>
@@ -78,12 +149,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
             return null;
         string clean = channelId.Trim().ToLowerInvariant();
         return _database.Query(
-            """
-            SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
-            FROM agent_channel
-            WHERE id=?
-            """,
+            $"SELECT {SelectColumns} FROM agent_channel WHERE id=?",
             ReadRow,
             clean).SingleOrDefault();
     });
@@ -244,6 +310,172 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         return GetUnlocked(cleanId)!;
     });
 
+    public StoredAgentChannel SaveModelConfigs(
+        string id,
+        AgentModelConfig[] configs,
+        string? defaultModelId = null,
+        bool updateDefaultModel = false) => InLock(() =>
+    {
+        string cleanId = NormalizeChannelId(id);
+        StoredAgentChannel existing = GetUnlocked(cleanId)
+            ?? throw new ProjectException("agent_channel_missing", $"Channel '{cleanId}' does not exist in registry.");
+        AgentModelConfig[] sanitized = SanitizeModelConfigs(configs);
+        string? cleanDefault = updateDefaultModel
+            ? NormalizeOptionalField(defaultModelId, 200, "Default model ID")
+            : existing.DefaultModelId;
+        string nowText = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        _database.Transaction(() =>
+        {
+            _database.Execute(
+                "UPDATE agent_channel SET model_configs_json=?, default_model_id=?, updated_at=? WHERE id=?",
+                JsonSerializer.Serialize(sanitized, Json),
+                cleanDefault,
+                nowText,
+                cleanId);
+        });
+        return GetUnlocked(cleanId)!;
+    });
+
+    public StoredAgentChannel RecordVerificationResult(
+        string id,
+        string? modelId,
+        bool ok,
+        string? reason,
+        bool updateChannelResult = true) => InLock(() =>
+    {
+        string cleanId = NormalizeChannelId(id);
+        StoredAgentChannel existing = GetUnlocked(cleanId)
+            ?? throw new ProjectException("agent_channel_missing", $"Channel '{cleanId}' does not exist in registry.");
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string nowText = now.ToString("O", CultureInfo.InvariantCulture);
+        string? cleanReason = ok ? null : NormalizeOptionalField(ScrubEmails(reason ?? string.Empty), 400, "Verification reason");
+        var list = new List<AgentModelConfig>(existing.ModelConfigs ?? []);
+        if (!string.IsNullOrWhiteSpace(modelId))
+        {
+            string cleanModel = modelId.Trim();
+            int idx = list.FindIndex(m => string.Equals(m.ModelId, cleanModel, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                list[idx] = list[idx] with
+                {
+                    LastVerifiedOk = ok,
+                    LastVerifiedReason = cleanReason,
+                    LastVerifiedAt = now,
+                };
+            }
+            else
+            {
+                list.Add(new AgentModelConfig(
+                    ModelId: cleanModel,
+                    DisplayName: cleanModel,
+                    IsUserAdded: false,
+                    LastVerifiedOk: ok,
+                    LastVerifiedReason: cleanReason,
+                    LastVerifiedAt: now));
+            }
+        }
+        AgentModelConfig[] sanitized = SanitizeModelConfigs([.. list]);
+        _database.Transaction(() =>
+        {
+            if (updateChannelResult)
+            {
+                _database.Execute(
+                    "UPDATE agent_channel SET model_configs_json=?, verified_ok=?, verified_reason=?, verified_at=?, updated_at=? WHERE id=?",
+                    JsonSerializer.Serialize(sanitized, Json),
+                    ok ? 1 : 0,
+                    cleanReason,
+                    nowText,
+                    nowText,
+                    cleanId);
+            }
+            else
+            {
+                _database.Execute(
+                    "UPDATE agent_channel SET model_configs_json=?, updated_at=? WHERE id=?",
+                    JsonSerializer.Serialize(sanitized, Json),
+                    nowText,
+                    cleanId);
+            }
+        });
+        return GetUnlocked(cleanId)!;
+    });
+
+    public static AgentModelConfig[] SanitizeModelConfigs(AgentModelConfig[]? raw)
+    {
+        if (raw is null || raw.Length == 0) return [];
+        var list = new List<AgentModelConfig>(raw.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (AgentModelConfig item in raw)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.ModelId)) continue;
+            string modelId = item.ModelId.Trim();
+            if (modelId.Length > 200 || modelId.Any(char.IsControl) || !seen.Add(modelId)) continue;
+            string displayName = string.IsNullOrWhiteSpace(item.DisplayName)
+                ? modelId
+                : ScrubEmails(item.DisplayName.Trim());
+            if (displayName.Length > 200) displayName = displayName[..200];
+
+            int? ctx = item.ContextWindow is >= 1024 and <= 10_000_000 ? item.ContextWindow : null;
+            int? maxOut = item.MaxOutputTokens is >= 64 and <= 2_000_000 ? item.MaxOutputTokens : null;
+
+            string[]? inputTypes = null;
+            if (item.InputTypes is { Length: > 0 })
+            {
+                var cleanInputs = new List<string> { "text" };
+                foreach (string t in item.InputTypes)
+                {
+                    string norm = (t ?? string.Empty).Trim().ToLowerInvariant();
+                    if (AllowedInputTypes.Contains(norm, StringComparer.Ordinal) && !cleanInputs.Contains(norm, StringComparer.Ordinal))
+                        cleanInputs.Add(norm);
+                }
+                inputTypes = [.. cleanInputs];
+            }
+
+            string[]? efforts = null;
+            if (item.ReasoningEfforts is not null)
+            {
+                var cleanEfforts = new List<string>();
+                foreach (string e in item.ReasoningEfforts)
+                {
+                    string norm = (e ?? string.Empty).Trim().ToLowerInvariant();
+                    if (AllowedReasoningEfforts.Contains(norm, StringComparer.Ordinal) && !cleanEfforts.Contains(norm, StringComparer.Ordinal))
+                        cleanEfforts.Add(norm);
+                }
+                efforts = [.. cleanEfforts];
+            }
+
+            string? defEffort = string.IsNullOrWhiteSpace(item.DefaultReasoningEffort)
+                ? null
+                : item.DefaultReasoningEffort.Trim().ToLowerInvariant();
+            if (defEffort is not null && !AllowedReasoningEfforts.Contains(defEffort, StringComparer.Ordinal))
+                defEffort = null;
+            if (efforts is { Length: > 0 } && (defEffort is null || !efforts.Contains(defEffort, StringComparer.Ordinal)))
+                defEffort = efforts[0];
+            else if (efforts is { Length: 0 })
+                defEffort = null;
+
+            string? reason = string.IsNullOrWhiteSpace(item.LastVerifiedReason)
+                ? null
+                : ScrubEmails(item.LastVerifiedReason.Trim());
+            if (reason is { Length: > 400 }) reason = reason[..400];
+
+            list.Add(new AgentModelConfig(
+                ModelId: modelId,
+                DisplayName: displayName,
+                IsUserAdded: item.IsUserAdded,
+                ContextWindow: ctx,
+                MaxOutputTokens: maxOut,
+                InputTypes: inputTypes,
+                ReasoningEfforts: efforts,
+                DefaultReasoningEffort: defEffort,
+                LastVerifiedOk: item.LastVerifiedOk,
+                LastVerifiedReason: item.LastVerifiedOk == true ? null : reason,
+                LastVerifiedAt: item.LastVerifiedAt));
+            if (list.Count >= 128) break;
+        }
+        return [.. list];
+    }
+
     public StoredAgentChannel SetEnabled(string id, bool enabled) => InLock(() =>
     {
         string cleanId = NormalizeChannelId(id);
@@ -383,14 +615,42 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
             CreateSchema();
             EnsureColumnExists("agent_channel", "confirmed_models_json", "TEXT NOT NULL DEFAULT '[]'");
             EnsureColumnExists("agent_channel", "manual_model_id", "TEXT");
+            EnsureColumnExists("agent_channel", "model_configs_json", "TEXT NOT NULL DEFAULT '[]'");
+            EnsureColumnExists("agent_channel", "verified_ok", "INTEGER");
+            EnsureColumnExists("agent_channel", "verified_reason", "TEXT");
+            EnsureColumnExists("agent_channel", "verified_at", "TEXT");
             EnsureBuiltInCatalogRows();
             if (userVersion < 2)
                 MigrateV1ToV2ScrubCachedPii();
             if (userVersion < 4)
                 MigrateV3ToV4InvalidateUnboundConfirmedModels();
+            if (userVersion < 7)
+                MigrateV6ToV7MigrateManualModelsToConfigs();
             if (userVersion < SchemaVersion)
                 _database.Execute($"PRAGMA user_version={SchemaVersion}");
         });
+    }
+
+    private void MigrateV6ToV7MigrateManualModelsToConfigs()
+    {
+        var rows = _database.Query(
+            "SELECT id, manual_model_id, model_configs_json FROM agent_channel WHERE manual_model_id IS NOT NULL AND TRIM(manual_model_id) <> ''",
+            r => (Id: r.Text(0), ManualModel: r.Text(1), ConfigsJson: r.Text(2))).ToArray();
+        foreach ((string id, string manualModel, string configsJson) in rows)
+        {
+            var existing = new List<AgentModelConfig>(DeserializeOrEmpty<AgentModelConfig[]>(configsJson) ?? []);
+            if (!existing.Any(m => string.Equals(m.ModelId, manualModel.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                existing.Add(new AgentModelConfig(
+                    ModelId: manualModel.Trim(),
+                    DisplayName: manualModel.Trim(),
+                    IsUserAdded: true));
+                _database.Execute(
+                    "UPDATE agent_channel SET model_configs_json=? WHERE id=?",
+                    JsonSerializer.Serialize(SanitizeModelConfigs([.. existing]), Json),
+                    id);
+            }
+        }
     }
 
     private void MigrateV3ToV4InvalidateUnboundConfirmedModels()
@@ -411,7 +671,7 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
                 continue;
 
             var warnings = new List<string>(DeserializeOrEmpty<string[]>(warningsJson) ?? []);
-            const string note = "旧版目录模型确认记录未绑定具体账号，升级后已作废；如需冷启动，请在设置页按账号重新确认。";
+            const string note = "旧版模型确认记录未绑定账号，升级后已清空；请在设置页展开渠道卡片添加或验证模型。";
             if (!warnings.Contains(note, StringComparer.Ordinal))
                 warnings.Insert(0, note);
 
@@ -635,7 +895,11 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
                 confirmed_models_json TEXT NOT NULL DEFAULT '[]',
-                manual_model_id TEXT
+                manual_model_id TEXT,
+                model_configs_json TEXT NOT NULL DEFAULT '[]',
+                verified_ok INTEGER,
+                verified_reason TEXT,
+                verified_at TEXT
             ) STRICT;
             """);
     }
@@ -644,16 +908,14 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
     {
         string now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
 
-        // Migrate legacy built-in channels cleanly so existing Codex / opencode / Claude sessions never lose metadata:
-        // - codex ("ChatGPT / Codex"): migrated as added + enabled + default so existing Codex users keep working seamlessly.
-        // - opencode & claude: preserved in registry as added (enabled=0), honestly annotated as pending login / unsubscribed.
-        // - t3-code, antigravity, dsh: catalog entries ready for Settings wizard addition (added=0 until user adds them).
+        // Only Codex starts as added+enabled+default for legacy compatibility; all other channels remain
+        // unadded (added=0) until explicitly added by the user so unadded channels never clutter the list.
         InsertIfMissing("t3-code", AgentProviderKind.T3CodeCli, "T3 Code", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 10, now);
         InsertIfMissing("antigravity", AgentProviderKind.AntigravityViaT3, "Antigravity", added: false, enabled: false, isDefault: false, accountId: "antigravity", defaultModelId: null, status: "not_added", sortOrder: 20, now);
-        InsertIfMissing("dsh", AgentProviderKind.DshHeadless, "DSH (DeepSeek Harness)", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: "group/glm-5.3-flash", status: "not_added", sortOrder: 30, now);
+        InsertIfMissing("dsh", AgentProviderKind.DshHeadless, "DSH (DeepSeek Harness)", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 30, now);
         InsertIfMissing("codex", AgentProviderKind.CodexAppServer, "ChatGPT / Codex", added: true, enabled: true, isDefault: true, accountId: null, defaultModelId: null, status: "unknown", sortOrder: 40, now);
-        InsertIfMissing("opencode", AgentProviderKind.OpenCodeAcp, "OpenCode", added: true, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "auth_unknown", sortOrder: 50, now);
-        InsertIfMissing("claude", AgentProviderKind.ClaudeCodeCli, "Claude Code", added: true, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_implemented", sortOrder: 60, now);
+        InsertIfMissing("opencode", AgentProviderKind.OpenCodeAcp, "OpenCode", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 50, now);
+        InsertIfMissing("claude", AgentProviderKind.ClaudeCodeCli, "Claude Code", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 60, now);
     }
 
     private void EnsureBuiltInCatalogRows()
@@ -661,10 +923,10 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
         string now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
         InsertIfMissing("t3-code", AgentProviderKind.T3CodeCli, "T3 Code", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 10, now);
         InsertIfMissing("antigravity", AgentProviderKind.AntigravityViaT3, "Antigravity", added: false, enabled: false, isDefault: false, accountId: "antigravity", defaultModelId: null, status: "not_added", sortOrder: 20, now);
-        InsertIfMissing("dsh", AgentProviderKind.DshHeadless, "DSH (DeepSeek Harness)", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: "group/glm-5.3-flash", status: "not_added", sortOrder: 30, now);
+        InsertIfMissing("dsh", AgentProviderKind.DshHeadless, "DSH (DeepSeek Harness)", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 30, now);
         InsertIfMissing("codex", AgentProviderKind.CodexAppServer, "ChatGPT / Codex", added: true, enabled: true, isDefault: false, accountId: null, defaultModelId: null, status: "unknown", sortOrder: 40, now);
-        InsertIfMissing("opencode", AgentProviderKind.OpenCodeAcp, "OpenCode", added: true, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "auth_unknown", sortOrder: 50, now);
-        InsertIfMissing("claude", AgentProviderKind.ClaudeCodeCli, "Claude Code", added: true, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_implemented", sortOrder: 60, now);
+        InsertIfMissing("opencode", AgentProviderKind.OpenCodeAcp, "OpenCode", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 50, now);
+        InsertIfMissing("claude", AgentProviderKind.ClaudeCodeCli, "Claude Code", added: false, enabled: false, isDefault: false, accountId: null, defaultModelId: null, status: "not_added", sortOrder: 60, now);
     }
 
     private void InsertIfMissing(
@@ -702,22 +964,12 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
 
     private StoredAgentChannel[] ListUnlocked() =>
         _database.Query(
-            """
-            SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
-            FROM agent_channel
-            ORDER BY sort_order ASC, id ASC
-            """,
+            $"SELECT {SelectColumns} FROM agent_channel ORDER BY sort_order ASC, id ASC",
             ReadRow).ToArray();
 
     private StoredAgentChannel? GetUnlocked(string cleanId) =>
         _database.Query(
-            """
-            SELECT id, kind, display_name, added, enabled, is_default, account_id, default_model_id,
-                   status, component_version, executable_path, models_json, warnings_json, sort_order, updated_at, confirmed_models_json, manual_model_id
-            FROM agent_channel
-            WHERE id=?
-            """,
+            $"SELECT {SelectColumns} FROM agent_channel WHERE id=?",
             ReadRow,
             cleanId).SingleOrDefault();
 
@@ -745,10 +997,18 @@ public sealed partial class AgentChannelRegistryStore : IDisposable
             : DateTimeOffset.UtcNow;
         AgentConfirmedCatalogModel[] confirmedModels = ParseConfirmedCatalogModels(id, row.Text(15), out _);
         string? manualModelId = row.TextOrNull(16);
+        AgentModelConfig[] modelConfigs = SanitizeModelConfigs(DeserializeOrEmpty<AgentModelConfig[]>(row.Text(17)));
+        bool? verifiedOk = row.IntegerOrNull(18) is long v ? v != 0 : null;
+        string? verifiedReason = row.TextOrNull(19);
+        DateTimeOffset? verifiedAt = row.TextOrNull(20) is string vts &&
+            DateTimeOffset.TryParse(vts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset parsedVts)
+            ? parsedVts
+            : null;
 
         return new StoredAgentChannel(
             id, kind, displayName, added, enabled, isDefault, accountId, defaultModelId,
-            status, componentVersion, executablePath, models, warnings, sortOrder, updatedAt, confirmedModels, manualModelId);
+            status, componentVersion, executablePath, models, warnings, sortOrder, updatedAt,
+            confirmedModels, manualModelId, modelConfigs, verifiedOk, verifiedReason, verifiedAt);
     }
 
     private static T? DeserializeOrEmpty<T>(string json) where T : class

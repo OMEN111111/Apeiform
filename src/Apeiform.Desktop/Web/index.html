@@ -156,6 +156,9 @@
             <button class="node-history-fab" type="button" data-node-control="history-btn" data-label="nodeHistoryTitle" data-title="nodeHistoryTitle" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
             </button>
+            <button type="button" class="node-details-btn" data-node-control="details-btn" data-label="nodeDetails" data-title="nodeDetails" aria-expanded="false" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".8" fill="currentColor" stroke="none"/></svg>
+            </button>
             <header class="canvas-node-header">
               <span data-node-control="kind"></span>
               <select data-node-control="text-role" hidden>
@@ -166,9 +169,6 @@
               <span data-node-control="title-text" class="node-title-text" hidden></span>
               <input data-node-control="title" data-label="nodeTitle" maxlength="100" autocomplete="off" hidden>
               <span data-node-control="rank" aria-hidden="true" hidden></span>
-              <button type="button" class="node-details-btn" data-node-control="details-btn" data-label="nodeDetails" data-title="nodeDetails" aria-expanded="false" hidden>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".8" fill="currentColor" stroke="none"/></svg>
-              </button>
             </header>
             <div class="canvas-node-fields">
               <p data-node-control="summary" class="node-summary" hidden></p>
@@ -389,6 +389,7 @@
                   <label><span data-i18n="agentChannelLabel"></span><select data-node-control="agent-channel"></select></label>
                   <label><span data-i18n="model"></span><select data-node-control="agent-model"></select></label>
                 </div>
+                <label data-node-control="agent-effort-wrap" hidden><span data-i18n="agentReasoningEffortLabel"></span><select data-node-control="agent-effort"></select></label>
                 <label><span data-i18n="agentInstructions"></span><textarea data-node-control="agent-instructions" rows="3" maxlength="4000" data-placeholder="agentInstructionsPlaceholder"></textarea></label>
                 <p data-node-control="agent-batch-hint" class="subtle" data-i18n="agentBatchHint" hidden></p>
                 <div data-node-control="agent-batch-list" class="agent-batch" hidden>
@@ -517,6 +518,7 @@
           <button type="button" class="quiet" data-add-kind="model" data-i18n="generator-model"></button>
           <button type="button" class="quiet" data-add-kind="model-asset" data-i18n="node-model"></button>
           <button type="button" class="quiet" data-add-kind="video-asset" data-i18n="node-video"></button>
+          <button type="button" class="quiet" data-add-kind="keyframe-pair" data-i18n="node-keyframe-pair"></button>
           <button type="button" class="quiet" data-add-kind="video" data-i18n="generator-video"></button>
           <button type="button" class="quiet" data-add-kind="agent" data-i18n="node-agent"></button>
           <button type="button" class="quiet" data-add-kind="group" data-i18n="node-group"></button>
@@ -685,6 +687,7 @@
               <div id="agent-composer-pickers" class="agent-composer-pickers">
                 <select id="agent-composer-channel" class="agent-composer-select" data-label="agentChannelLabel"></select>
                 <select id="agent-composer-model" class="agent-composer-select agent-composer-model-select" data-label="model"></select>
+                <select id="agent-composer-effort" class="agent-composer-select agent-composer-effort-select" data-label="agentReasoningEffortLabel" hidden></select>
                 <select id="agent-perm-mode-select" class="agent-composer-select agent-composer-mode-select" data-label="agentPermModeLabel"></select>
               </div>
               <div class="agent-composer-actions">
@@ -759,7 +762,6 @@
             <h3 data-i18n="settingsTabGeneral"></h3>
             <p class="subtle" data-i18n="settingsGeneralDesc"></p>
           </div>
-          <div id="settings-general-feedback" class="settings-feedback" role="status" hidden></div>
           <details open class="settings-group">
             <summary data-i18n="settingsGeneralGroup"></summary>
             <form id="settings-form" class="settings-form-grid">
@@ -787,6 +789,7 @@
                 <option value="hover" data-i18n="videoPlaybackHover"></option>
               </select>
             </label>
+            <div id="settings-general-feedback" class="settings-feedback" role="status" hidden></div>
             <div class="dialog-actions">
               <button type="submit" class="primary" data-i18n="save"></button>
             </div>
@@ -807,8 +810,6 @@
             </div>
           </div>
 
-          <div id="settings-agent-feedback" class="settings-feedback" role="status" hidden></div>
-
           <section id="settings-agent-wizard" class="settings-wizard" hidden>
             <div class="wizard-header">
               <h4 data-i18n="wizardTitle"></h4>
@@ -827,12 +828,9 @@
             </div>
           </section>
 
-          <details open class="settings-group">
-            <summary data-i18n="settingsAgentChannelsGroup"></summary>
-            <div id="settings-agent-list" class="settings-channel-list"></div>
-            <p id="settings-agent-empty" class="subtle" data-i18n="settingsChEmpty" hidden></p>
-          </details>
-
+          <div id="settings-agent-list-error" class="settings-feedback" role="alert" hidden></div>
+          <div id="settings-agent-list" class="settings-channel-list"></div>
+          <p id="settings-agent-empty" class="subtle" data-i18n="settingsChEmpty" hidden></p>
         </section>
 
         <!-- 2.5 MCP 与建模 -->
@@ -843,8 +841,6 @@
               <p class="subtle" data-i18n="settingsMcpModellingDesc"></p>
             </div>
           </div>
-
-          <div id="settings-mcp-feedback" class="settings-feedback" role="status" hidden></div>
 
           <details open id="settings-mcp-section" class="settings-mcp-section settings-group">
             <summary data-i18n="settingsMcpHeading"></summary>
@@ -857,6 +853,7 @@
                 <span class="settings-switch-slider"></span>
               </label>
             </div>
+            <div id="settings-mcp-feedback" class="settings-feedback" role="status" hidden></div>
             <div id="settings-mcp-meta" class="settings-mcp-meta"></div>
             <div id="settings-mcp-channels" class="settings-mcp-channels"></div>
             <div class="settings-mcp-grants-head">
@@ -933,7 +930,6 @@
             <h3 data-i18n="settingsTabStorage"></h3>
             <p class="subtle" data-i18n="settingsStorageDesc"></p>
           </div>
-          <div id="settings-storage-feedback" class="settings-feedback" role="status" hidden></div>
           <details open class="settings-group">
             <summary data-i18n="settingsStorageGroup"></summary>
             <div class="settings-form-grid">
@@ -946,6 +942,7 @@
               </div>
               <p id="setting-ffmpeg-status" class="subtle"></p>
             </div>
+            <div id="settings-storage-feedback" class="settings-feedback" role="status" hidden></div>
             <div class="dialog-actions">
               <button id="settings-storage-save" type="button" class="primary" data-i18n="save"></button>
             </div>
@@ -976,7 +973,7 @@
         <section class="settings-pane" data-settings-pane="about" hidden>
           <div class="settings-pane-head settings-pane-head-row">
             <div>
-              <h3 id="settings-about-version">Apeiform v0.7.3</h3>
+              <h3 id="settings-about-version">Apeiform v0.7.4</h3>
               <p class="subtle" data-i18n="settingsAboutDesc"></p>
             </div>
             <button id="settings-components-refresh" type="button" class="quiet settings-sm-btn" data-i18n="settingsChRefreshAll"></button>
@@ -1000,9 +997,9 @@
     </nav>
     <section id="provider-overview" class="channel-overview">
       <h3 data-i18n="savedChannels"></h3>
+      <div id="provider-list-feedback" class="settings-feedback" role="status" hidden></div>
       <ul id="provider-list" class="channel-list"></ul>
       <p id="provider-empty" class="subtle" data-i18n="noChannels"></p>
-      <p id="provider-list-feedback" class="settings-feedback" role="status" hidden></p>
       <button id="provider-add" type="button" class="primary" data-i18n="addChannel" aria-expanded="false" aria-controls="provider-methods"></button>
       <div id="provider-methods" class="channel-methods" hidden>
         <button type="button" class="secondary" data-channel-method="login" data-i18n="subscriptionChannel"></button>

@@ -191,7 +191,7 @@ export function createCanvasEditor({ surface, gpuLayer, lineLayer, textLayer, te
       : data.kind === 'stage' ? 186
       : data.kind === 'gate' ? 214
       : data.kind === 'keyframe-pair' ? 210
-      : data.kind === 'generator' ? (data.multiViewGen ? 392 : data.generator?.category === 'image' ? 252 : data.generator?.category === 'video' ? 324 : 236)
+      : data.kind === 'generator' ? (data.multiViewGen ? 420 : data.generator?.category === 'image' ? 292 : data.generator?.category === 'video' ? 368 : 296)
       : data.kind === 'text' ? 156 : 164;
     const origin = { x: rounded(point.x - width / 2), y: rounded(point.y - height / 2), width, height };
     let placement = origin;

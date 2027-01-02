@@ -17,6 +17,7 @@ export function defaultAgentTaskData(overrides = {}) {
     instructions: '',
     channelId: '',
     modelId: '',
+    reasoningEffort: '',
     status: 'idle',
     progress: 0,
     summary: null,
@@ -59,6 +60,7 @@ export function normalizeAgentTaskData(data) {
     instructions: typeof merged.instructions === 'string' ? merged.instructions : '',
     channelId: typeof merged.channelId === 'string' ? merged.channelId : '',
     modelId: typeof merged.modelId === 'string' ? merged.modelId : '',
+    reasoningEffort: typeof merged.reasoningEffort === 'string' ? merged.reasoningEffort : '',
     runCount: Math.max(0, Number.isFinite(Number(merged.runCount)) ? Math.round(Number(merged.runCount)) : 0),
     batchItems,
   };
@@ -163,10 +165,9 @@ export function channelNodeAvailability(channel) {
   if (!channel.implemented) return { available: false, reason: '此渠道的接入尚未完成' };
   if (!channel.installed) return { available: false, reason: '本机尚未安装该渠道' };
   if (channel.authState === 'LoggedOut') return { available: false, reason: '渠道尚未登录' };
-  if (channel.authState === 'Unknown') return { available: false, reason: '尚未核验渠道登录状态' };
   if (!channel.supportsMcpInjection) return { available: false, reason: '此渠道暂不支持把任务结果写回画布' };
-  if (!['ready', 'catalog_confirmed'].includes(channel.status)) {
-    return { available: false, reason: channel.warnings?.[0] || '渠道当前不可运行' };
+  if (channel.available === false || (channel.available == null && channel.status !== 'ready')) {
+    return { available: false, reason: channel.unavailableReason || channel.warnings?.[0] || '渠道当前不可用，请先在设置页验证' };
   }
   return { available: true, reason: '' };
 }

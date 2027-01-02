@@ -277,6 +277,7 @@ export function createAgentPane({
   const composerPickers = byId('agent-composer-pickers');
   const channelSelect = byId('agent-composer-channel');
   const modelSelect = byId('agent-composer-model');
+  const effortSelect = byId('agent-composer-effort');
   const permModeSelect = byId('agent-perm-mode-select');
   const messagesEl = byId('agent-messages');
   const permSlot = byId('agent-perm-slot');
@@ -298,6 +299,7 @@ export function createAgentPane({
   let channelsLoaded = false;
   let selectedChannelId = '';
   let selectedModelId = '';
+  let selectedReasoningEffort = '';
   let pendingPermissionMode = 'ask';
   let sessions = [];
   let activeSessionId = null;
@@ -468,18 +470,11 @@ export function createAgentPane({
     }
   }
 
-  function channelStatusText(status) {
-    switch (status) {
-      case 'ready': return text('agentStatusReady');
-      case 'catalog_confirmed': return text('settingsChStatusCatalogConfirmed');
-      case 'not_running': return text('settingsChStatusNotRunning');
-      case 'dependency_missing': return text('settingsChStatusDepMissing');
-      case 'logged_out': return text('agentStatusLoggedOut');
-      case 'auth_unknown': return text('agentStatusAuthUnknown');
-      case 'not_implemented': return text('agentStatusNotImplemented');
-      case 'not_installed': return text('agentStatusNotInstalled');
-      default: return text('agentStatusUnknown');
+  function channelStatusText(ch) {
+    if (typeof ch === 'object' && ch !== null) {
+      return ch.available ? text('settingsChStatusAvailable') : text('settingsChStatusUnavailable');
     }
+    return ch === 'ready' ? text('settingsChStatusAvailable') : text('settingsChStatusUnavailable');
   }
 
   function getPermissionModeSupport() {
@@ -644,19 +639,22 @@ export function createAgentPane({
     const streaming = isCurrentSessionStreaming() || sending;
     channelSelect.disabled = streaming;
     for (const ch of enabled) {
-      const suffix = ch.status !== 'ready' ? ` · ${channelStatusText(ch.status)}` : '';
+      const suffix = !ch.available ? ` · ${channelStatusText(ch)}` : '';
       const opt = new Option(`${ch.displayName}${suffix}`, ch.id);
       if (ch.id === selectedChannelId) opt.selected = true;
       channelSelect.append(opt);
     }
 
-    // Compact warning banner only when the currently chosen enabled channel has an issue (e.g. T3 stopped / logged out).
+    // Compact warning banner only when the currently chosen enabled channel is unavailable.
     const active = getSelectedChannel();
     channelBanner.replaceChildren();
-    if (active && active.status !== 'ready' && active.warnings?.length) {
+    const bannerReasons = active && !active.available
+      ? [active.unavailableReason, ...(active.warnings ?? [])].filter(Boolean)
+      : [];
+    if (bannerReasons.length) {
       channelBanner.hidden = false;
       channelBanner.dataset.tone = active.status === 'not_installed' ? 'error' : 'warning';
-      channelBanner.append(element('span', 'agent-banner-text', active.warnings.join(' · ')));
+      channelBanner.append(element('span', 'agent-banner-text', [...new Set(bannerReasons)].join(' · ')));
       const cfgBtn = element('button', 'quiet agent-mini-btn', text('agentGoToSettingsBtn'));
       cfgBtn.type = 'button';
       cfgBtn.addEventListener('click', () => onOpenAgentSettings?.());
@@ -669,44 +667,76 @@ export function createAgentPane({
     renderPermissionModeControls();
   }
 
+  function renderEffortControls() {
+    if (!effortSelect) return;
+    const active = getSelectedChannel();
+    const streaming = isCurrentSessionStreaming() || sending;
+    const modelObj = (active?.models ?? []).find((m) => m.modelId === selectedModelId) ?? null;
+    const efforts = active?.modelParamCapabilities?.supportsReasoningEffort && Array.isArray(modelObj?.reasoningEfforts)
+      ? modelObj.reasoningEfforts
+      : [];
+    if (!efforts.length) {
+      effortSelect.hidden = true;
+      effortSelect.replaceChildren();
+      selectedReasoningEffort = '';
+      return;
+    }
+    effortSelect.hidden = false;
+    effortSelect.replaceChildren();
+    if (!efforts.includes(selectedReasoningEffort)) {
+      selectedReasoningEffort = efforts.includes(modelObj?.defaultReasoningEffort) ? modelObj.defaultReasoningEffort : efforts[0];
+    }
+    for (const tier of efforts) {
+      const opt = new Option(`${text('agentReasoningEffortLabel')}: ${tier}`, tier);
+      if (tier === selectedReasoningEffort) opt.selected = true;
+      effortSelect.append(opt);
+    }
+    effortSelect.disabled = streaming;
+  }
+
   function renderModelControls() {
     const active = getSelectedChannel();
     const streaming = isCurrentSessionStreaming() || sending;
     if (!active || !active.implemented || !active.installed) {
       modelSelect.replaceChildren(new Option(text('agentModelsUnsupported'), ''));
       modelSelect.disabled = true;
+      renderEffortControls();
       return;
     }
 
     const list = active.models ?? [];
     const usableList = list.filter(isModelSelectable);
-    if (list.length > 0) {
+    if (usableList.length > 0) {
       modelSelect.replaceChildren();
-      for (const m of list) {
+      for (const m of usableList) {
         const label = m.displayName || m.modelId;
-        const opt = new Option(label, m.modelId);
-        if (!isModelSelectable(m)) opt.disabled = true;
-        modelSelect.append(opt);
+        modelSelect.append(new Option(label, m.modelId));
       }
-      if (usableList.length > 0) {
-        const fallback = (usableList.some((m) => m.modelId === active.defaultModelId) ? active.defaultModelId : null)
-          || usableList.find((m) => m.verified !== false && m.isDefault)?.modelId
-          || usableList.find((m) => m.verified !== false)?.modelId
-          || usableList[0].modelId;
-        const wanted = selectedModelId || fallback;
-        const chosen = usableList.some((m) => m.modelId === wanted) ? wanted : fallback;
-        selectedModelId = chosen;
-        modelSelect.value = chosen;
-        modelSelect.disabled = streaming;
-      } else {
-        selectedModelId = '';
-        modelSelect.disabled = true;
-      }
+      const fallback = (usableList.some((m) => m.modelId === active.defaultModelId) ? active.defaultModelId : null)
+        || usableList.find((m) => m.verified !== false && m.isDefault)?.modelId
+        || usableList.find((m) => m.verified !== false)?.modelId
+        || usableList[0].modelId;
+      const wanted = selectedModelId || fallback;
+      const chosen = usableList.some((m) => m.modelId === wanted) ? wanted : fallback;
+      selectedModelId = chosen;
+      modelSelect.value = chosen;
+      modelSelect.disabled = streaming;
     } else {
       selectedModelId = '';
       modelSelect.replaceChildren(new Option(text('agentModelsUnavailable'), ''));
       modelSelect.disabled = true;
+      if (channelBanner.hidden) {
+        channelBanner.replaceChildren();
+        channelBanner.hidden = false;
+        channelBanner.dataset.tone = 'warning';
+        channelBanner.append(element('span', 'agent-banner-text', text('agentModelsEmptyGoSettings')));
+        const cfgBtn = element('button', 'quiet agent-mini-btn', text('agentGoToSettingsBtn'));
+        cfgBtn.type = 'button';
+        cfgBtn.addEventListener('click', () => onOpenAgentSettings?.());
+        channelBanner.append(cfgBtn);
+      }
     }
+    renderEffortControls();
   }
 
   // ---- Sessions (SQLite Project-Bound) ----
@@ -795,14 +825,14 @@ export function createAgentPane({
   }
 
   function isModelSelectable(m) {
-    return Boolean(m) && (m.verified !== false || m.userConfirmed === true);
+    return Boolean(m) && m.lastVerifiedOk !== false
+      && (m.verified !== false || m.lastVerifiedOk === true || m.userConfirmed === true || m.isUserAdded === true);
   }
 
   function isChannelRunnable(ch) {
     if (!ch || !ch.added || !ch.enabled || !ch.implemented || !ch.installed) return false;
     if (!ch.hostRunning || !ch.dependencyReady) return false;
-    const isT3Family = ch.kind === 'T3CodeCli' || ch.kind === 'AntigravityViaT3';
-    const statusOk = ch.status === 'ready' || (isT3Family && ch.status === 'catalog_confirmed');
+    const statusOk = Boolean(ch.available) || ch.status === 'ready';
     if (!statusOk) return false;
     const needsUsableModel = ['T3CodeCli', 'AntigravityViaT3', 'DshHeadless', 'CodexAppServer'].includes(ch.kind);
     if (needsUsableModel) {
@@ -992,6 +1022,7 @@ export function createAgentPane({
         modelOverride,
         attachedContextJson,
         waitForCompletion: false,
+        reasoningEffort: options.reasoningEffort ?? (selectedReasoningEffort || null),
       });
 
       lastUserPromptBySession.set(session.sessionId, promptText);
@@ -2101,8 +2132,6 @@ export function createAgentPane({
       composerNote.textContent = ch.warnings?.[0] || text('agentCannotRunChannel');
     } else if (isRunning && !supportsCancel) {
       composerNote.textContent = text('agentCancelUnsupportedHint');
-    } else if (ch?.status === 'catalog_confirmed') {
-      composerNote.textContent = text('agentCatalogConfirmedHint');
     } else if (modeHint) {
       composerNote.textContent = modeHint;
     } else {
@@ -2163,7 +2192,12 @@ export function createAgentPane({
   permModeSelect.addEventListener('change', () => void changePermissionMode(permModeSelect.value));
   modelSelect.addEventListener('change', () => {
     selectedModelId = modelSelect.value || '';
+    selectedReasoningEffort = '';
+    renderEffortControls();
     void persistChannelOrModelSwitch();
+  });
+  effortSelect?.addEventListener('change', () => {
+    selectedReasoningEffort = effortSelect.value || '';
   });
   sessionSelect.addEventListener('change', () => {
     if (sessionSelect.value) void selectSession(sessionSelect.value);
@@ -2209,7 +2243,7 @@ export function createAgentPane({
     if (!open) setOpen(true);
   }
 
-  async function runNodeTask({ channelId, modelId = '', prompt, title = '' }) {
+  async function runNodeTask({ channelId, modelId = '', reasoningEffort = '', prompt, title = '' }) {
     const project = getProject();
     const channel = channels.find((item) => item.id === channelId);
     if (!project?.manifestPath || !channel || !isChannelRunnable(channel) || !channel.supportsMcpInjection) return null;
@@ -2232,7 +2266,7 @@ export function createAgentPane({
       renderPermissions();
       renderComposerState();
       setOpen(true);
-      return await sendPrompt(prompt, { channelId, modelId: resolvedModelId });
+      return await sendPrompt(prompt, { channelId, modelId: resolvedModelId, reasoningEffort: reasoningEffort || null });
     } catch (err) {
       showNotice?.(redactLocalText(err?.message || text('genericError')), 'error');
       return null;

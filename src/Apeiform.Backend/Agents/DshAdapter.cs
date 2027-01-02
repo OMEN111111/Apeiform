@@ -21,8 +21,8 @@ internal sealed record DshConfigSnapshot(
 /// </summary>
 public sealed partial class DshAdapter : IAgentAdapter
 {
-    public const string FallbackDefaultProvider = "magpie";
-    public const string FallbackDefaultModel = "group/glm-5.3-flash";
+    public const string FallbackDefaultProvider = "default";
+    public const string FallbackDefaultModel = "";
     internal static readonly TimeSpan ConfigProbeTimeout = TimeSpan.FromSeconds(8);
     internal static readonly TimeSpan TurnHardTimeout = TimeSpan.FromMinutes(5);
 
@@ -137,6 +137,8 @@ public sealed partial class DshAdapter : IAgentAdapter
         string defaultModel = config?.DefaultModel ?? FallbackDefaultModel;
         string effectiveModel = string.IsNullOrWhiteSpace(modelId) ? defaultModel : modelId.Trim();
 
+        if (string.IsNullOrWhiteSpace(effectiveModel))
+            throw new BackendException("invalid-payload", "未指定 DSH 模型，请先在设置中检测或手动添加模型。");
         if (!SafeModelSlugPattern().IsMatch(effectiveModel))
             throw new BackendException("invalid-payload", "DSH 模型标识包含不受支持的字符。");
         if (!SafeProviderSlugPattern().IsMatch(providerName))
@@ -187,6 +189,7 @@ public sealed partial class DshAdapter : IAgentAdapter
         int modelsIndent = -1;
         string? pendingId = null;
         string? pendingName = null;
+        int? pendingContext = null;
 
         void FlushPendingModel()
         {
@@ -196,10 +199,13 @@ public sealed partial class DshAdapter : IAgentAdapter
                     ModelId: pendingId,
                     DisplayName: string.IsNullOrWhiteSpace(pendingName) ? pendingId : pendingName,
                     ProviderLabel: "DSH",
-                    IsDefault: string.Equals(pendingId, defaultModel, StringComparison.OrdinalIgnoreCase)));
+                    IsDefault: string.Equals(pendingId, defaultModel, StringComparison.OrdinalIgnoreCase),
+                    ContextWindow: pendingContext,
+                    InputTypes: ["text"]));
             }
             pendingId = null;
             pendingName = null;
+            pendingContext = null;
         }
 
         foreach (string rawLine in yaml.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
@@ -274,6 +280,12 @@ public sealed partial class DshAdapter : IAgentAdapter
                     else if (trimmed.StartsWith("name:", StringComparison.Ordinal))
                     {
                         pendingName = StripQuotes(trimmed["name:".Length..].Trim());
+                    }
+                    else if (trimmed.StartsWith("contextWindow:", StringComparison.Ordinal))
+                    {
+                        string val = StripQuotes(trimmed["contextWindow:".Length..].Trim());
+                        if (int.TryParse(val, out int cw) && cw >= 1024)
+                            pendingContext = cw;
                     }
                 }
             }

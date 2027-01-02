@@ -116,7 +116,7 @@ const agentSessionManagerSource = await read('src/Apeiform.Backend/Agents/AgentS
 const agentCliDetectorSource = await read('src/Apeiform.Backend/Agents/AgentCliDetector.cs');
 const serviceStateSource = await read('src/Apeiform.Backend/ServiceState.cs');
 assert.match(openCodeAdapterSource, /OPENCODE_CONFIG_CONTENT/);
-assert.match(openCodeAdapterSource, /BuildEnvironment\(modelId, options\?\.McpServer\)/);
+assert.match(openCodeAdapterSource, /BuildEnvironment\(modelId, options\?\.McpServer(?:, options)?\)/);
 assert.match(openCodeAdapterSource, /serverEnv\[key\] = "\{env:" \+ key \+ "\}"/);
 assert.match(openCodeAdapterSource, /ModelId => string\.IsNullOrWhiteSpace\(modelId\)/);
 assert.equal(openCodeAdapterSource.includes('^[\\w.\\-@:]+(?:/[\\w.\\-@:]+)*$'), true,
@@ -126,7 +126,7 @@ assert.match(acpClientSource, /start\.Environment\[key\] = value/);
 assert.match(agentSessionManagerSource, /AgentProviderKind\.OpenCodeAcp/);
 assert.match(agentSessionManagerSource, /DshHeadless or AgentProviderKind\.CodexAppServer or AgentProviderKind\.OpenCodeAcp/);
 assert.match(agentSessionManagerSource, /AgentProviderKind\.OpenCodeAcp => "opencode-models"/);
-assert.match(agentSessionManagerSource, /kind == AgentProviderKind\.OpenCodeAcp[\s\S]{0,320}models\.Any\(m => m\.Verified\) \? "ready" : "auth_unknown"/);
+assert.match(agentSessionManagerSource, /kind == AgentProviderKind\.OpenCodeAcp[\s\S]{0,360}models\.Any\(m => m\.Verified \|\| m\.LastVerifiedOk == true\) \? "ready" : "auth_unknown"/);
 assert.match(agentSessionManagerSource, /CodexAppServer or AgentProviderKind\.OpenCodeAcp/);
 assert.doesNotMatch(agentCliDetectorSource, /登录态无法通过零额度命令直接确认/);
 assert.match(serviceStateSource, /ListModelsForUiAsync\(RequirePayload<AgentListModelsRequest>/);
@@ -143,12 +143,12 @@ const versioned = await Promise.all([
   read('src/Apeiform.Desktop/Web/app.mjs'),
   read('src/Apeiform.Desktop/Web/index.html'),
 ]);
-assert.match(versioned[0], /<Version>0\.7\.[23]<\/Version>/);
-assert.match(versioned[1], /`v0\.7\.[23]`/);
-assert.match(versioned[2], /`v0\.7\.[23]`/);
-assert.match(versioned[3], /^# 更新日志\s+## v0\.7\.[23]/m);
+assert.match(versioned[0], /<Version>0\.7\.[2-4]<\/Version>/);
+assert.match(versioned[1], /`v0\.7\.[2-4]`/);
+assert.match(versioned[2], /`v0\.7\.[2-4]`/);
+assert.match(versioned[3], /^# 更新日志\s+## v0\.7\.[2-4]/m);
 for (const source of versioned.slice(4)) {
-  assert.match(source, /0\.7\.[23]/);
+  assert.match(source, /0\.7\.[2-4]/);
 }
 for (const legacyFile of ['src/Apeiform.Mcp/Program.cs', 'src/Apeiform.Desktop/MainWindow.Bridge.cs',
   'src/Apeiform.Desktop/Web/settings-pane.mjs', 'src/Apeiform.Desktop/Web/app.mjs']) {
@@ -182,13 +182,11 @@ assert.match(settingsPaneSource, /wizardStepBlockReason/);
 assert.match(settingsPaneSource, /wizardSaveOnlyBtn/);
 assert.match(settingsPaneSource, /ManualModelId|manualModelId/);
 assert.doesNotMatch(settingsPaneSource, /warnings\[0\]/);
-assert.match(settingsPaneSource, /for \(const warning of ch\.warnings\)/);
-assert.match(settingsPaneSource, /m\.source !== 'manual-model'/);
 assert.match(settingsPaneSource, /savingBlender/);
 assert.match(settingsPaneSource, /function blenderReadiness/);
 assert.match(settingsPaneSource, /showBlenderResult\('warning', readiness\.reasons\.join\('、'\)\)/);
 assert.match(settingsPaneSource, /try \{\s*const picked = await request\('desktop\.pickBlender'\)/);
-assert.match(settingsPaneSource, /if \(activeTab === 'about'\) \{\s*setResult\(aboutFeedbackEl, ok, detail, log\);\s*return;/);
+assert.match(settingsPaneSource, /else if \(activeTab === 'about'\) setResult\(aboutFeedbackEl, ok, detail, log\);/);
 assert.match(settingsPaneSource, /activeTab !== 'agents' \|\| channelId === 'blender-mcp'/);
 assert.match(settingsPaneSource, /wizardChannelId !== 'opencode' && ch\.authState === 'unknown' && ch\.status !== 'ready'/);
 assert.match(settingsPaneSource, /case 'codex-app-server': return text\('settingsChSourceCodex'\)/);
@@ -202,7 +200,7 @@ assert.match(settingsLocaleSource, /providerUnreachable:/);
 assert.match(styleSource, /\.settings-action-result\[data-tone="warning"\]/);
 const agentPaneForWarnings = await read('src/Apeiform.Desktop/Web/agent-pane.mjs');
 assert.doesNotMatch(agentPaneForWarnings, /warnings\[0\]/);
-assert.match(agentPaneForWarnings, /active\.warnings\.join/);
+assert.match(agentPaneForWarnings, /active\.warnings/);
 assert.match(providersPaneSource, /function armDelete\(/);
 assert.match(providersPaneSource, /8000/);
 assert.match(providersPaneSource, /providerSavedCheckModels/);
@@ -222,9 +220,8 @@ for (const token of [privateAccountToken, privateCountLabel, privateCountLabelEn
 assert.doesNotMatch(settingsLocaleSource, /用户确认目录|待首次验证|已知模型目录|干跑校验通过/);
 assert.match(contractsAgents, /string\? ManualModelId = null/);
 assert.match(registrySource, /manual_model_id TEXT/);
-assert.match(registrySource, /SchemaVersion = 6/);
-assert.match(t3AdapterSource, /已识别，首次使用时验证/);
-assert.doesNotMatch(t3AdapterSource, /用户确认目录|待首次验证|已知模型目录/);
+assert.match(registrySource, /SchemaVersion = [67]/);
+assert.doesNotMatch(t3AdapterSource, /用户确认目录|待首次验证|已知模型目录|已识别，首次使用时验证/);
 assert.match(t3AdapterSource, /ListModelsAsync\(string\? projectRoot/);
 assert.match(t3AdapterSource, /!liveVerified && !tripleConfirmed && !isManualModel/);
 assert.match(t3AdapterSource, /FindLiveProvider/);

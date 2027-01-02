@@ -158,7 +158,7 @@ public static class Program
                     !string.IsNullOrWhiteSpace(pv.GetString())
                     ? pv.GetString()!
                     : "2024-11-05";
-                string version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.7.3";
+                string version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.7.4";
                 return (new
                 {
                     protocolVersion = requestedVersion,

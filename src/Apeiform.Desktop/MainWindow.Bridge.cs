@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
                     settings = preferences.Value,
                     initialProject = activeManifest ?? launch.ManifestPath,
                     maximized = WindowState == FormWindowState.Maximized,
-                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.3",
+                    appVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.7.4",
                     dataDirectory = launch.DataDirectory,
                 };
             case "desktop.windowAction":
@@ -299,6 +299,16 @@ internal sealed partial class MainWindow
                 var probeReq = Payload<AgentChannelProbeRequest>(call);
                 return await BackendCall<AgentChannelProbeResult>(call.Method, probeReq with { ProjectPath = probeReq.ProjectPath ?? activeManifest });
             }
+            case "agents.channels.verify":
+            {
+                var verifyReq = Payload<AgentChannelVerifyRequest>(call);
+                return await BackendCall<AgentChannelVerifyResult>(call.Method, verifyReq with { ProjectPath = verifyReq.ProjectPath ?? activeManifest });
+            }
+            case "agents.channels.models.save":
+            {
+                var modelsSaveReq = Payload<AgentChannelModelsUpdateRequest>(call);
+                return await BackendCall<AgentChannelRecord>(call.Method, modelsSaveReq with { ProjectPath = modelsSaveReq.ProjectPath ?? activeManifest });
+            }
             case "agents.channels.save":
                 {
                     AgentChannelSaveRequest saveReq = Payload<AgentChannelSaveRequest>(call);
@@ -324,7 +334,7 @@ internal sealed partial class MainWindow
 
                 string actionLabel = plan.Revoke
                     ? NativeText("撤销目录模型确认", "Revoke catalog model confirmation")
-                    : NativeText("确认启用参考目录模型（仅限当前账号冷启动）", "Confirm reference catalog models (account-scoped cold start)");
+                    : NativeText("确认启用参考目录模型（仅对当前账号生效）", "Confirm reference catalog models (current account only)");
                 string accountScope = string.IsNullOrWhiteSpace(plan.AccountId)
                     ? NativeText("当前实时已登录账号", "Live authenticated account(s)")
                     : plan.AccountId;

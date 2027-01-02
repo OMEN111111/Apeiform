@@ -135,7 +135,7 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
             _acpOptions,
             onEvent,
             onPermission,
-            BuildEnvironment(modelId, options?.McpServer));
+            BuildEnvironment(modelId, options?.McpServer, options));
         try
         {
             client.Start();
@@ -150,10 +150,10 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
         }
     }
 
-    private static IReadOnlyDictionary<string, string>? BuildEnvironment(string? modelId, McpLaunchBinding? mcp)
+    private static IReadOnlyDictionary<string, string>? BuildEnvironment(string? modelId, McpLaunchBinding? mcp, AgentSessionOpenOptions? options = null)
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
-        string? configContent = BuildConfigContent(modelId, mcp);
+        string? configContent = BuildConfigContent(modelId, mcp, options);
         if (configContent is not null)
             environment["OPENCODE_CONFIG_CONTENT"] = configContent;
         if (mcp is not null)
@@ -164,7 +164,7 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
         return environment.Count == 0 ? null : environment;
     }
 
-    private static string? BuildConfigContent(string? modelId, McpLaunchBinding? mcp)
+    private static string? BuildConfigContent(string? modelId, McpLaunchBinding? mcp, AgentSessionOpenOptions? options = null)
     {
         if (string.IsNullOrWhiteSpace(modelId) && mcp is null)
             return null;
@@ -185,7 +185,52 @@ public sealed partial class OpenCodeAdapter : IAgentAdapter
         }
 
         if (!string.IsNullOrWhiteSpace(modelId))
-            root["model"] = modelId.Trim();
+        {
+            string trimmedModel = modelId.Trim();
+            root["model"] = trimmedModel;
+
+            int slash = trimmedModel.IndexOf('/');
+            bool hasModelOverrides = options is not null && (
+                options.ContextWindow.HasValue ||
+                options.MaxOutputTokens.HasValue ||
+                options.InputTypes is { Length: > 0 } ||
+                !string.IsNullOrWhiteSpace(options.ReasoningEffort));
+            if (slash > 0 && slash + 1 < trimmedModel.Length && hasModelOverrides)
+            {
+                string provKey = trimmedModel[..slash];
+                string modelKey = trimmedModel[(slash + 1)..];
+                JsonObject providers = root["provider"] as JsonObject ?? new JsonObject();
+                root["provider"] = providers;
+                JsonObject provObj = providers[provKey] as JsonObject ?? new JsonObject();
+                providers[provKey] = provObj;
+                JsonObject modelsObj = provObj["models"] as JsonObject ?? new JsonObject();
+                provObj["models"] = modelsObj;
+                JsonObject modelObj = modelsObj[modelKey] as JsonObject ?? new JsonObject();
+                modelsObj[modelKey] = modelObj;
+
+                if (options!.ContextWindow.HasValue || options.MaxOutputTokens.HasValue)
+                {
+                    JsonObject limitObj = modelObj["limit"] as JsonObject ?? new JsonObject();
+                    if (options.ContextWindow.HasValue) limitObj["context"] = options.ContextWindow.Value;
+                    if (options.MaxOutputTokens.HasValue) limitObj["output"] = options.MaxOutputTokens.Value;
+                    modelObj["limit"] = limitObj;
+                }
+                if (options.InputTypes is { Length: > 0 })
+                {
+                    JsonObject modalities = modelObj["modalities"] as JsonObject ?? new JsonObject();
+                    var inputArr = new JsonArray();
+                    foreach (string t in options.InputTypes) inputArr.Add(t);
+                    modalities["input"] = inputArr;
+                    modelObj["modalities"] = modalities;
+                }
+                if (!string.IsNullOrWhiteSpace(options.ReasoningEffort))
+                {
+                    JsonObject modelOpts = modelObj["options"] as JsonObject ?? new JsonObject();
+                    modelOpts["reasoningEffort"] = options.ReasoningEffort.Trim().ToLowerInvariant();
+                    modelObj["options"] = modelOpts;
+                }
+            }
+        }
 
         if (mcp is not null)
         {

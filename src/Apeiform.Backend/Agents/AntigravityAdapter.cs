@@ -120,8 +120,8 @@ public sealed class AntigravityAdapter : IAgentAdapter
         AgentModelInfo[] models = t3.ModelsByAccount.TryGetValue(chosenAccount, out AgentModelInfo[]? list)
             ? list
             : [];
-        string? warning = !models.Any(m => m.Verified || m.UserConfirmed)
-            ? "该 Antigravity 账号在当前项目无实时观测到的模型记录；未确认的参考目录项禁止发送，可在设置页显式确认启用。"
+        string? warning = !models.Any(m => m.Verified)
+            ? "未读取到已验证模型，请展开渠道点击「验证」测试模型可用性。"
             : null;
         return new AgentModelListResult(ProviderId, models, warning);
     }

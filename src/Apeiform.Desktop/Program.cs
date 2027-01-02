@@ -11,6 +11,33 @@ internal static class Program
         {
             var launch = LaunchOptions.Parse(args);
             Directory.CreateDirectory(launch.DataDirectory);
+            if (!launch.ExplicitDataDirectory)
+            {
+                LegacyDataMigrator.TryMigrateMissingData(launch.DataDirectory, launch.FallbackLegacyDataDirectory);
+                if (LegacyDataMigrator.HasUnmigratedLegacyData(launch.DataDirectory, launch.FallbackLegacyDataDirectory))
+                {
+                    if (launch.Service)
+                    {
+                        Console.Error.WriteLine("Apeiform service: legacy data migration failed; refusing to start with an empty data directory.");
+                        return 1;
+                    }
+                    DialogResult choice = MessageBox.Show(
+                        $"检测到旧数据目录（{launch.FallbackLegacyDataDirectory}）中存在已有渠道或配置数据，但未能自动迁移到当前目录（{launch.DataDirectory}）。\n\n为避免进入空目录导致数据看似丢失，请选择：\n• 点击「是」直接回退并使用旧数据目录启动\n• 点击「否」退出程序，以便先修复目录权限或移除 portable.txt",
+                        "Apeiform 数据迁移未完成",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button1);
+                    if (choice == DialogResult.Yes && !string.IsNullOrWhiteSpace(launch.FallbackLegacyDataDirectory))
+                    {
+                        launch = launch with { DataDirectory = launch.FallbackLegacyDataDirectory };
+                        Directory.CreateDirectory(launch.DataDirectory);
+                    }
+                    else
+                    {
+                        return 1;
+                    }
+                }
+            }
             if (launch.Service)
             {
                 byte[]? uiAuthKey = launch.UiAuthStdin ? ReadUiAuthKeyFromStdin() : null;
@@ -53,7 +80,13 @@ internal static class Program
     }
 }
 
-internal sealed record LaunchOptions(string DataDirectory, string? ManifestPath, bool Service, bool UiAuthStdin = false)
+internal sealed record LaunchOptions(
+    string DataDirectory,
+    string? ManifestPath,
+    bool Service,
+    bool UiAuthStdin = false,
+    bool ExplicitDataDirectory = false,
+    string? FallbackLegacyDataDirectory = null)
 {
     public static LaunchOptions Parse(string[] args)
     {
@@ -90,9 +123,17 @@ internal sealed record LaunchOptions(string DataDirectory, string? ManifestPath,
         if (uiAuthStdin && !service)
             throw new ArgumentException("--ui-auth-stdin is only valid with --service.");
 
-        var defaultDirectory = File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.txt"))
-            ? Path.Combine(AppContext.BaseDirectory, "UserData")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Apeiform");
-        return new LaunchOptions(Path.GetFullPath(data ?? defaultDirectory), project, service, uiAuthStdin);
+        string portableDirectory = Path.Combine(AppContext.BaseDirectory, "UserData");
+        string localAppDataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Apeiform");
+        bool isPortable = File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.txt"));
+        string defaultDirectory = isPortable ? portableDirectory : localAppDataDirectory;
+        string? fallbackLegacy = data is null ? (isPortable ? localAppDataDirectory : portableDirectory) : null;
+        return new LaunchOptions(
+            Path.GetFullPath(data ?? defaultDirectory),
+            project,
+            service,
+            uiAuthStdin,
+            ExplicitDataDirectory: data is not null,
+            FallbackLegacyDataDirectory: fallbackLegacy is null ? null : Path.GetFullPath(fallbackLegacy));
     }
 }

@@ -1,16 +1,155 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Apeiform.Contracts;
 
 namespace Apeiform.Backend;
 
-internal sealed class ProviderRegistry(string dataDirectory)
+public sealed class ProviderRegistry(string dataDirectory)
 {
+    private static readonly JsonSerializerOptions StorageReadJson = new(JsonSerializerDefaults.Web)
+    {
+        NumberHandling = JsonNumberHandling.Strict,
+        AllowDuplicateProperties = false,
+        PropertyNameCaseInsensitive = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip,
+        MaxDepth = 32,
+    };
+
     private readonly string directory = Path.Combine(dataDirectory, "providers");
     private string FilePath => Path.Combine(directory, "accounts.json");
+    private string BackupFilePath => Path.Combine(directory, "accounts.json.bak");
 
-    internal ProviderProfile[] List() => Read().Select(entry => Normalize(entry).Profile).ToArray();
+    /// <summary>
+    /// Returns true if <paramref name="dataDirectory"/> contains a readable, non-empty provider accounts file.
+    /// </summary>
+    public static bool HasValidAccountsFile(string dataDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(dataDirectory))
+            return false;
+        string dir = Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)), "providers");
+        string path = Path.Combine(dir, "accounts.json");
+        return TryReadValidAccountsFile(path, out ProviderAccount[] parsed) && parsed.Length > 0;
+    }
+
+    private static bool TryReadValidAccountsFile(string path, out ProviderAccount[] accounts)
+    {
+        accounts = [];
+        try
+        {
+            if (!File.Exists(path)) return false;
+            CheckLocal(path);
+            var info = new FileInfo(path);
+            if (info.Length is <= 2 or > 8 * 1024 * 1024) return false;
+            using var src = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            ProviderAccount[]? parsed = JsonSerializer.Deserialize<ProviderAccount[]>(src, StorageReadJson);
+            if (parsed is null) return false;
+            accounts = parsed.Where(item => item is not null && item.Profile is not null).ToArray();
+            return accounts.Length > 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Losslessly migrates provider accounts (and queue key) from a legacy data directory (e.g. LocalAppData
+    /// when upgrading an installed build with a portable package, or vice versa) when the active directory
+    /// has no accounts.json yet or only an empty array (<c>[]</c>). Never overwrites existing accounts and
+    /// never modifies the source directory.
+    /// </summary>
+    public static bool TryMigrateLegacyProviders(string targetDataDirectory, string? legacyDataDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(targetDataDirectory) || string.IsNullOrWhiteSpace(legacyDataDirectory))
+            return false;
+
+        string targetRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDataDirectory));
+        string legacyRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(legacyDataDirectory));
+        if (string.Equals(targetRoot, legacyRoot, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string targetDir = Path.Combine(targetRoot, "providers");
+        string legacyDir = Path.Combine(legacyRoot, "providers");
+        string targetAccounts = Path.Combine(targetDir, "accounts.json");
+        string legacyAccounts = Path.Combine(legacyDir, "accounts.json");
+        if (!File.Exists(legacyAccounts))
+            return false;
+        if (TryReadValidAccountsFile(targetAccounts, out _))
+            return false;
+
+        // If target exists and is non-empty but corrupt/unreadable, refuse to clobber it silently;
+        // only replace when missing or explicitly empty JSON array ([]).
+        bool replaceEmptyTarget = false;
+        if (File.Exists(targetAccounts))
+        {
+            try
+            {
+                CheckLocal(targetAccounts);
+                string raw = File.ReadAllText(targetAccounts).Trim();
+                if (raw.Length == 0 || raw == "[]")
+                    replaceEmptyTarget = true;
+                else
+                    return false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            CheckLocal(legacyDir);
+            CheckLocal(legacyAccounts);
+            if (!TryReadValidAccountsFile(legacyAccounts, out _))
+                return false;
+
+            Directory.CreateDirectory(targetDir);
+            CheckLocal(targetDir);
+            ApplyOwnerOnlyAcl(targetDir);
+
+            string tempAccounts = Path.Combine(targetDir, $"{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.Copy(legacyAccounts, tempAccounts, overwrite: false);
+                ApplyOwnerOnlyFileAcl(tempAccounts);
+                File.Move(tempAccounts, targetAccounts, overwrite: replaceEmptyTarget);
+                ApplyOwnerOnlyFileAcl(targetAccounts);
+            }
+            finally
+            {
+                if (File.Exists(tempAccounts)) File.Delete(tempAccounts);
+            }
+
+            string legacyKey = Path.Combine(legacyDir, "queue.key");
+            string targetKey = Path.Combine(targetDir, "queue.key");
+            if (File.Exists(legacyKey) && !File.Exists(targetKey))
+            {
+                CheckLocal(legacyKey);
+                string tempKey = Path.Combine(targetDir, $"{Guid.NewGuid():N}.key.tmp");
+                try
+                {
+                    File.Copy(legacyKey, tempKey, overwrite: false);
+                    ApplyOwnerOnlyFileAcl(tempKey);
+                    File.Move(tempKey, targetKey, overwrite: false);
+                    ApplyOwnerOnlyFileAcl(targetKey);
+                }
+                finally
+                {
+                    if (File.Exists(tempKey)) File.Delete(tempKey);
+                }
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    public ProviderProfile[] List() => Read().Select(entry => Normalize(entry).Profile).ToArray();
 
     internal ProviderAccount Require(Guid id)
     {
@@ -146,18 +285,31 @@ internal sealed class ProviderRegistry(string dataDirectory)
     {
         if (!Directory.Exists(directory)) return [];
         CheckLocal(directory);
+        if (TryReadAccountsFile(FilePath, out ProviderAccount[]? accounts))
+            return accounts!;
+        if (File.Exists(BackupFilePath) && TryReadAccountsFile(BackupFilePath, out ProviderAccount[]? backupAccounts))
+            return backupAccounts!;
         if (!File.Exists(FilePath)) return [];
-        CheckLocal(FilePath);
-        using var file = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        throw new BackendException("provider-config-invalid", "Channel settings could not be read.");
+    }
+
+    private static bool TryReadAccountsFile(string path, out ProviderAccount[]? accounts)
+    {
+        accounts = null;
+        if (!File.Exists(path)) return false;
+        CheckLocal(path);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         try
         {
-            if (file.Length > 8 * 1024 * 1024) throw new JsonException();
-            return JsonSerializer.Deserialize<ProviderAccount[]>(file, PipeProtocol.Json)
-                ?? throw new JsonException();
+            if (file.Length > 8 * 1024 * 1024) return false;
+            var parsed = JsonSerializer.Deserialize<ProviderAccount[]>(file, StorageReadJson);
+            if (parsed is null) return false;
+            accounts = parsed.Where(item => item is not null && item.Profile is not null).ToArray();
+            return true;
         }
         catch (JsonException)
         {
-            throw new BackendException("provider-config-invalid", "Channel settings could not be read.");
+            return false;
         }
     }
 
@@ -165,17 +317,17 @@ internal sealed class ProviderRegistry(string dataDirectory)
     {
         Directory.CreateDirectory(directory);
         CheckLocal(directory);
-        if (OperatingSystem.IsWindows())
+        ApplyOwnerOnlyAcl(directory);
+        if (File.Exists(FilePath))
         {
-            using var identity = WindowsIdentity.GetCurrent();
-            var owner = identity.User ?? throw new UnauthorizedAccessException();
-            var access = new DirectorySecurity();
-            access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            access.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-            new DirectoryInfo(directory).SetAccessControl(access);
+            CheckLocal(FilePath);
+            try
+            {
+                File.Copy(FilePath, BackupFilePath, overwrite: true);
+                ApplyOwnerOnlyFileAcl(BackupFilePath);
+            }
+            catch (IOException) { }
         }
-        if (File.Exists(FilePath)) CheckLocal(FilePath);
         string temporary = Path.Combine(directory, $"{Guid.NewGuid():N}.tmp");
         try
         {
@@ -185,9 +337,34 @@ internal sealed class ProviderRegistry(string dataDirectory)
                 if (file.Length > 8 * 1024 * 1024) throw Invalid("The combined channel settings exceed the storage limit.");
                 file.Flush(flushToDisk: true);
             }
+            ApplyOwnerOnlyFileAcl(temporary);
             File.Move(temporary, FilePath, overwrite: true);
+            ApplyOwnerOnlyFileAcl(FilePath);
         }
         finally { File.Delete(temporary); }
+    }
+
+    private static void ApplyOwnerOnlyAcl(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new UnauthorizedAccessException();
+        var access = new DirectorySecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(path).SetAccessControl(access);
+    }
+
+    private static void ApplyOwnerOnlyFileAcl(string filePath)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(filePath)) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new UnauthorizedAccessException();
+        var access = new FileSecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl, AccessControlType.Allow));
+        new FileInfo(filePath).SetAccessControl(access);
     }
 
     private static void CheckLocal(string path)

@@ -12,14 +12,14 @@ public sealed class ClaudeCodeAdapter : IAgentAdapter
 
     public bool IsImplemented => false;
 
-    /// <summary>Claude Code has no ACP; stream-json headless mode is not wired and the account is not subscribed.</summary>
+    /// <summary>Claude Code adapter is not yet implemented in this version.</summary>
     public AgentPermissionModeSupport PermissionModeSupport { get; } = new(
         Plan: false,
         Ask: false,
         AutoSafe: false,
-        AskNote: "Claude Code 渠道尚未实现（本机未订阅，所需本机接口未接入）。",
-        PlanNote: "Claude Code 渠道尚未实现。",
-        AutoSafeNote: "Claude Code 渠道尚未实现。");
+        AskNote: "当前版本暂未接入 Claude Code 渠道。",
+        PlanNote: "当前版本暂未接入 Claude Code 渠道。",
+        AutoSafeNote: "当前版本暂未接入 Claude Code 渠道。");
 
     public async Task<AgentProviderInfo> DetectAsync(CancellationToken ct = default)
     {
@@ -31,7 +31,7 @@ public sealed class ClaudeCodeAdapter : IAgentAdapter
         Task.FromResult(new AgentModelListResult(
             ProviderId,
             [],
-            "Claude Code 渠道尚未接入：本机未订阅，且当前命令行工具不提供所需本机接口。"));
+            "当前版本暂未接入 Claude Code 渠道。"));
 
     public Task<IAgentRuntimeSession> OpenSessionAsync(
         string projectRoot,
@@ -42,5 +42,5 @@ public sealed class ClaudeCodeAdapter : IAgentAdapter
         CancellationToken ct = default) =>
         Task.FromException<IAgentRuntimeSession>(new BackendException(
             "agent-not-implemented",
-            "Claude Code 渠道尚未实现：本机未订阅，且当前命令行工具不提供所需本机接口。"));
+            "当前版本暂未接入 Claude Code 渠道。"));
 }

@@ -144,14 +144,186 @@ public sealed class AgentSessionManager : IAsyncDisposable
             includeModels: true,
             ct).ConfigureAwait(false);
 
-        bool reachable = record.Status is "ready" or "catalog_confirmed";
-        string message = record.Warnings.FirstOrDefault()
-            ?? (record.Status == "ready"
-                ? $"{record.DisplayName} 检测通过，共读取 {record.Models.Count(m => m.Verified)} 个实时已验证模型。"
-                : record.Status == "catalog_confirmed"
-                    ? $"{record.DisplayName} 已就绪，可使用 {record.Models.Count(m => m.UserConfirmed)} 个模型（首次使用时验证）。"
-                    : $"{record.DisplayName} 当前不可用（{record.Status}）。");
+        bool reachable = record.Available;
+        string message = record.Available
+            ? $"{record.DisplayName} 当前可用，已读取 {record.Models.Length} 个模型。"
+            : $"{record.DisplayName} 不可用：{record.UnavailableReason ?? "请检查渠道配置"}";
         return new AgentChannelProbeResult(record, reachable, message);
+    }
+
+    /// <summary>
+    /// Real availability verification for a channel or a specific model.
+    /// Executes one minimal single-turn request ("Reply with OK only.") in an isolated scratch directory
+    /// with all tool permissions denied (zero workspace mutation), then persists the exact pass/fail result.
+    /// </summary>
+    public async Task<AgentChannelVerifyResult> VerifyChannelAsync(AgentChannelVerifyRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        AgentChannelRegistryStore registry = RequireRegistry();
+        var sw = Stopwatch.StartNew();
+
+        if (!adapter.IsImplemented)
+        {
+            const string reason = "当前版本暂未接入该渠道，无法验证。";
+            registry.RecordVerificationResult(adapter.ProviderId, request.ModelId, ok: false, reason, updateChannelResult: true);
+            AgentChannelProbeResult unimpl = await ProbeChannelAsync(new AgentChannelProbeRequest(adapter.ProviderId, request.AccountId, request.ProjectPath), ct).ConfigureAwait(false);
+            return new AgentChannelVerifyResult(unimpl.Channel, false, request.ModelId, $"{adapter.DisplayName} 不可用：{reason}", sw.ElapsedMilliseconds, "未发送测试消息");
+        }
+
+        AgentChannelProbeResult preProbe = await ProbeChannelAsync(
+            new AgentChannelProbeRequest(adapter.ProviderId, request.AccountId, request.ProjectPath), ct).ConfigureAwait(false);
+        AgentChannelRecord ch = preProbe.Channel;
+
+        string? localFailReason = null;
+        if (!ch.Installed) localFailReason = "本机未安装该渠道组件";
+        else if (!ch.DependencyReady) localFailReason = "请先在设置页添加并启动 T3 Code";
+        else if (!ch.HostRunning) localFailReason = "T3 Code 桌面版服务未启动";
+        else if (ch.AuthState == AgentAuthState.LoggedOut) localFailReason = "尚未登录账号";
+        else if (adapter.Kind == AgentProviderKind.AntigravityViaT3 && string.IsNullOrWhiteSpace(ch.AccountId)) localFailReason = "未选择已登录的 Antigravity 账号";
+
+        string? targetModel = !string.IsNullOrWhiteSpace(request.ModelId)
+            ? request.ModelId.Trim()
+            : (!string.IsNullOrWhiteSpace(ch.DefaultModelId)
+                ? ch.DefaultModelId.Trim()
+                : ch.Models.FirstOrDefault()?.ModelId);
+        bool verifyingChannelDefault = string.IsNullOrWhiteSpace(request.ModelId) ||
+            string.Equals(targetModel, ch.DefaultModelId, StringComparison.OrdinalIgnoreCase);
+
+        if (localFailReason is null && string.IsNullOrWhiteSpace(targetModel))
+            localFailReason = "尚未添加或获取到可用模型，请先添加模型或点击「获取可用模型」";
+
+        if (localFailReason is not null)
+        {
+            registry.RecordVerificationResult(adapter.ProviderId, targetModel, ok: false, localFailReason, updateChannelResult: verifyingChannelDefault);
+            AgentChannelProbeResult failedProbe = await ProbeChannelAsync(new AgentChannelProbeRequest(adapter.ProviderId, request.AccountId, request.ProjectPath), ct).ConfigureAwait(false);
+            return new AgentChannelVerifyResult(failedProbe.Channel, false, targetModel, $"{ch.DisplayName} 不可用：{localFailReason}", sw.ElapsedMilliseconds, "本地预检未通过，未消耗额度");
+        }
+
+        string scratchDir = Path.Combine(_dataDirectory ?? Path.GetTempPath(), "agent-verify-scratch");
+        Directory.CreateDirectory(scratchDir);
+        string verifyPermMode = adapter.PermissionModeSupport.Plan ? AgentPermissionModes.Plan : AgentPermissionModes.Ask;
+        AgentModelConfig? modelCfg = (registry.Get(adapter.ProviderId)?.ModelConfigs ?? [])
+            .FirstOrDefault(m => string.Equals(m.ModelId, targetModel, StringComparison.OrdinalIgnoreCase));
+
+        using var verifyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        verifyCts.CancelAfter(TimeSpan.FromSeconds(30));
+
+        var replyText = new StringBuilder();
+        string? streamError = null;
+        IAgentRuntimeSession? runtime = null;
+        bool ok = false;
+        string? failReason = null;
+        try
+        {
+            runtime = await adapter.OpenSessionAsync(
+                scratchDir,
+                targetModel,
+                evt =>
+                {
+                    if (evt.Kind == AgentEventKind.TextDelta && !string.IsNullOrEmpty(evt.DeltaText))
+                        replyText.Append(evt.DeltaText);
+                    else if (evt.Kind == AgentEventKind.Error && !string.IsNullOrWhiteSpace(evt.ErrorMessage))
+                        streamError ??= evt.ErrorMessage;
+                    return Task.CompletedTask;
+                },
+                (perm, _) => Task.FromResult(new AcpPermissionReply(AgentPermissionDecision.Deny, null)),
+                new AgentSessionOpenOptions(
+                    ExternalSessionId: null,
+                    PermissionMode: verifyPermMode,
+                    AccountId: ch.AccountId,
+                    ConfirmedModels: GetConfirmedModels(adapter.ProviderId),
+                    McpServer: null,
+                    ManualModelId: targetModel,
+                    ReasoningEffort: modelCfg?.DefaultReasoningEffort,
+                    ContextWindow: modelCfg?.ContextWindow,
+                    MaxOutputTokens: modelCfg?.MaxOutputTokens,
+                    InputTypes: modelCfg?.InputTypes,
+                    AllowUnverifiedProbe: true),
+                verifyCts.Token).ConfigureAwait(false);
+
+            string stopReason = await runtime.SendPromptAsync(Guid.NewGuid(), Guid.NewGuid(), "Reply with OK only.", verifyCts.Token).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(streamError))
+            {
+                ok = false;
+                failReason = AgentProcessLauncher.RedactSecrets(streamError);
+            }
+            else if (string.Equals(stopReason, "waiting", StringComparison.OrdinalIgnoreCase))
+            {
+                ok = false;
+                failReason = "远端线程等待桌面端审批，未能自动完成验证";
+            }
+            else if (stopReason.StartsWith("partial:", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(stopReason, "error", StringComparison.OrdinalIgnoreCase))
+            {
+                ok = false;
+                failReason = AgentProcessLauncher.RedactSecrets(stopReason);
+            }
+            else if (string.IsNullOrWhiteSpace(replyText.ToString()))
+            {
+                ok = false;
+                failReason = "模型未返回任何有效回复内容";
+            }
+            else
+            {
+                ok = true;
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            ok = false;
+            failReason = "验证超时（30 秒内未收到模型回复）";
+        }
+        catch (BackendException ex)
+        {
+            ok = false;
+            failReason = AgentProcessLauncher.RedactSecrets(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            failReason = AgentProcessLauncher.RedactSecrets(ex.Message);
+        }
+        finally
+        {
+            if (runtime is not null)
+            {
+                try { await runtime.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception) { }
+            }
+        }
+
+        sw.Stop();
+        registry.RecordVerificationResult(
+            adapter.ProviderId,
+            targetModel,
+            ok,
+            failReason,
+            updateChannelResult: verifyingChannelDefault || ok);
+
+        AgentChannelProbeResult refreshed = await ProbeChannelAsync(
+            new AgentChannelProbeRequest(adapter.ProviderId, request.AccountId, request.ProjectPath), ct).ConfigureAwait(false);
+        string modelLabel = string.IsNullOrWhiteSpace(targetModel) ? string.Empty : $"（{targetModel}）";
+        string message = ok
+            ? $"{ch.DisplayName}{modelLabel} 验证通过，可用（耗时 {sw.ElapsedMilliseconds / 1000.0:0.0}s）"
+            : $"{ch.DisplayName}{modelLabel} 不可用：{failReason ?? "验证未通过"}";
+        string costNote = "已发送 1 条极短测试消息（约数十 tokens）";
+        return new AgentChannelVerifyResult(refreshed.Channel, ok, targetModel, message, sw.ElapsedMilliseconds, costNote);
+    }
+
+    public async Task<AgentChannelRecord> UpdateChannelModelsAsync(AgentChannelModelsUpdateRequest request, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        AgentChannelRegistryStore registry = RequireRegistry();
+        IAgentAdapter adapter = RequireAdapter(request.ChannelId);
+        registry.SaveModelConfigs(
+            adapter.ProviderId,
+            request.Models ?? [],
+            request.DefaultModelId,
+            updateDefaultModel: request.DefaultModelId is not null);
+        AgentChannelProbeResult refreshed = await ProbeChannelAsync(
+            new AgentChannelProbeRequest(adapter.ProviderId, AccountId: null, ProjectPath: request.ProjectPath), ct).ConfigureAwait(false);
+        return refreshed.Channel;
     }
 
     public async Task<AgentChannelRecord> SaveChannelAsync(AgentChannelSaveRequest request, CancellationToken ct = default)
@@ -227,7 +399,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
             return new AgentCatalogConfirmPlan(
                 adapter.ProviderId, null, request.Revoke, Allowed: false, [],
                 Summary: string.Empty, PlanDigestSha256: null,
-                Note: $"渠道 '{adapter.DisplayName}' 不使用参考目录冷启动确认流程。");
+                Note: $"渠道「{adapter.DisplayName}」无需单独确认参考模型。");
         }
 
         AgentChannelRegistryStore registry = RequireRegistry();
@@ -300,7 +472,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 return new AgentCatalogConfirmPlan(
                     adapter.ProviderId, scopeAccountId, Revoke: false, Allowed: false, [],
                     Summary: string.Empty, PlanDigestSha256: null,
-                    Note: "当前账号下没有需要冷启动确认的未验证目录模型（可能已全部实时验证或无登录账号）。");
+                    Note: "当前账号下没有待确认的参考模型。");
             }
         }
 
@@ -308,7 +480,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
         string summary = string.Join(", ", targets.Select(t => $"{t.AccountId}::{t.ModelSlug}"));
         string note = request.Revoke
             ? "撤销后，上述账号绑定目录模型将恢复为未确认状态并禁止发送（不影响其他账号）。"
-            : "仅对上述明确绑定的 (渠道, 账号, 模型) 三元组启用冷启动（状态标为 catalog_confirmed，非实时验证，不跨账号共享）。";
+            : "仅对当前账号下已选模型生效，首次验证通过后变为可用，不跨账号共享。";
 
         // Preview ONLY: strictly 0 tickets minted.
         return new AgentCatalogConfirmPlan(
@@ -594,12 +766,15 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 int existingIndex = Array.FindIndex(models, m => string.Equals(m.ModelId, manualId, StringComparison.OrdinalIgnoreCase));
                 AgentModelInfo manualModel = new(
                     ModelId: manualId,
-                    DisplayName: $"{manualId}（手动）",
-                    Description: "手动填写，首次使用后验证",
+                    DisplayName: manualId,
+                    Description: null,
                     IsDefault: models.Length == 0,
                     Verified: false,
                     Source: "manual-model",
-                    UserConfirmed: true);
+                    UserConfirmed: true,
+                    IsUserAdded: true,
+                    InputTypes: ["text"],
+                    ReasoningEfforts: ["low", "medium", "high"]);
                 if (existingIndex >= 0 && !models[existingIndex].Verified)
                     models[existingIndex] = manualModel;
                 else if (existingIndex < 0)
@@ -608,8 +783,6 @@ public sealed class AgentSessionManager : IAsyncDisposable
             modelsSource = hostRunning ? ComputeT3ModelsSource(models) : null;
             modelsCachedAt = hostRunning ? t3Snap.ProbedAt : null;
             warnings.AddRange(t3Snap.Warnings);
-            if (hostRunning && !models.Any(m => m.Verified) && models.Any(m => m.UserConfirmed))
-                warnings.Add("当前模型会在首次使用成功后完成验证。");
         }
         else if (adapter.Kind == AgentProviderKind.AntigravityViaT3)
         {
@@ -643,8 +816,6 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
             if (!t3Ready)
                 warnings.Add("依赖 T3 Code 渠道：请先在设置页添加并启动 T3 Code 桌面版（端口 3773）。");
-            if (hostRunning && !models.Any(m => m.Verified) && models.Any(m => m.UserConfirmed))
-                warnings.Add("当前模型会在首次使用成功后完成验证。");
             warnings.AddRange(info.Warnings.Where(w => !warnings.Contains(w, StringComparer.Ordinal)));
         }
         else
@@ -677,12 +848,17 @@ public sealed class AgentSessionManager : IAsyncDisposable
             }
         }
 
-        string status = ComputeChannelStatus(adapter.Kind, info, hostRunning, dependencyReady, accounts, models, accountId);
+        AgentModelParamCapabilities paramCaps = ComputeModelParamCapabilities(adapter.Kind);
+        models = MergeModelConfigs(models, stored?.ModelConfigs ?? [], paramCaps);
+
+        string status = ComputeChannelStatus(adapter.Kind, info, hostRunning, dependencyReady, accounts, models, accountId, stored);
+        (bool available, string? unavailableReason) = ComputeAvailability(
+            adapter.Kind, info, hostRunning, dependencyReady, accounts, models, accountId, stored);
         // Honest local installation state only (no remote latest-version check claimed).
         string updateStatus = info.Installed ? "installed" : "missing";
 
-        AgentModelInfo[] verifiedModels = models.Where(m => m.Verified).ToArray();
-        AgentModelInfo[] usableModels = models.Where(m => m.Verified || m.UserConfirmed).ToArray();
+        AgentModelInfo[] verifiedModels = models.Where(m => m.Verified || m.LastVerifiedOk == true).ToArray();
+        AgentModelInfo[] usableModels = models.Where(m => m.Verified || m.LastVerifiedOk == true || m.IsUserAdded).ToArray();
         if (string.IsNullOrWhiteSpace(defaultModelId) && usableModels.Length > 0)
             defaultModelId = usableModels.FirstOrDefault(m => m.IsDefault)?.ModelId ?? usableModels[0].ModelId;
 
@@ -738,7 +914,150 @@ public sealed class AgentSessionManager : IAsyncDisposable
             ModelsCachedAt: modelsCachedAt,
             ConfirmedModels: confirmedList,
             SupportsMcpInjection: info.Capabilities.SupportsMcpInjection,
-            ManualModelId: stored?.ManualModelId);
+            ManualModelId: stored?.ManualModelId,
+            Available: available,
+            UnavailableReason: unavailableReason,
+            LastVerifiedAt: stored?.VerifiedAt,
+            ModelParamCapabilities: paramCaps,
+            SupportsRealVerify: info.Implemented);
+    }
+
+    internal static AgentModelParamCapabilities ComputeModelParamCapabilities(AgentProviderKind kind) => kind switch
+    {
+        AgentProviderKind.CodexAppServer => new AgentModelParamCapabilities(
+            SupportsContextWindow: true, SupportsMaxOutputTokens: false, SupportsImageInput: true, SupportsReasoningEffort: true),
+        AgentProviderKind.OpenCodeAcp => new AgentModelParamCapabilities(
+            SupportsContextWindow: true, SupportsMaxOutputTokens: true, SupportsImageInput: true, SupportsReasoningEffort: true),
+        AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3 => new AgentModelParamCapabilities(
+            SupportsContextWindow: true, SupportsMaxOutputTokens: false, SupportsImageInput: false, SupportsReasoningEffort: true),
+        AgentProviderKind.DshHeadless => new AgentModelParamCapabilities(
+            SupportsContextWindow: true, SupportsMaxOutputTokens: false, SupportsImageInput: false, SupportsReasoningEffort: false),
+        _ => new AgentModelParamCapabilities(
+            SupportsContextWindow: false, SupportsMaxOutputTokens: false, SupportsImageInput: false, SupportsReasoningEffort: false),
+    };
+
+    private static AgentModelInfo[] MergeModelConfigs(
+        AgentModelInfo[] discovered,
+        AgentModelConfig[] storedConfigs,
+        AgentModelParamCapabilities caps)
+    {
+        var configById = storedConfigs.ToDictionary(c => c.ModelId, StringComparer.OrdinalIgnoreCase);
+        var result = new List<AgentModelInfo>(discovered.Length + storedConfigs.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (AgentModelInfo item in discovered)
+        {
+            if (!seen.Add(item.ModelId)) continue;
+            configById.TryGetValue(item.ModelId, out AgentModelConfig? cfg);
+            bool verified = cfg?.LastVerifiedOk ?? item.Verified;
+            string[]? inputTypes = cfg?.InputTypes ?? item.InputTypes ?? (caps.SupportsImageInput ? ["text", "image"] : ["text"]);
+            string[]? efforts = caps.SupportsReasoningEffort
+                ? (cfg?.ReasoningEfforts ?? item.ReasoningEfforts ?? ["low", "medium", "high"])
+                : null;
+            string? defEffort = caps.SupportsReasoningEffort
+                ? (cfg?.DefaultReasoningEffort ?? item.DefaultReasoningEffort ?? efforts?.FirstOrDefault())
+                : null;
+            result.Add(item with
+            {
+                DisplayName = !string.IsNullOrWhiteSpace(cfg?.DisplayName) ? cfg!.DisplayName! : item.DisplayName,
+                Verified = verified,
+                IsUserAdded = cfg?.IsUserAdded ?? item.IsUserAdded,
+                ContextWindow = caps.SupportsContextWindow ? (cfg?.ContextWindow ?? item.ContextWindow) : null,
+                MaxOutputTokens = caps.SupportsMaxOutputTokens ? (cfg?.MaxOutputTokens ?? item.MaxOutputTokens) : null,
+                InputTypes = inputTypes,
+                ReasoningEfforts = efforts,
+                DefaultReasoningEffort = defEffort,
+                LastVerifiedOk = cfg?.LastVerifiedOk,
+                LastVerifiedReason = cfg?.LastVerifiedReason,
+                LastVerifiedAt = cfg?.LastVerifiedAt,
+            });
+        }
+
+        foreach (AgentModelConfig cfg in storedConfigs)
+        {
+            if (!seen.Add(cfg.ModelId)) continue;
+            if (!cfg.IsUserAdded && cfg.LastVerifiedOk is null) continue;
+            bool verified = cfg.LastVerifiedOk == true;
+            string[] inputTypes = cfg.InputTypes ?? (caps.SupportsImageInput ? ["text", "image"] : ["text"]);
+            string[]? efforts = caps.SupportsReasoningEffort
+                ? (cfg.ReasoningEfforts ?? ["low", "medium", "high"])
+                : null;
+            string? defEffort = caps.SupportsReasoningEffort
+                ? (cfg.DefaultReasoningEffort ?? efforts?.FirstOrDefault())
+                : null;
+            result.Add(new AgentModelInfo(
+                ModelId: cfg.ModelId,
+                DisplayName: string.IsNullOrWhiteSpace(cfg.DisplayName) ? cfg.ModelId : cfg.DisplayName,
+                ProviderLabel: null,
+                Description: null,
+                IsDefault: result.Count == 0,
+                DefaultReasoningEffort: defEffort,
+                Verified: verified,
+                Source: cfg.IsUserAdded ? "user-added" : "verified-cache",
+                UserConfirmed: cfg.IsUserAdded,
+                IsUserAdded: cfg.IsUserAdded,
+                ContextWindow: caps.SupportsContextWindow ? cfg.ContextWindow : null,
+                MaxOutputTokens: caps.SupportsMaxOutputTokens ? cfg.MaxOutputTokens : null,
+                InputTypes: inputTypes,
+                ReasoningEfforts: efforts,
+                LastVerifiedOk: cfg.LastVerifiedOk,
+                LastVerifiedReason: cfg.LastVerifiedReason,
+                LastVerifiedAt: cfg.LastVerifiedAt));
+        }
+
+        return [.. result];
+    }
+
+    private static (bool Available, string? Reason) ComputeAvailability(
+        AgentProviderKind kind,
+        AgentProviderInfo info,
+        bool hostRunning,
+        bool dependencyReady,
+        AgentAccountOption[] accounts,
+        AgentModelInfo[] models,
+        string? selectedAccountId,
+        StoredAgentChannel? stored)
+    {
+        if (!info.Installed) return (false, "本机未安装该渠道组件");
+        if (!info.Implemented) return (false, "当前版本暂未接入该渠道");
+        if (kind == AgentProviderKind.AntigravityViaT3)
+        {
+            if (!dependencyReady) return (false, "请先在设置页添加并启动 T3 Code");
+            if (!hostRunning) return (false, "T3 Code 桌面版服务未启动");
+            if (accounts.Length == 0) return (false, "未检测到已登录的 Antigravity 账号");
+            if (string.IsNullOrWhiteSpace(selectedAccountId) ||
+                !accounts.Any(a => string.Equals(a.AccountId, selectedAccountId, StringComparison.OrdinalIgnoreCase)))
+                return (false, "所选 Antigravity 账号未登录或已失效");
+        }
+        else if (kind == AgentProviderKind.T3CodeCli)
+        {
+            if (!hostRunning) return (false, "T3 Code 桌面版服务未启动");
+        }
+        else if (info.AuthState == AgentAuthState.LoggedOut)
+        {
+            return (false, "尚未登录账号");
+        }
+
+        if (stored?.VerifiedOk == false)
+            return (false, stored.VerifiedReason ?? "上次验证未通过，请重新点击「验证」");
+
+        if (models.Length == 0)
+            return (false, "尚未配置可用模型，请展开添加或获取模型");
+
+        if (kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3)
+        {
+            if (models.Any(m => m.Verified || m.LastVerifiedOk == true))
+                return (true, null);
+            return (false, "模型尚未验证，请点击「验证」确认真实可用性");
+        }
+
+        if (kind == AgentProviderKind.CodexAppServer && info.AuthState != AgentAuthState.LoggedIn)
+            return (false, "尚未登录 Codex 账号");
+
+        if (models.Any(m => m.Verified || m.LastVerifiedOk == true))
+            return (true, null);
+
+        return (false, "模型尚未通过验证，请点击「验证」测试");
     }
 
     private static AgentModelInfo[] ApplyUserConfirmedCatalog(
@@ -772,16 +1091,12 @@ public sealed class AgentSessionManager : IAsyncDisposable
                     !string.IsNullOrWhiteSpace(modelSlug) &&
                     T3CodeAdapter.HasExactTriple(confirmedEntries, cleanChannel, accountId, modelSlug))
                 {
-                    string nextName = m.DisplayName.Contains("已识别", StringComparison.Ordinal)
-                        ? m.DisplayName
-                        : $"{m.DisplayName}（已识别，首次使用时验证）";
                     result[i] = m with
                     {
-                        DisplayName = nextName,
                         Verified = false,
                         UserConfirmed = true,
                         Source = "catalog-confirmed",
-                        Description = "模型来自已识别的本机列表，首次使用成功后会完成验证。",
+                        Description = null,
                     };
                     continue;
                 }
@@ -811,10 +1126,12 @@ public sealed class AgentSessionManager : IAsyncDisposable
         bool dependencyReady,
         AgentAccountOption[] accounts,
         AgentModelInfo[] models,
-        string? selectedAccountId)
+        string? selectedAccountId,
+        StoredAgentChannel? stored = null)
     {
         if (!info.Installed) return "not_installed";
         if (!info.Implemented) return "not_implemented";
+        if (stored?.VerifiedOk == false) return "unavailable";
         if (kind == AgentProviderKind.AntigravityViaT3)
         {
             if (!dependencyReady) return "dependency_missing";
@@ -823,35 +1140,32 @@ public sealed class AgentSessionManager : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(selectedAccountId) ||
                 !accounts.Any(a => string.Equals(a.AccountId, selectedAccountId, StringComparison.OrdinalIgnoreCase)))
                 return "logged_out";
-            if (models.Any(m => m.Verified)) return "ready";
-            if (models.Any(m => m.UserConfirmed)) return "catalog_confirmed";
-            return "auth_unknown";
+            if (models.Any(m => m.Verified || m.LastVerifiedOk == true)) return "ready";
+            return "unavailable";
         }
         if (kind == AgentProviderKind.T3CodeCli)
         {
             if (!hostRunning) return "not_running";
-            if (models.Any(m => m.Verified)) return "ready";
-            if (models.Any(m => m.UserConfirmed)) return "catalog_confirmed";
-            if (info.AuthState != AgentAuthState.LoggedIn) return "auth_unknown";
-            return "auth_unknown";
+            if (models.Any(m => m.Verified || m.LastVerifiedOk == true)) return "ready";
+            return "unavailable";
         }
         if (kind == AgentProviderKind.DshHeadless)
         {
-            return models.Any(m => m.Verified) ? "ready" : "auth_unknown";
+            return models.Any(m => m.Verified || m.LastVerifiedOk == true) ? "ready" : "unavailable";
         }
         if (kind == AgentProviderKind.CodexAppServer)
         {
             if (info.AuthState == AgentAuthState.LoggedOut) return "logged_out";
             if (info.AuthState != AgentAuthState.LoggedIn) return "auth_unknown";
             // I1: Codex requires live non-empty `model/list` to be considered ready.
-            return models.Any(m => m.Verified) ? "ready" : "auth_unknown";
+            return models.Any(m => m.Verified || m.LastVerifiedOk == true) ? "ready" : "auth_unknown";
         }
         if (kind == AgentProviderKind.OpenCodeAcp)
         {
             if (info.AuthState == AgentAuthState.LoggedOut) return "logged_out";
             // OpenCode does not expose a zero-quota auth probe; a successful `opencode models`
             // discovery is the live readiness signal for the configured local providers.
-            return models.Any(m => m.Verified) ? "ready" : "auth_unknown";
+            return models.Any(m => m.Verified || m.LastVerifiedOk == true) ? "ready" : "auth_unknown";
         }
         return info.AuthState switch
         {
@@ -957,10 +1271,10 @@ public sealed class AgentSessionManager : IAsyncDisposable
             throw new BackendException("t3-server-not-running", $"{ch.DisplayName} 桌面宿主服务未运行，请先启动后重试。", retryable: true);
 
         bool isT3Family = adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3;
-        bool statusAllowed = ch.Status == "ready" || (isT3Family && ch.Status == "catalog_confirmed");
+        bool statusAllowed = ch.Available || ch.Status == "ready";
         if (!statusAllowed)
         {
-            string reason = ch.Warnings.FirstOrDefault() ?? $"{ch.DisplayName} 当前状态为 {ch.Status}，未就绪，已拒绝发送。";
+            string reason = ch.UnavailableReason ?? ch.Warnings.FirstOrDefault() ?? $"{ch.DisplayName} 当前不可用，请先在设置页验证。";
             string code = ch.Status switch
             {
                 "logged_out" => "agent-not-logged-in",
@@ -982,7 +1296,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
         }
 
         string resolvedModel = (requestedModelId ?? string.Empty).Trim();
-        // Enforce live verified (or T3 user-confirmed) model check for all structured-model channels (including Codex).
+        // Enforce live verified (or user-verified) model check for all structured-model channels.
         if (adapter.Kind is AgentProviderKind.T3CodeCli or AgentProviderKind.AntigravityViaT3 or AgentProviderKind.DshHeadless
             or AgentProviderKind.CodexAppServer or AgentProviderKind.OpenCodeAcp)
         {
@@ -991,10 +1305,9 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 AgentModelInfo? fallback = ch.Models.FirstOrDefault(m =>
                     !string.IsNullOrWhiteSpace(ch.DefaultModelId) &&
                     string.Equals(m.ModelId, ch.DefaultModelId, StringComparison.OrdinalIgnoreCase) &&
-                    (m.Verified || (isT3Family && m.UserConfirmed)))
-                    ?? ch.Models.FirstOrDefault(m => m.Verified && m.IsDefault)
-                    ?? ch.Models.FirstOrDefault(m => m.Verified)
-                    ?? (isT3Family ? ch.Models.FirstOrDefault(m => m.UserConfirmed) : null);
+                    (m.Verified || m.LastVerifiedOk == true))
+                    ?? ch.Models.FirstOrDefault(m => (m.Verified || m.LastVerifiedOk == true) && m.IsDefault)
+                    ?? ch.Models.FirstOrDefault(m => m.Verified || m.LastVerifiedOk == true);
                 resolvedModel = fallback?.ModelId ?? string.Empty;
             }
 
@@ -1003,12 +1316,12 @@ public sealed class AgentSessionManager : IAsyncDisposable
 
             AgentModelInfo? matched = ch.Models.FirstOrDefault(m =>
                 string.Equals(m.ModelId, resolvedModel, StringComparison.OrdinalIgnoreCase));
-            bool modelAllowed = matched is not null && (matched.Verified || (isT3Family && matched.UserConfirmed));
+            bool modelAllowed = matched is not null && (matched.Verified || matched.LastVerifiedOk == true || (isT3Family && matched.UserConfirmed));
             if (!modelAllowed)
             {
                 throw new BackendException(
                     "agent-model-unverified",
-                    $"模型 '{resolvedModel}' 不在 {ch.DisplayName} 的当前可用模型列表中（未实时验证且未经用户确认），已拒绝操作。");
+                    $"模型 '{resolvedModel}' 尚未通过可用性验证，请先在设置页点击「验证」。");
             }
             resolvedModel = matched!.ModelId;
         }
@@ -1443,6 +1756,31 @@ public sealed class AgentSessionManager : IAsyncDisposable
             onProjectEvent?.Invoke("agent.updated", manifestPath);
 
             string? accountId = verifiedChannel.AccountId ?? _registry?.Get(adapter.ProviderId)?.AccountId;
+            AgentModelInfo? resolvedModelInfo = verifiedChannel.Models.FirstOrDefault(m =>
+                string.Equals(m.ModelId, effectiveModel, StringComparison.OrdinalIgnoreCase));
+            AgentModelParamCapabilities paramCaps = verifiedChannel.ModelParamCapabilities ?? ComputeModelParamCapabilities(adapter.Kind);
+            int? modelContextWindow = paramCaps.SupportsContextWindow ? resolvedModelInfo?.ContextWindow : null;
+            int? modelMaxOutputTokens = paramCaps.SupportsMaxOutputTokens ? resolvedModelInfo?.MaxOutputTokens : null;
+            string[]? modelInputTypes = resolvedModelInfo?.InputTypes;
+            string? effectiveReasoningEffort = null;
+            if (paramCaps.SupportsReasoningEffort)
+            {
+                string? requestedEffort = string.IsNullOrWhiteSpace(request.ReasoningEffort)
+                    ? resolvedModelInfo?.DefaultReasoningEffort
+                    : request.ReasoningEffort.Trim().ToLowerInvariant();
+                if (!string.IsNullOrWhiteSpace(requestedEffort))
+                {
+                    if (resolvedModelInfo?.ReasoningEfforts is { Length: > 0 } allowedEfforts &&
+                        !allowedEfforts.Contains(requestedEffort, StringComparer.OrdinalIgnoreCase))
+                    {
+                        requestedEffort = allowedEfforts[0];
+                    }
+                    effectiveReasoningEffort = requestedEffort;
+                }
+            }
+
+            string effectivePrompt = BuildEffectivePrompt(prompt, contextItems, modelContextWindow, modelMaxOutputTokens);
+            string[] attachedImages = ResolveAttachedImagePaths(projectRoot, contextItems, paramCaps.SupportsImageInput, modelInputTypes);
 
             // Transfer ownership of turnSlot and turnCts to RunTurnAsync.
             CancellationTokenSource ownedCts = turnCts;
@@ -1462,7 +1800,12 @@ public sealed class AgentSessionManager : IAsyncDisposable
                 userMessage.MessageId,
                 assistantMessage.MessageId,
                 effectiveModel,
-                BuildEffectivePrompt(prompt, contextItems),
+                effectivePrompt,
+                effectiveReasoningEffort,
+                modelContextWindow,
+                modelMaxOutputTokens,
+                modelInputTypes,
+                attachedImages,
                 ownedCts,
                 onProjectEvent);
 
@@ -1740,7 +2083,7 @@ public sealed class AgentSessionManager : IAsyncDisposable
     [
         new("codex", "ChatGPT / Codex", Supported: true, Transport: "本机会话 stdio", StatusLabel: "已实测支持",
             Note: "通过官方本机会话注入 stdio MCP，令牌仅经内存环境变量传递（零命令行/磁盘明文），支持三种权限方式与实时工具卡。"),
-        new("opencode", "OpenCode", Supported: true, Transport: "本机会话 stdio", StatusLabel: "已接入（待实机验证）",
+        new("opencode", "OpenCode", Supported: true, Transport: "本机会话 stdio", StatusLabel: "支持本机 MCP",
             Note: "通过本机会话配置注入 Apeiform stdio 工具，令牌仅经内存环境变量传递；模型来自 OpenCode 本机模型列表。"),
         new("t3-code", "T3 Code", Supported: false, Transport: "官方 t3 CLI v0.1.18", StatusLabel: "暂不支持每会话工具接入",
             Note: "T3 Code 官方 CLI 未提供每会话 stdio MCP 注入参数，且无远端回合中断接口。"),
@@ -1748,8 +2091,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
             Note: "通过 T3 Code 本机连接，继承 T3 的限制（无每会话工具接入、无远端中断）。"),
         new("dsh", "DSH (DeepSeek Harness)", Supported: false, Transport: "独立本机沙箱", StatusLabel: "不支持（独立沙箱）",
             Note: "DeepSeek Harness 运行于独立沙箱，不提供 Apeiform 权限回调与每会话 Apeiform 工具注入。"),
-        new("claude", "Claude Code", Supported: false, Transport: "未接入", StatusLabel: "未订阅 / 未实现",
-            Note: "本机未订阅 Claude Code，适配器未实现。"),
+        new("claude", "Claude Code", Supported: false, Transport: "未接入", StatusLabel: "暂未接入",
+            Note: "当前版本尚未接入 Claude Code 适配器。"),
     ];
 
     private async Task<McpLaunchBinding?> TryBuildMcpBindingAsync(
@@ -1835,6 +2178,11 @@ public sealed class AgentSessionManager : IAsyncDisposable
         Guid assistantMessageId,
         string modelId,
         string prompt,
+        string? reasoningEffort,
+        int? contextWindow,
+        int? maxOutputTokens,
+        string[]? inputTypes,
+        string[] attachedImagePaths,
         CancellationTokenSource turnCts,
         Action<string, string>? onProjectEvent)
     {
@@ -1857,7 +2205,8 @@ public sealed class AgentSessionManager : IAsyncDisposable
                     bool modelMismatch = existing?.ModelId is not null &&
                         !string.IsNullOrWhiteSpace(modelId) &&
                         !string.Equals(existing.ModelId, modelId, StringComparison.OrdinalIgnoreCase);
-                    if (state.Runtime is null || !state.Runtime.IsRunning || modelMismatch)
+                    bool requiresFreshSessionForOptions = attachedImagePaths.Length > 0 || !string.IsNullOrWhiteSpace(reasoningEffort);
+                    if (state.Runtime is null || !state.Runtime.IsRunning || modelMismatch || requiresFreshSessionForOptions)
                     {
                         await state.ResetRuntimeAsync().ConfigureAwait(false);
                         McpLaunchBinding? mcpBinding = await TryBuildMcpBindingAsync(
@@ -1867,7 +2216,19 @@ public sealed class AgentSessionManager : IAsyncDisposable
                             modelId,
                             state.HandleStreamEventAsync,
                             state.HandlePermissionRequestAsync,
-                            new AgentSessionOpenOptions(externalSessionId, permissionMode, accountId, GetConfirmedModels(adapter.ProviderId), mcpBinding, GetManualModelId(adapter.ProviderId)),
+                            new AgentSessionOpenOptions(
+                                externalSessionId,
+                                permissionMode,
+                                accountId,
+                                GetConfirmedModels(adapter.ProviderId),
+                                mcpBinding,
+                                GetManualModelId(adapter.ProviderId),
+                                reasoningEffort,
+                                contextWindow,
+                                maxOutputTokens,
+                                inputTypes,
+                                AllowUnverifiedProbe: false,
+                                AttachedImagePaths: attachedImagePaths),
                             turnCts.Token).ConfigureAwait(false);
 
                         // Guard against DisposeAsync racing with handshake: never orphan a newly spawned subprocess.
@@ -2245,25 +2606,85 @@ public sealed class AgentSessionManager : IAsyncDisposable
         return maxChars > 1 ? cleaned[..(maxChars - 1)] + "…" : cleaned[..maxChars];
     }
 
-    private static string BuildEffectivePrompt(string prompt, NormalizedContextItem[] items)
+    private static string BuildEffectivePrompt(
+        string prompt,
+        NormalizedContextItem[] items,
+        int? contextWindow = null,
+        int? maxOutputTokens = null)
     {
+        int? maxPromptChars = null;
+        if (contextWindow is int cw && cw >= 1024)
+        {
+            int reserveTokens = Math.Min(cw / 3, maxOutputTokens ?? Math.Min(4096, cw / 4));
+            int availableTokens = Math.Max(512, cw - reserveTokens);
+            maxPromptChars = (int)Math.Min(int.MaxValue, (long)availableTokens * 3);
+            if (prompt.Length > maxPromptChars.Value)
+            {
+                throw new BackendException(
+                    "agent-context-exceeded",
+                    $"当前提示词长度超出该模型设定的上下文窗口（{cw} tokens），请精简提示词或在设置页调大上下文窗口。");
+            }
+        }
+
         if (items.Length == 0)
             return prompt;
         var sb = new StringBuilder();
         sb.AppendLine("[Attached Canvas Nodes]");
+        int contextBudget = maxPromptChars.HasValue ? Math.Max(0, maxPromptChars.Value - prompt.Length - 64) : int.MaxValue;
         for (int i = 0; i < items.Length; i++)
         {
             NormalizedContextItem item = items[i];
-            sb.Append(i + 1).Append(". [").Append(item.Kind).Append(']');
+            var line = new StringBuilder();
+            line.Append(i + 1).Append(". [").Append(item.Kind).Append(']');
             if (!string.IsNullOrWhiteSpace(item.Title))
-                sb.Append(' ').Append(item.Title);
+                line.Append(' ').Append(item.Title);
             if (!string.IsNullOrWhiteSpace(item.Summary))
-                sb.Append(": ").Append(item.Summary);
-            sb.AppendLine();
+                line.Append(": ").Append(item.Summary);
+            if (sb.Length + line.Length + 2 > contextBudget)
+                break;
+            sb.AppendLine(line.ToString());
         }
         sb.AppendLine();
         sb.Append(prompt);
         return sb.ToString();
+    }
+
+    private static string[] ResolveAttachedImagePaths(
+        string projectRoot,
+        NormalizedContextItem[] items,
+        bool channelSupportsImages,
+        string[]? inputTypes)
+    {
+        if (!channelSupportsImages || items.Length == 0)
+            return [];
+        if (inputTypes is { Length: > 0 } && !inputTypes.Contains("image", StringComparer.OrdinalIgnoreCase))
+            return [];
+
+        var paths = new List<string>();
+        string rootPrefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot)) + Path.DirectorySeparatorChar;
+        foreach (NormalizedContextItem item in items)
+        {
+            if (string.IsNullOrWhiteSpace(item.Summary)) continue;
+            if (!item.Summary.Contains("type=image", StringComparison.OrdinalIgnoreCase)) continue;
+            int idx = item.Summary.IndexOf("path=", StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) continue;
+            string rest = item.Summary[(idx + 5)..];
+            int comma = rest.IndexOf(',');
+            string rel = (comma >= 0 ? rest[..comma] : rest).Trim();
+            if (string.IsNullOrWhiteSpace(rel) || Path.IsPathRooted(rel) || rel.Contains("..", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                string full = Path.GetFullPath(Path.Combine(projectRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+                if (full.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+                    paths.Add(full);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+            }
+            if (paths.Count >= 4) break;
+        }
+        return [.. paths];
     }
 
     private sealed record PendingPermission(

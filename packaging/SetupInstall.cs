@@ -183,6 +183,10 @@ internal static class SetupInstall
         string manifest = Path.Combine(target, Manifest);
         string portable = Path.Combine(target, "portable.txt");
         CheckPath(manifest);
+        if (File.Exists(manifest) && Attributes(portable) != null)
+            throw Problem(
+                "检测到便携版压缩包（portable.txt）被解压覆盖到了安装版目录。禁止用便携包覆盖安装目录；请先移走或删除 portable.txt（不要删除 UserData）后重新运行安装器。",
+                "Detected a portable package marker (portable.txt) extracted over an existing Setup directory. Never extract a portable archive onto a Setup directory; remove portable.txt (keep UserData) and run Setup again.");
         if (!File.Exists(manifest) || Attributes(portable) != null)
             throw Problem("请选择空文件夹，或选择通过安装器安装的 Apeiform 目录。", "Choose an empty directory or an Apeiform directory created by Setup.");
         if (new FileInfo(manifest).Length > 4 * 1024 * 1024) throw InvalidManifest();

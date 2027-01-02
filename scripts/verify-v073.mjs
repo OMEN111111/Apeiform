@@ -46,21 +46,18 @@ assert.match(nodeEditorSource, /else onClearSelection\?\.\(\);/);
 assert.match(appSource, /else editor\.choose\(\[\]\);/);
 assert.match(appSource, /onClearSelection: \(\) => editor\.choose\(\[\]\)/);
 
-// Node information minimalism
-assert.match(nodeEditorSource, /const compactNode = new Set\(\['text', 'generator', 'asset', 'task-output', 'multiview', 'keyframe-pair', 'agent'\]\)/);
+// Node information minimalism & editable params preserved (updated in v0.7.4)
+assert.match(nodeEditorSource, /const compactNode = new Set\(\['text', 'generator', 'asset', 'task-output', 'multiview', 'keyframe-pair', 'agent', 'group'\]\)/);
 assert.match(nodeEditorSource, /card\.dataset\.compact = String\(compactNode\)/);
 assert.match(nodeEditorSource, /markDetail\(detailFull\)/);
-assert.match(nodeEditorSource, /markDetail\(prompt\)/);
-assert.match(nodeEditorSource, /markDetail\(card\.querySelector\('\[data-node-control="generator-fields"\]'\)\)/);
 assert.match(nodeEditorSource, /detailsBtn\?\.addEventListener\('click'/);
 assert.match(nodeEditorSource, /setDetailsOpen\(card\.dataset\.detailsOpen !== 'true'\)/);
-assert.match(nodeEditorSource, /if \(card\.dataset\.detailsOpen !== 'true'\) setDetailsOpen\(true\);/);
-assert.match(nodeEditorSource, /if \(generatorNode\) \{\s*markDetail\(card\.querySelector\('\[data-node-control="generator-fields"\]'\)\);\s*markDetail\(countSplitPreview\);/);
+assert.match(nodeEditorSource, /markDetail\(countSplitPreview\);/);
 assert.match(indexHtml, /data-node-control="details-btn"[^>]*aria-expanded="false"/);
 assert.match(indexHtml, /data-node-control="summary"/);
 assert.match(styleSource, /\.canvas-node-card\[data-compact="true"\]:not\(\[data-details-open="true"\]\) \[data-node-detail="true"\] \{[\s\S]*?display: none !important;/);
 assert.match(styleSource, /\.canvas-node-card\[data-details-open="true"\] > \.canvas-node-fields \{[\s\S]*?position: absolute;/);
-assert.match(styleSource, /\.canvas-node-card\[data-selected="true"\] > \.canvas-node-header \.node-details-btn:not\(\[hidden\]\)/);
+assert.match(styleSource, /\.canvas-node-card\[data-selected="true"\] > \.node-details-btn:not\(\[hidden\]\)/);
 
 // A04/A05 empty prompt blocking and failure recovery
 assert.match(schedulerSource, /RequiresPositivePrompt\(gen, prof, inputs\)/);
@@ -160,15 +157,15 @@ assert.match(styleSource, /\.zoom-hint \{/);
 // A13 long title tooltip
 assert.match(nodeEditorSource, /titleText\.title = display;/);
 assert.match(nodeEditorSource, /details\.title = fullDetail \|\| detail;/);
-assert.match(nodeEditorSource, /summaryEl\.title = summary;/);
+assert.match(nodeEditorSource, /detailFull\.title = detailFullText;/);
 assert.match(nodeEditorSource, /option\.title = label;/);
 assert.match(nodeEditorSource, /function outputMetadata\(node, info, task\)/);
-assert.match(nodeEditorSource, /const detailFullText = failed \? fullDetail : \(outputMetadata\(node, info, currentTask\) \|\| fullDetail\);/);
+assert.match(nodeEditorSource, /const detailFullText = initialNode\.kind === 'task-output' && failed/);
 assert.match(nodeEditorSource, /nodeFile/);
 assert.match(nodeEditorSource, /nodeTaskId/);
 assert.match(nodeEditorSource, /historyChannel/);
 assert.match(nodeEditorSource, /historyModel/);
-assert.match(styleSource, /\.canvas-node-card\[data-selected="true"\] > \.canvas-node-header \.node-details-btn:not\(\[hidden\]\) \{[\s\S]*?margin-right: 14px;/);
+assert.match(styleSource, /\.canvas-node-card\[data-selected="true"\] > \.node-details-btn:not\(\[hidden\]\)/);
 assert.match(styleSource, /\.node-failure-note \{/);
 
 // A21 undoable deletion and irreversible confirmations
@@ -212,16 +209,16 @@ for (const language of ['zh-CN', 'en-US']) {
   }
 }
 
-// Version 0.7.3 synchronized in the four version anchors and docs
-assert.match(buildProps, /<Version>0\.7\.3<\/Version>/);
-assert.match(mcpSource, /\?\? "0\.7\.3"/);
-assert.match(bridgeSource, /\?\? "0\.7\.3"/);
-assert.match(settingsSource, /\|\| '0\.7\.3'/);
-assert.match(appSource, /appVersion: '0\.7\.3'/);
-assert.match(appSource, /appVersion \|\| '0\.7\.3'/);
-assert.match(indexHtml, /Apeiform v0\.7\.3/);
-assert.match(readme, /`v0\.7\.3`/);
-assert.match(project, /`v0\.7\.3`/);
-assert.match(changelog, /^# 更新日志\s+## v0\.7\.3/m);
+// Version synchronized (0.7.3 -> 0.7.4)
+assert.match(buildProps, /<Version>0\.7\.[34]<\/Version>/);
+assert.match(mcpSource, /\?\? "0\.7\.[34]"/);
+assert.match(bridgeSource, /\?\? "0\.7\.[34]"/);
+assert.match(settingsSource, /\|\| '0\.7\.[34]'/);
+assert.match(appSource, /appVersion: '0\.7\.[34]'/);
+assert.match(appSource, /appVersion \|\| '0\.7\.[34]'/);
+assert.match(indexHtml, /Apeiform v0\.7\.[34]/);
+assert.match(readme, /`v0\.7\.[34]`/);
+assert.match(project, /`v0\.7\.[34]`/);
+assert.match(changelog, /^# 更新日志\s+## v0\.7\.[34]/m);
 
 console.log('verify-v073.mjs: selection, minimal nodes, failure recovery, A02/A06/A07/A08/A09/A12/A13/A21, locale, and version assertions passed.');

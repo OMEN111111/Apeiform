@@ -30,7 +30,7 @@ const state = {
     modelKeymap: 'maya', videoPlayback: 'manual', ffmpegPath: null, agentPanelWidth: 420,
   },
   project: null, selectedCanvas: null, draft: null, recents: [], assetsById: new Map(),
-  appInfo: { appVersion: '0.7.3', dataDirectory: '' },
+  appInfo: { appVersion: '0.7.4', dataDirectory: '' },
   connected: null, working: false, conflict: false, timer: null,
 };
 const t = (key) => translate(state.settings.language, key);
@@ -336,13 +336,17 @@ settingsPane = createSettingsPane({
     video: providers.available('video').length,
   }),
   onProvidersTabOpened: () => void providers.refresh().catch(showError),
+  onTabChanged: () => providers.clearFeedback?.(),
   showNotice: (msg, kind = 'info') => {
     if (kind === 'error') delete byId('notice').dataset.kind;
     else byId('notice').dataset.kind = kind;
     byId('notice-message').textContent = msg;
     byId('notice').hidden = false;
   },
-  onChannelsChanged: (list) => agentPane.setChannels(list),
+  onChannelsChanged: (list) => {
+    agentPane.setChannels(list);
+    refreshNodes();
+  },
 });
 
 function handleImageToolAction(action, node) {
@@ -1039,6 +1043,7 @@ async function handleRunAgentNode(node) {
     const started = await agentPane.runNodeTask({
       channelId,
       modelId,
+      reasoningEffort: task.reasoningEffort || '',
       prompt,
       title: `${latest.title || t('node-agent')} · ${t(`agentTask_${task.taskType}`)}`,
     });
@@ -3003,14 +3008,18 @@ initDialogWindows();
 setSettings(state.settings);
 run(async () => {
   const { initialProject, settings, maximized, appVersion, dataDirectory } = await request('desktop.ready');
-  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.3', dataDirectory: dataDirectory || '' };
+  if (appVersion || dataDirectory) state.appInfo = { appVersion: appVersion || '0.7.4', dataDirectory: dataDirectory || '' };
   setSettings(settings);
   renderWindowState(maximized);
   state.recents = await call('projects.recent');
   void providers.refresh().catch(showError);
-  void settingsPane.refreshChannels().catch(() => {});
+  const channelsPromise = settingsPane.refreshChannels().catch(() => {});
   renderRecents();
-  if (initialProject) await openProject(initialProject);
+  if (initialProject) {
+    await openProject(initialProject);
+    await channelsPromise;
+    refreshNodes();
+  }
 }).then((ok) => {
   if (!ok && state.connected === null) {
     state.connected = false;

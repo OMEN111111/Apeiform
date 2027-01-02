@@ -485,14 +485,66 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
       get('form').removeAttribute('aria-busy');
     }
   };
-  function feedback(message, error = false) {
-    const status = get('feedback');
-    status.textContent = error
-      ? `${text('settingsActionFailed')}${message ? `：${message}` : ''}`
+  let feedbackTimer = null;
+  let listFeedbackTimer = null;
+  function renderFeedbackBox(box, message, tone, timerSetter) {
+    if (!box) return;
+    if (!message) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    const resolvedTone = tone === true ? 'error' : tone === false ? 'success' : (tone || 'success');
+    const displayText = resolvedTone === 'error' && !message.startsWith(text('settingsActionFailed'))
+      ? `${text('settingsActionFailed')}：${message}`
       : message;
-    status.hidden = !status.textContent;
-    status.classList.toggle('issue', error);
-    status.dataset.tone = error ? 'error' : 'success';
+    box.hidden = false;
+    box.classList.toggle('issue', resolvedTone === 'error');
+    box.dataset.tone = resolvedTone;
+    box.replaceChildren();
+    const row = document.createElement('div');
+    row.className = 'settings-feedback-row';
+    const span = document.createElement('span');
+    span.className = 'settings-action-result-text';
+    span.textContent = displayText;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'icon-button settings-feedback-close';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', text('close'));
+    closeBtn.addEventListener('click', () => {
+      box.hidden = true;
+      box.replaceChildren();
+    });
+    row.append(span, closeBtn);
+    box.append(row);
+    if (resolvedTone === 'success') {
+      timerSetter(setTimeout(() => {
+        box.hidden = true;
+        box.replaceChildren();
+      }, 8000));
+    }
+  }
+
+  function feedback(message, tone = 'success') {
+    clearTimeout(feedbackTimer);
+    renderFeedbackBox(get('feedback'), message, tone, (t) => { feedbackTimer = t; });
+  }
+
+  function setListFeedback(message, tone = 'success') {
+    clearTimeout(listFeedbackTimer);
+    renderFeedbackBox(get('list-feedback'), message, tone, (t) => { listFeedbackTimer = t; });
+  }
+
+  function clearFeedback() {
+    clearTimeout(feedbackTimer);
+    clearTimeout(listFeedbackTimer);
+    const fb = get('feedback');
+    if (fb) { fb.hidden = true; fb.replaceChildren(); }
+    const lfb = get('list-feedback');
+    if (lfb) { lfb.hidden = true; lfb.replaceChildren(); }
+    const loginFb = get('login-feedback');
+    if (loginFb) { loginFb.hidden = true; loginFb.textContent = ''; }
   }
 
   function clearPendingDelete() {
@@ -623,10 +675,7 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
     get('overview').hidden = false;
     showMethods(false);
     for (const tab of categories) tab.setAttribute('aria-pressed', String(tab.dataset.channelCategory === category));
-    const listFeedback = get('list-feedback');
-    listFeedback.textContent = message;
-    listFeedback.hidden = !message;
-    if (message) listFeedback.dataset.tone = message.startsWith(text('settingsActionFailed')) ? 'error' : 'success';
+    setListFeedback(message, message && message.startsWith(text('settingsActionFailed')) ? 'error' : 'success');
     renderProfiles();
   }
 
@@ -1514,11 +1563,11 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
 
   get('discover-models').addEventListener('click', () => void io(async () => {
     if (!val('url').trim()) throw new Error(text('discoverNeedsUrl'));
-    feedback(text('checkingProvider'));
+    feedback(text('checkingProvider'), 'info');
     const payload = buildSavePayload(true);
     const result = await call('providers.discoverModels', payload);
     const message = presentDiagnostic(result, payload.profile.endpoint, payload.profile.api?.submitPath);
-    feedback(message, result.reachable === false);
+    feedback(message, result.reachable === false ? 'error' : 'success');
   }));
 
   get('discovered-filter').addEventListener('input', renderDiscoveredList);
@@ -1539,15 +1588,15 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
 
   get('check').addEventListener('click', () => void io(async () => {
     if (!editing) return;
-    feedback(text('checkingProvider'));
+    feedback(text('checkingProvider'), 'info');
     const result = await call('providers.diagnose', { id: editing.id });
     const message = presentDiagnostic(result, editing.endpoint, editing.api?.submitPath);
-    feedback(message, result.reachable === false);
+    feedback(message, result.reachable === false ? 'error' : 'success');
   }));
 
   for (const action of ['start', 'stop']) get(action).addEventListener('click', () => void io(async () => {
     if (!editing?.managed) return;
-    feedback(text('checkingProvider'));
+    feedback(text('checkingProvider'), 'info');
     const status = await call(`providers.${action}`, { id: editing.id });
     feedback(text(status.owned ? 'managedInstanceReady' : status.reachable ? 'externalInstanceReady' : 'managedStopped'));
   }));
@@ -1563,6 +1612,7 @@ export function createProvidersPane({ byId, text, call, onChange, onBalanceChang
       balanceCache.clear();
       return refresh();
     },
+    clearFeedback,
     getBalanceState,
     ensureBalance,
     canRun: (binding) => canRunProviderBinding(binding, profiles),

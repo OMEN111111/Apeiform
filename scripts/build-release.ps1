@@ -124,7 +124,7 @@ try {
     if ($unexpected) { throw "The release contains an unexpected file: $($unexpected[0].FullName)" }
     $portable = Join-Path $work "Apeiform-v$version-win-x64-portable.zip"
     $marker = Join-Path $payload 'portable.txt'
-    [IO.File]::WriteAllText($marker,'Apeiform portable mode')
+    [IO.File]::WriteAllText($marker, "Apeiform portable mode`r`nDo NOT extract the portable archive over an existing Setup installation directory (.apeiform-install.sha256); use the setup installer for in-place upgrades.`r`n")
     [IO.Compression.ZipFile]::CreateFromDirectory($payload,$portable,[IO.Compression.CompressionLevel]::Optimal,$false)
     Remove-Item -LiteralPath $marker
 

@@ -138,15 +138,36 @@ public sealed class CodexAdapter : IAgentAdapter
             if (_unusableModels.Contains(model))
                 continue;
 
+            string[] efforts = [];
+            if (item.TryGetProperty("supportedReasoningEfforts", out JsonElement effArr) && effArr.ValueKind == JsonValueKind.Array)
+            {
+                var effList = new List<string>();
+                foreach (JsonElement el in effArr.EnumerateArray())
+                {
+                    string? rawEff = el.ValueKind == JsonValueKind.String
+                        ? el.GetString()
+                        : TryGetString(el, "reasoningEffort") ?? TryGetString(el, "effort") ?? TryGetString(el, "id");
+                    string norm = (rawEff ?? string.Empty).Trim().ToLowerInvariant();
+                    if (norm is "low" or "medium" or "high" or "xhigh" or "max" && !effList.Contains(norm, StringComparer.Ordinal))
+                        effList.Add(norm);
+                }
+                efforts = [.. effList];
+            }
+            string? defEff = TryGetString(item, "defaultReasoningEffort");
+            if (efforts.Length == 0 && !string.IsNullOrWhiteSpace(defEff))
+                efforts = ["low", "medium", "high"];
+
             models.Add(new AgentModelInfo(
                 model,
                 TryGetString(item, "displayName") ?? model,
                 ProviderLabel: "openai",
                 Description: TryGetString(item, "description"),
                 IsDefault: item.TryGetProperty("isDefault", out JsonElement isDefault) && isDefault.ValueKind == JsonValueKind.True,
-                DefaultReasoningEffort: TryGetString(item, "defaultReasoningEffort"),
+                DefaultReasoningEffort: defEff,
                 Verified: true,
-                Source: "codex-app-server"));
+                Source: "codex-app-server",
+                InputTypes: ["text", "image"],
+                ReasoningEfforts: efforts.Length > 0 ? efforts : null));
         }
 
         return models;
@@ -254,6 +275,9 @@ public sealed class CodexAdapter : IAgentAdapter
         private readonly string _projectRoot;
         private readonly string _permissionMode;
         private readonly bool _hasApeiformMcp;
+        private readonly string? _reasoningEffort;
+        private readonly bool _allowImageInput;
+        private readonly string[] _attachedImagePaths;
         private readonly Func<AgentStreamEvent, Task> _onEvent;
         private readonly Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>> _onPermission;
         private readonly AcpClientOptions _options;
@@ -274,6 +298,9 @@ public sealed class CodexAdapter : IAgentAdapter
             string projectRoot,
             string permissionMode,
             bool hasApeiformMcp,
+            string? reasoningEffort,
+            bool allowImageInput,
+            string[] attachedImagePaths,
             Func<AgentStreamEvent, Task> onEvent,
             Func<AgentPermissionRequestInfo, CancellationToken, Task<AcpPermissionReply>> onPermission,
             AcpClientOptions options)
@@ -283,6 +310,9 @@ public sealed class CodexAdapter : IAgentAdapter
             _projectRoot = projectRoot;
             _permissionMode = permissionMode;
             _hasApeiformMcp = hasApeiformMcp;
+            _reasoningEffort = string.IsNullOrWhiteSpace(reasoningEffort) ? null : reasoningEffort.Trim().ToLowerInvariant();
+            _allowImageInput = allowImageInput;
+            _attachedImagePaths = attachedImagePaths;
             _onEvent = onEvent;
             _onPermission = onPermission;
             _options = options;
@@ -319,7 +349,11 @@ public sealed class CodexAdapter : IAgentAdapter
                 string threadId = string.IsNullOrWhiteSpace(options.ExternalSessionId)
                     ? await StartThreadAsync(client, projectRoot, mapping, model, devInstructions, ct).ConfigureAwait(false)
                     : await ResumeThreadAsync(client, options.ExternalSessionId.Trim(), projectRoot, mapping, model, devInstructions, ct).ConfigureAwait(false);
-                return new CodexRuntimeSession(client, threadId, projectRoot, permissionMode, hasMcp, onEvent, onPermission, clientOptions) { ModelId = model };
+                bool allowImage = options.InputTypes is null || options.InputTypes.Contains("image", StringComparer.OrdinalIgnoreCase);
+                return new CodexRuntimeSession(
+                    client, threadId, projectRoot, permissionMode, hasMcp,
+                    options.ReasoningEffort, allowImage, options.AttachedImagePaths ?? [],
+                    onEvent, onPermission, clientOptions) { ModelId = model };
             }
             catch
             {
@@ -411,13 +445,24 @@ public sealed class CodexAdapter : IAgentAdapter
 
             try
             {
+                var inputItems = new List<object>
+                {
+                    new { type = "text", text = prompt, text_elements = Array.Empty<object>() },
+                };
+                if (_allowImageInput && _attachedImagePaths.Length > 0)
+                {
+                    foreach (string imgPath in _attachedImagePaths.Take(4))
+                    {
+                        if (File.Exists(imgPath))
+                            inputItems.Add(new { type = "localImage", path = imgPath });
+                    }
+                }
+                object turnParams = string.IsNullOrWhiteSpace(_reasoningEffort)
+                    ? new { threadId = ExternalSessionId, input = inputItems.ToArray() }
+                    : new { threadId = ExternalSessionId, input = inputItems.ToArray(), effort = _reasoningEffort };
                 JsonElement startResult = await _client.SendRequestAsync(
                     "turn/start",
-                    new
-                    {
-                        threadId = ExternalSessionId,
-                        input = new object[] { new { type = "text", text = prompt, text_elements = Array.Empty<object>() } },
-                    },
+                    turnParams,
                     TurnStartAckTimeout,
                     ct).ConfigureAwait(false);
 

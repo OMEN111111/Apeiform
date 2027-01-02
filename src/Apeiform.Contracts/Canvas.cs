@@ -59,7 +59,8 @@ public sealed record AgentTaskData(
     Guid? InternalManifestId = null,
     int RunCount = 0,
     Guid? RunId = null,
-    AgentBatchItemData[]? BatchItems = null);
+    AgentBatchItemData[]? BatchItems = null,
+    string? ReasoningEffort = null);
 
 public sealed record AgentResultData(
     string TaskType,

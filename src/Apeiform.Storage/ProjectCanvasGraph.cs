@@ -103,6 +103,7 @@ public sealed partial class ProjectStore
                     agent.Progress is < 0 or > 100 ||
                     agent.Instructions.Length > 16000 ||
                     agent.ChannelId.Length > 128 || agent.ModelId.Length > 256 ||
+                    agent.ReasoningEffort is { Length: > 32 } ||
                     agent.Summary is { Length: > 4000 } || agent.Error is { Length: > 4000 } ||
                     agent.SessionId == Guid.Empty || agent.TurnId == Guid.Empty ||
                     agent.InternalManifestId == Guid.Empty || agent.RunId == Guid.Empty || agent.RunCount < 0 ||

@@ -32,7 +32,13 @@ public sealed record AgentSessionOpenOptions(
     string? AccountId = null,
     IReadOnlyCollection<AgentConfirmedCatalogModel>? ConfirmedModels = null,
     McpLaunchBinding? McpServer = null,
-    string? ManualModelId = null);
+    string? ManualModelId = null,
+    string? ReasoningEffort = null,
+    int? ContextWindow = null,
+    int? MaxOutputTokens = null,
+    string[]? InputTypes = null,
+    bool AllowUnverifiedProbe = false,
+    string[]? AttachedImagePaths = null);
 
 public interface IAgentAdapter
 {

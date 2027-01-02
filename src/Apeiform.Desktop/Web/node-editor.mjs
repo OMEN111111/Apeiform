@@ -206,6 +206,7 @@ export function createNodeEditor({
     const gateApproveBtn = field('gate-approve-btn'), gateRejectBtn = field('gate-reject-btn'), gateHistoryBtn = field('gate-history-btn');
     const agentFields = field('agent-fields'), agentTaskType = field('agent-task-type');
     const agentStatus = field('agent-status'), agentChannel = field('agent-channel'), agentModel = field('agent-model');
+    const agentEffortWrap = field('agent-effort-wrap'), agentEffort = field('agent-effort');
     const agentInstructions = field('agent-instructions'), agentRunBtn = field('agent-run-btn');
     const agentStopBtn = field('agent-stop-btn'), agentProgressWrap = field('agent-progress-wrap'), agentProgress = field('agent-progress');
     const agentProgressText = field('agent-progress-text'), agentSummary = field('agent-summary');
@@ -234,7 +235,7 @@ export function createNodeEditor({
     const gateNode = initialNode.kind === 'gate';
     const agentNode = initialNode.kind === 'agent';
     const legacyNode = manifestNode || stageNode || gateNode;
-    const compactNode = new Set(['text', 'generator', 'asset', 'task-output', 'multiview', 'keyframe-pair', 'agent'])
+    const compactNode = new Set(['text', 'generator', 'asset', 'task-output', 'multiview', 'keyframe-pair', 'agent', 'group'])
       .has(initialNode.kind);
     const hasAgentResult = Boolean(initialNode.agentResult);
     const previewNode = assetNode || initialNode.kind === 'task-output';
@@ -257,24 +258,21 @@ export function createNodeEditor({
     if (!hasAgentResult) agentResultFields?.remove();
     else if (agentResultFields) agentResultFields.hidden = false;
     if (!previewNode) { imageToolbar?.remove(); modelToolbar?.remove(); videoToolbar?.remove(); audioToolbar?.remove(); media.remove(); modelViewportEl.remove(); videoBox?.remove(); audioBox?.remove(); }
-    if (initialNode.kind === 'group') card.querySelector('.canvas-node-fields').remove();
     card.dataset.nodeId = id;
     card.dataset.kind = initialNode.kind;
     card.dataset.compact = String(compactNode);
     const markDetail = (el) => { if (el) el.dataset.nodeDetail = 'true'; };
     if (compactNode) {
-      if (initialNode.kind === 'task-output') markDetail(detailFull);
-      if (textNode) markDetail(prompt);
-      if (assetNode) markDetail(card.querySelector('[data-node-control="asset-fields"]'));
+      // Editable/adjustable parameters stay visible on the node card by default;
+      // ONLY read-only metadata, diagnostics, hints, summaries, and paths are folded behind the floating Details button.
+      markDetail(detailFull);
       if (generatorNode) {
-        markDetail(card.querySelector('[data-node-control="generator-fields"]'));
         markDetail(countSplitPreview);
+        markDetail(endpointSummary);
+        markDetail(modelCostHint);
+        markDetail(providerBalanceRow);
       }
       if (agentNode && agentFields) {
-        markDetail(agentTaskType?.closest('label'));
-        markDetail(agentChannel?.closest('label'));
-        markDetail(agentModel?.closest('label'));
-        markDetail(agentInstructions?.closest('label'));
         markDetail(agentBatchHint);
         markDetail(agentBatchList);
         markDetail(agentSummary);
@@ -286,7 +284,7 @@ export function createNodeEditor({
       }
     }
     const hasDetails = Boolean(card.querySelector('[data-node-detail="true"]'));
-    if (detailsBtn) detailsBtn.hidden = !hasDetails || initialNode.kind === 'group' || legacyNode;
+    if (detailsBtn) detailsBtn.hidden = !hasDetails || legacyNode;
     applyLanguage(document.documentElement.lang, card);
 
     let current, assets, focusEdit, editable, workflowModel, displayedParameters, selectionSignature = '', mediaUrl, videoUrl, videoPosterUrl, audioUrl, currentTask = null;
@@ -472,44 +470,72 @@ export function createNodeEditor({
       return message.length > 120 ? `${message.slice(0, 117)}…` : message;
     }
 
-    function updateSummary(node, info, mediaKind, caption) {
-      const compact = compactNode;
-      if (!compact || !summaryEl) {
-        if (summaryEl) summaryEl.hidden = true;
-        if (resultActions) resultActions.hidden = true;
-        return;
+    function nodeMetadata(node, info, task, caption) {
+      const lines = [];
+      if (node.kind === 'task-output' || node.kind === 'asset') {
+        const out = outputMetadata(node, info, task);
+        if (out) return out;
+        lines.push(`${text('kind')}: ${caption}`);
+        if (node.assetKind) lines.push(`${text('assetType')}: ${mediaCaption(node.assetKind)}`);
+        lines.push(`ID: ${String(node.id).slice(0, 8)}`);
+        return lines.join('\n');
       }
-      let summary = '';
       if (node.kind === 'text') {
-        summary = String(node.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 180) || text('nodeSummaryEmptyPrompt');
-      } else if (node.kind === 'asset') {
-        summary = !node.assetId || info?.missing
-          ? (info?.missing ? text('missing') : text('nodeSummaryEmptyAsset'))
-          : '';
-      } else if (node.kind === 'generator') {
-        const category = node.multiViewGen ? text('generator-multiview') : text(`generator-${node.generator?.category ?? 'image'}`);
-        const channelName = node.generator?.providerId ? (channel?.selectedOptions?.[0]?.textContent?.trim() || text('chooseChannel')) : '';
-        const modelName = node.generator?.model ? (model?.selectedOptions?.[0]?.textContent?.trim() || node.generator.model) : '';
-        const count = Math.max(1, Number(node.generator?.count) || 1);
-        const parts = [category];
-        if (channelName) parts.push(channelName);
-        if (modelName) parts.push(modelName);
-        if (!node.generator?.providerId || !node.generator?.model) parts.push(text('nodeSummaryUnconfigured'));
-        if (node.multiViewGen) {
-          parts.push(`${Array.isArray(node.multiViewGen.views) ? node.multiViewGen.views.length : 0} ${text('mvViewsLabel')}`);
-        } else if (count > 1) {
-          parts.push(countSplitInfo(node, count).ok ? text('countSplitSummaryReady') : text('countSplitSummaryWarning'));
-          parts.push(`${count} ${text('nodeCountUnit')}`);
-        }
-        summary = parts.join(' · ');
-      } else if (node.kind === 'agent') {
-        const taskType = agentTaskType?.selectedOptions?.[0]?.textContent?.trim() || '';
-        summary = node.agentResult ? '' : taskType;
+        const content = String(node.text ?? '');
+        const lineCount = content ? content.replace(/\r\n/g, '\n').split('\n').length : 0;
+        lines.push(`${text('kind')}: ${caption} (${text(`textRole${(node.textRole || 'normal')[0].toUpperCase()}${(node.textRole || 'normal').slice(1)}`)})`);
+        lines.push(`字符数: ${content.length} · 行数: ${lineCount}`);
+        lines.push(`ID: ${String(node.id).slice(0, 8)}`);
+        return lines.join('\n');
       }
+      if (node.kind === 'generator') {
+        const channelName = node.generator?.providerId ? (channel?.selectedOptions?.[0]?.textContent?.trim() || node.generator.providerId) : text('nodeSummaryUnconfigured');
+        const modelName = node.generator?.model ? (model?.selectedOptions?.[0]?.textContent?.trim() || node.generator.model) : text('nodeSummaryUnconfigured');
+        lines.push(`${text('kind')}: ${caption}`);
+        lines.push(`${text('channel')}: ${channelName}`);
+        lines.push(`${text('model')}: ${modelName}`);
+        if (node.multiViewGen) {
+          const views = Array.isArray(node.multiViewGen.views) ? node.multiViewGen.views : [];
+          lines.push(`${text('mvViewsLabel')}: ${views.length} (${views.map((v) => text(`mvSlot_${v}`)).join(' / ') || '—'})`);
+        } else {
+          lines.push(`${text('count')}: ${Math.max(1, Number(node.generator?.count) || 1)}`);
+        }
+        lines.push(`ID: ${String(node.id).slice(0, 8)}`);
+        return lines.join('\n');
+      }
+      if (node.kind === 'multiview') {
+        const filled = filledMultiViewSlots(node.multiView);
+        lines.push(`${text('kind')}: ${caption}`);
+        lines.push(`${text('mvViewsLabel')}: ${filled.length}/${viewsForMode().length}`);
+        if (filled.length) lines.push(filled.map((s) => text(`mvSlot_${s.view}`)).join(' · '));
+        lines.push(`ID: ${String(node.id).slice(0, 8)}`);
+        return lines.join('\n');
+      }
+      if (node.kind === 'agent') {
+        const taskData = normalizeAgentTaskData(node.agent);
+        lines.push(`${text('kind')}: ${caption}`);
+        lines.push(`${text('agentTaskType')}: ${text(`agentTask_${taskData.taskType}`)}`);
+        lines.push(`${text('agentStatus')}: ${text(`agentNodeStatus_${taskData.status}`)}`);
+        if (taskData.runCount > 0) lines.push(`运行次数: ${taskData.runCount}`);
+        lines.push(`ID: ${String(node.id).slice(0, 8)}`);
+        return lines.join('\n');
+      }
+      if (node.kind === 'group') {
+        lines.push(`${text('kind')}: ${caption}`);
+        lines.push(`${node.collapsed ? text('expandGroup') : text('collapseGroup')}`);
+        lines.push(`ID: ${String(node.id).slice(0, 8)}`);
+        return lines.join('\n');
+      }
+      lines.push(`${text('kind')}: ${caption}`);
+      lines.push(`ID: ${String(node.id).slice(0, 8)}`);
+      return lines.join('\n');
+    }
+
+    function updateSummary(node, info, mediaKind, caption) {
+      // Adjustable parameters are now shown directly on the node card; never show redundant summary prose.
       if (summaryEl) {
-        summaryEl.textContent = summary;
-        summaryEl.title = summary;
-        summaryEl.hidden = !summary;
+        summaryEl.textContent = '';
+        summaryEl.hidden = true;
       }
       const emptyAsset = node.kind === 'asset' && (!node.assetId || info?.missing);
       if (assetImportBtn) assetImportBtn.hidden = !emptyAsset;
@@ -935,25 +961,27 @@ export function createNodeEditor({
         }
       }
 
-      const channels = getAgentChannels?.() ?? [];
+      const allChannels = getAgentChannels?.() ?? [];
+      // Requirement 6: strictly show ONLY added AND enabled local Agent channels in Agent nodes; unadded/disabled never appear.
+      const enabledChannels = allChannels.filter((channel) => channel.added && channel.enabled);
       const currentChannelId = getCurrentAgentChannel?.() ?? '';
-      const currentChannel = channels.find((channel) => channel.id === currentChannelId) ?? null;
-      const selectedChannelId = task.channelId || '__follow__';
-      const channelItems = [
-        {
-          id: '__follow__',
-          label: `${text('agentFollowSession')}${currentChannel ? `（${currentChannel.displayName}）` : ''}`,
-          disabled: false,
-        },
-        ...channels.map((channel) => {
-          const availability = channelNodeAvailability(channel);
-          return {
+      const currentChannel = enabledChannels.find((channel) => channel.id === currentChannelId) ?? enabledChannels[0] ?? null;
+      const hasSavedEnabled = Boolean(task.channelId && enabledChannels.some((c) => c.id === task.channelId));
+      const selectedChannelId = hasSavedEnabled ? task.channelId : '__follow__';
+      const channelItems = enabledChannels.length > 0
+        ? [
+          {
+            id: '__follow__',
+            label: `${text('agentFollowSession')}${currentChannel ? `（${currentChannel.displayName}）` : ''}`,
+            disabled: false,
+          },
+          ...enabledChannels.map((channel) => ({
             id: channel.id,
-            label: availability.available ? channel.displayName || channel.id : `${channel.displayName || channel.id}（${availability.reason}）`,
-            disabled: !availability.available,
-          };
-        }),
-      ];
+            label: channel.displayName || channel.id,
+            disabled: false,
+          })),
+        ]
+        : [{ id: '__follow__', label: text('agentNoProviders'), disabled: true }];
       const channelSignature = JSON.stringify(channelItems);
       if (agentChannel && agentChannel.dataset.optionsSignature !== channelSignature) {
         agentChannel.replaceChildren(...channelItems.map((item) => {
@@ -969,11 +997,14 @@ export function createNodeEditor({
 
       const selectedChannel = selectedChannelId === '__follow__'
         ? currentChannel
-        : channels.find((channel) => channel.id === selectedChannelId) ?? null;
+        : enabledChannels.find((channel) => channel.id === selectedChannelId) ?? null;
       const availability = channelNodeAvailability(selectedChannel);
-      const models = Array.isArray(selectedChannel?.models) ? selectedChannel.models : [];
+      const models = (Array.isArray(selectedChannel?.models) ? selectedChannel.models : [])
+        .filter((m) => Boolean(m) && m.lastVerifiedOk !== false
+          && (m.verified !== false || m.lastVerifiedOk === true || m.userConfirmed === true || m.isUserAdded === true));
       const currentModelId = getCurrentAgentModel?.() ?? '';
-      const selectedModelId = task.modelId || '__follow__';
+      const hasSavedModel = Boolean(task.modelId && models.some((m) => m.modelId === task.modelId));
+      const selectedModelId = hasSavedModel ? task.modelId : '__follow__';
       const modelItems = [
         {
           id: '__follow__',
@@ -982,8 +1013,8 @@ export function createNodeEditor({
         },
         ...models.map((model) => ({
           id: model.modelId,
-          label: model.verified === false ? `${model.displayName || model.modelId}（未核验）` : (model.displayName || model.modelId),
-          disabled: model.verified === false,
+          label: model.displayName || model.modelId,
+          disabled: false,
         })),
       ];
       const modelSignature = JSON.stringify(modelItems);
@@ -996,6 +1027,24 @@ export function createNodeEditor({
         agentModel.dataset.optionsSignature = modelSignature;
       }
       if (agentModel && agentModel.value !== selectedModelId) agentModel.value = selectedModelId;
+
+      // Reasoning effort tier selector wired directly from the selected model's configured reasoningEfforts
+      const effectiveModelObj = (selectedModelId !== '__follow__'
+        ? models.find((m) => m.modelId === selectedModelId)
+        : (models.find((m) => m.modelId === currentModelId)
+          ?? models.find((m) => m.modelId === selectedChannel?.defaultModelId)
+          ?? models[0])) ?? null;
+      const efforts = selectedChannel?.modelParamCapabilities?.supportsReasoningEffort && Array.isArray(effectiveModelObj?.reasoningEfforts)
+        ? effectiveModelObj.reasoningEfforts
+        : [];
+      if (agentEffortWrap && agentEffort) {
+        agentEffortWrap.hidden = efforts.length === 0;
+        if (efforts.length > 0) {
+          const effortItems = [['', `${text('paramDefault')}${effectiveModelObj?.defaultReasoningEffort ? ` (${effectiveModelObj.defaultReasoningEffort})` : ''}`], ...efforts.map((tier) => [tier, tier])];
+          const chosenEffort = efforts.includes(task.reasoningEffort) ? task.reasoningEffort : '';
+          setOptions(agentEffort, effortItems, chosenEffort);
+        }
+      }
 
       const running = task.status === 'running';
       const hasModel = !models.length || Boolean(task.modelId || currentModelId || models[0]?.modelId);
@@ -1130,7 +1179,7 @@ export function createNodeEditor({
       if (modelToolbar) modelToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'model');
       if (videoToolbar) videoToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'video');
       if (audioToolbar) audioToolbar.hidden = !(previewNode && !!info && !info.missing && info.kind === 'audio');
-      if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!node.collapsed;
+      if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group';
       if (textNode) {
         const roleVal = node.textRole ?? 'normal';
         if (textRole.value !== roleVal) textRole.value = roleVal;
@@ -1342,14 +1391,12 @@ export function createNodeEditor({
       details.hidden = !detail;
       details.title = fullDetail || detail;
       if (detailFull) {
-        if (initialNode.kind === 'task-output') {
-          const detailFullText = failed ? fullDetail : (outputMetadata(node, info, currentTask) || fullDetail);
-          if (detailFull.textContent !== detailFullText) detailFull.textContent = detailFullText;
-          detailFull.hidden = !detailFullText;
-          detailFull.title = detailFullText;
-        } else {
-          detailFull.hidden = true;
-        }
+        const detailFullText = initialNode.kind === 'task-output' && failed
+          ? fullDetail
+          : (nodeMetadata(node, info, currentTask, caption) || fullDetail);
+        if (detailFull.textContent !== detailFullText) detailFull.textContent = detailFullText;
+        detailFull.hidden = !detailFullText;
+        detailFull.title = detailFullText;
       }
       const basePreviewUrl = previewNode && node.assetId && !info?.missing
         ? `https://media.apeiform.local.invalid/${node.assetId}${info?.sha256 ? `?v=${encodeURIComponent(info.sha256)}` : ''}` : null;
@@ -1966,7 +2013,13 @@ export function createNodeEditor({
         const latest = getNode(id) ?? current;
         if (!latest) return;
         const task = normalizeAgentTaskData(latest.agent);
-        updateNode(id, { agent: { ...task, modelId: agentModel.value === '__follow__' ? '' : agentModel.value } });
+        updateNode(id, { agent: { ...task, modelId: agentModel.value === '__follow__' ? '' : agentModel.value, reasoningEffort: '' } });
+      });
+      agentEffort?.addEventListener('change', () => {
+        const latest = getNode(id) ?? current;
+        if (!latest) return;
+        const task = normalizeAgentTaskData(latest.agent);
+        updateNode(id, { agent: { ...task, reasoningEffort: agentEffort.value || '' } });
       });
       agentInstructions?.addEventListener('compositionstart', () => { composing = agentInstructions; });
       agentInstructions?.addEventListener('compositionend', () => {
@@ -2157,7 +2210,6 @@ export function createNodeEditor({
       },
       focus() {
         if (initialNode.kind === 'text') {
-          if (card.dataset.detailsOpen !== 'true') setDetailsOpen(true);
           prompt.focus({ preventScroll: true });
           prompt.setSelectionRange(prompt.value.length, prompt.value.length);
         } else if (assetNode) assetSelect.focus({ preventScroll: true });
@@ -2174,15 +2226,18 @@ export function createNodeEditor({
           card.style.height = `${rect.height}px`;
           card.style.zIndex = order;
         }
-        if (rank.textContent !== String(selected ?? '')) {
-          rank.textContent = String(selected ?? '');
-          rank.hidden = !selected;
-          card.dataset.selected = String(!!selected);
+        const rankText = String(selected ?? order);
+        const isSelectedRank = Boolean(selected);
+        if (rank.textContent !== rankText || rank.hidden || rank.dataset.selectedRank !== String(isSelectedRank)) {
+          rank.textContent = rankText;
+          rank.hidden = false;
+          rank.dataset.selectedRank = String(isSelectedRank);
+          card.dataset.selected = String(isSelectedRank);
         }
         if (card.dataset.singleSelected !== String(!!singleSelected)) {
           card.dataset.singleSelected = String(!!singleSelected);
         }
-        if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group' && !!current?.collapsed;
+        if (resizeHandle) resizeHandle.hidden = initialNode.kind === 'group';
       },
     };
   }
@@ -2217,8 +2272,7 @@ export function createNodeEditor({
         if (!editableKinds.has(node.kind)) continue;
         const rect = { ...cardBounds(node), ...preview?.get(node.id) };
         if (node.kind === 'group' && !node.collapsed) {
-          rect.width = Math.min(rect.width, 264);
-          rect.height = 38;
+          rect.height = 42;
         }
         if (!intersection(rect, bounds)) continue;
         ids.add(node.id);

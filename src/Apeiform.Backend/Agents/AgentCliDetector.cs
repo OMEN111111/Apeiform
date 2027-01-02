@@ -157,8 +157,8 @@ public static partial class AgentCliDetector
         var warnings = new List<string>
         {
             hasStreamJson
-                ? "Claude Code 已安装，但渠道尚未接入（本机未订阅）。"
-                : "Claude Code 已安装，但当前命令行工具不满足接入要求，渠道不可接入。",
+                ? "Claude Code 已安装，但当前版本暂未接入该渠道。"
+                : "Claude Code 已安装，但当前命令行工具不满足接入要求，暂未接入。",
         };
         (string? version, bool versionTimedOut) = await ProbeVersionAsync(exe, ["--version"], ct).ConfigureAwait(false);
         if (versionTimedOut)

@@ -87,6 +87,25 @@ public sealed record AgentProviderInfo(
     string[] Warnings,
     AgentPermissionModeSupport? PermissionModes = null);
 
+public sealed record AgentModelParamCapabilities(
+    bool SupportsContextWindow = true,
+    bool SupportsMaxOutputTokens = false,
+    bool SupportsImageInput = false,
+    bool SupportsReasoningEffort = false);
+
+public sealed record AgentModelConfig(
+    string ModelId,
+    string? DisplayName = null,
+    bool IsUserAdded = false,
+    int? ContextWindow = null,
+    int? MaxOutputTokens = null,
+    string[]? InputTypes = null,
+    string[]? ReasoningEfforts = null,
+    string? DefaultReasoningEffort = null,
+    bool? LastVerifiedOk = null,
+    string? LastVerifiedReason = null,
+    DateTimeOffset? LastVerifiedAt = null);
+
 public sealed record AgentModelInfo(
     string ModelId,
     string DisplayName,
@@ -96,7 +115,15 @@ public sealed record AgentModelInfo(
     string? DefaultReasoningEffort = null,
     bool Verified = true,
     string? Source = null,
-    bool UserConfirmed = false);
+    bool UserConfirmed = false,
+    bool IsUserAdded = false,
+    int? ContextWindow = null,
+    int? MaxOutputTokens = null,
+    string[]? InputTypes = null,
+    string[]? ReasoningEfforts = null,
+    bool? LastVerifiedOk = null,
+    string? LastVerifiedReason = null,
+    DateTimeOffset? LastVerifiedAt = null);
 
 public sealed record AgentModelListResult(
     string ProviderId,
@@ -251,7 +278,8 @@ public sealed record AgentSendPromptRequest(
     string? ModelOverride = null,
     string? AttachedContextJson = null,
     bool WaitForCompletion = false,
-    string? ChannelOverride = null);
+    string? ChannelOverride = null,
+    string? ReasoningEffort = null);
 
 public sealed record AgentSendPromptResult(
     Guid SessionId,
@@ -321,7 +349,12 @@ public sealed record AgentChannelRecord(
     DateTimeOffset? ModelsCachedAt = null,
     AgentConfirmedCatalogModel[]? ConfirmedModels = null,
     bool SupportsMcpInjection = false,
-    string? ManualModelId = null);
+    string? ManualModelId = null,
+    bool Available = false,
+    string? UnavailableReason = null,
+    DateTimeOffset? LastVerifiedAt = null,
+    AgentModelParamCapabilities? ModelParamCapabilities = null,
+    bool SupportsRealVerify = false);
 
 public sealed record AgentChannelProbeRequest(string ChannelId, string? AccountId = null, string? ProjectPath = null);
 
@@ -329,6 +362,26 @@ public sealed record AgentChannelProbeResult(
     AgentChannelRecord Channel,
     bool Reachable,
     string? Message = null);
+
+public sealed record AgentChannelVerifyRequest(
+    string ChannelId,
+    string? ModelId = null,
+    string? AccountId = null,
+    string? ProjectPath = null);
+
+public sealed record AgentChannelVerifyResult(
+    AgentChannelRecord Channel,
+    bool Available,
+    string? ModelId,
+    string Message,
+    long ElapsedMs,
+    string CostNote);
+
+public sealed record AgentChannelModelsUpdateRequest(
+    string ChannelId,
+    AgentModelConfig[] Models,
+    string? DefaultModelId = null,
+    string? ProjectPath = null);
 
 public sealed record AgentChannelSaveRequest(
     string Id,
